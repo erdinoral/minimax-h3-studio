@@ -2,6 +2,7 @@
   const $ = id => document.getElementById(id);
   let caps = {}, method = 'standard', chunks = 1, layout = 'single', segments = [''], context = '', continuity = 'balanced';
   let sourceId = null, sourceMeta = null, extendable = true;
+  try { method = localStorage.getItem('h3.videoWorkflowMethod') === 'continuum' ? 'continuum' : 'standard'; } catch {}
   try { extendable = localStorage.getItem('h3.continuumExtendable') !== '0'; } catch {}
   const text = (tr, en) => window.h3Lang?.() !== 'tr' ? en : tr;
   // Motion Transfer cannot run as Continuum, so the Motion tab always uses the standard method.
@@ -71,7 +72,7 @@
         <p id="continuum-total" class="muted"></p>
       </div>
       `;
-    $('h3-continuum-toggle').onchange=e=>{method=e.target.checked?'continuum':'standard';render();};
+    $('h3-continuum-toggle').onchange=e=>{method=e.target.checked?'continuum':'standard';try { localStorage.setItem('h3.videoWorkflowMethod', method); } catch {} render();};
     host.querySelectorAll('[data-layout]').forEach(b=>b.onclick=()=>{
       if(b.dataset.layout==='segments' && layout==='single' && segments.length===1 && !segments[0].trim()) segments[0]=$('prompt')?.value || '';
       layout=b.dataset.layout;render();
@@ -108,5 +109,18 @@
   document.addEventListener('click',()=>requestAnimationFrame(()=>{syncSource();updateTotal();}));
   document.addEventListener('h3-lang',render);
   document.addEventListener('h3-workspace',render);
-  render();fetch('/api/video-workflows').then(r=>r.ok?r.json():{}).then(data=>{caps=data;render();document.dispatchEvent(new Event("h3-video-workflows"));}).catch(()=>{});
+  let capabilityTimer;
+  async function refreshCapabilities() {
+    try {
+      const response = await fetch('/api/video-workflows');
+      if (!response.ok) throw Error('Capability check failed');
+      const data = await response.json();
+      // A busy backend can temporarily time out. Do not revoke known support.
+      caps = {...data, continuum_ready: Boolean(caps.continuum_ready || data.continuum_ready)};
+      render(); document.dispatchEvent(new Event('h3-video-workflows'));
+    } catch {}
+    if (!caps.continuum_ready) capabilityTimer = setTimeout(refreshCapabilities, 5000);
+  }
+  window.addEventListener('pagehide', () => clearTimeout(capabilityTimer));
+  render(); void refreshCapabilities();
 })();

@@ -36,6 +36,14 @@ class ContinuumVideoGraph(unittest.TestCase):
         self.assertNotIn("c_video_in", graph)
         self.assertNotIn("reference_video_1", graph["c_sample"]["inputs"])
 
+    def test_song_timeline_drives_sampling_and_unchanged_final_audio(self):
+        graph = self.build(base_job(continuum_driving_audio='song-55-70.wav', silent_audio=False))
+        self.assertEqual(graph['c_driving_audio']['inputs']['audio'], 'song-55-70.wav')
+        self.assertEqual(graph['c_sample']['inputs']['driving_audio'], ['c_driving_audio', 0])
+        self.assertEqual(graph['c_sample']['inputs']['audio_vae'], ['24', 0])
+        self.assertEqual(graph['c_finish']['inputs']['driving_audio'], ['c_sample', 4])
+        self.assertEqual(graph['c_sample']['inputs']['chunks'], 3)
+
 
 class MotionContinuumEndpoint(unittest.TestCase):
     def queue(self, seconds, **body):
@@ -64,7 +72,8 @@ class MotionContinuumEndpoint(unittest.TestCase):
         self.assertEqual(run.ref_videos, ["mcont-up.mp4"])
         self.assertEqual(run.aspect, "9:16")
         self.assertEqual((run.v2v_role, run.ref_images, run.lane), ("face_swap", ["me.png"], "motion"))
-        self.assertEqual(run._motion_original_audio, "src.mp4")
+        self.assertRegex(run._motion_original_audio, r"^mcont-[0-9a-f]{10}\.mp4$")
+        self.assertNotEqual(run._motion_original_audio, "src.mp4")
         self.assertEqual(slices, [(0.0, 15.0)])
 
     def test_generated_audio_is_kept_when_original_audio_is_disabled(self):

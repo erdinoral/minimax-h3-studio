@@ -6,6 +6,7 @@ import uuid
 
 # Output/cache state belongs to the original clip, never to its new attempt.
 OUTPUT_KEYS = {
+    'decode_checkpoint_id', 'decode_only', 'decode_guard_version', 'decode_checkpoint_available',
     'id', 'status', 'progress', 'progress_label', 'error', 'output', 'prompt_id',
     'local_path', 'last_frame_path', 'last_frame_url', 'last_frame_error', 'last_frame_upload_error', 'url', 'download_name', 'created_at',
     'started_at', 'done_at', 'render_sec', 'retried_at', 'retry_count',
@@ -16,6 +17,9 @@ OUTPUT_KEYS = {
     'refine_state_key', 'reproduction_snapshot', 'sheet_attached',
     'audio_stripped', 'audio_strip_error', 'original_audio_applied', 'short_clip_trimmed',
     'queue_position',
+    'continuum_chunk', 'continuum_chunk_total', '_continuum_last_step',
+    '_continuum_step_max', 'motion_long_merge', 'motion_long_error',
+    'motion_long_result_id', 'identity_anchor', 'reproduce_of',
 }
 
 
@@ -57,26 +61,27 @@ def recover_settings(source, graph):
     return result
 
 
-def clone(source):
+def clone(source, *, single_scene=True):
     """One source render -> one fresh job. Never overwrite its completed video."""
     original = source.get('reproduction_snapshot') or source
     if source.get('status', 'done') not in ('done', 'error', 'cancelled'):
         raise ValueError('This scene is already queued or rendering.')
-    if len(original.get('continuum_scene_ids') or []) > 1:
+    if single_scene and len(original.get('continuum_scene_ids') or []) > 1:
         raise ValueError('This older clip contains more than one scene; it cannot be repeated exactly as a single scene.')
     required = ('prompt', 'duration', 'width', 'height', 'seed', 'steps', 'sampler', 'scheduler', 'h3_models')
     if any(original.get(k) is None for k in required) or not original.get('prompt'):
         raise ValueError('The previous render has no settings record; it cannot be rendered again with the same settings.')
     if any(not (original.get('h3_models') or {}).get(k) for k in ('unet', 'clip', 'vae', 'audio_vae')):
         raise ValueError('The previous render has no model record; it was not swapped for the current models.')
-    if original.get('mode') not in ('t2v', 'ref', 'face', 'continue', 'face_continue', 'continuum'):
+    if original.get('mode') not in ('t2v', 'ref', 'face', 'continue', 'face_continue', 'continuum', 'v2v'):
         raise ValueError('This render type does not support repeating a single scene.')
     if not original.get('acceleration_settings'):
         raise ValueError('The older render did not save its acceleration settings; it cannot be repeated exactly.')
     job = snapshot(original)
     job.update(id=str(uuid.uuid4()), status='queued', progress=0,
                progress_label='queued again with the same settings', error=None, output=None,
-               created_at=time.time(), reproduce_of=source['id'], lane='director',
+               created_at=time.time(), reproduce_of=source['id'],
+               lane='director' if single_scene else original.get('lane') or 'scene',
                batch_index=1, batch_total=1, cinema_batch=str(uuid.uuid4())[:8])
     if job.get('continuum_run'):
         job['continuum_run'] = 'studio_' + uuid.uuid4().hex
@@ -86,4 +91,6 @@ def clone(source):
     if 'effective_lora_name' in original:
         job['lora_name'] = original['effective_lora_name']
         job['lora_strength'] = copy.deepcopy(original.get('effective_lora_strength'))
+    elif original.get('lora_strengths'):
+        job['lora_strength'] = copy.deepcopy(original['lora_strengths'])
     return job

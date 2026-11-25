@@ -145,7 +145,7 @@
   },
   {
     "id": "character-swap",
-    "label": "Character Swap (experimental)",
+    "label": "Character Swap V1 (experimental)",
     "file": "h3_character_swap_pro4500_1000.safetensors",
     "category": "other",
     "graphs": [
@@ -162,6 +162,31 @@
     "sampler": null,
     "scheduler": null,
     "hint": "Creator guidance; compatibility and quality require local testing",
+    "size_hint": "147.9 MB",
+    "required_inputs": [
+      "video",
+      "image"
+    ]
+  },
+  {
+    "id": "character-swap-v15",
+    "label": "Character Swap V1.5 (experimental)",
+    "file": "h3_character_swap_v1.5.safetensors",
+    "category": "other",
+    "graphs": [
+      "ref2va"
+    ],
+    "strength": 1.0,
+    "trigger": "",
+    "url": "https://huggingface.co/akatz-ai/MiniMax-H3-Character-Swap-LoRA/resolve/96ea3407b230b6f7df71c58c70e31df96bd7e533/h3_character_swap_v1.5.safetensors",
+    "sha256": "8f2c3c3eba161df8d0c6099598b4730f641f5ce01e04cd16d2427cff8a35218f",
+    "expected_bytes": 155110792,
+    "source": "https://huggingface.co/akatz-ai/MiniMax-H3-Character-Swap-LoRA",
+    "preset": false,
+    "steps": null,
+    "sampler": null,
+    "scheduler": null,
+    "hint": "Akatz V1.5 · strength 1.0 · selected subject identity, hair and wardrobe; compare against V1 on your source clip",
     "size_hint": "147.9 MB",
     "required_inputs": [
       "video",

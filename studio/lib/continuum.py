@@ -177,6 +177,9 @@ def build(job):
     if job.get('first_frame_name'):
         graph['c_first']=dict(class_type='LoadImage',inputs={'image':job['first_frame_name']})
         inputs['first_frame']=['c_first',0]
+    if job.get('continuum_driving_audio'):
+        graph['c_driving_audio'] = dict(class_type='LoadAudio', inputs={'audio': job['continuum_driving_audio']})
+        inputs.update(driving_audio=['c_driving_audio', 0], audio_vae=['24', 0], audio_continuity=True)
     if job.get('continuum_ref_video'):
         # Follow Timeline gives each chunk its own interval of this 24 fps source.
         graph['c_video_in']=dict(class_type='LoadVideo',inputs={'file':job['continuum_ref_video']})
@@ -213,6 +216,8 @@ def build(job):
         'images':['c_video',0],'audio':['c_audio',0],'assembly_plan':['c_sample',2],
         'exact_total_duration':True,'audio_seam':'Auto','video_seam':'Analyze Only',
         'buffer_backend':'Auto','diagnostics':'Basic'})
+    if job.get('continuum_driving_audio'):
+        graph['c_finish']['inputs']['driving_audio'] = ['c_sample', 4]
     graph['91']=dict(class_type='CreateVideo',inputs={'images':['c_finish',0],'audio':['c_finish',1],'fps':24})
     graph['92']=dict(class_type='SaveVideo',inputs={'video':['91',0],
         'filename_prefix':f"video/H3_Studio/{job['id'][:8]}",'format':'auto','codec':'auto'})

@@ -37,6 +37,7 @@ from lib import h3_acceleration, render_control, diagnostics
 from lib import motionbricks
 from lib import sketch
 from lib import shot_reproduce
+from lib import decode_recovery
 from lib import backdrop as chroma_backdrop
 from lib.comfy import (
     ComfyClient,
@@ -821,6 +822,8 @@ from lib.review_api import create_router as create_review_router
 app.include_router(create_review_router(llm, lambda: _jobs))
 from lib.music_workspace import create_router as create_music_workspace_router
 app.include_router(create_music_workspace_router(DATA))
+from lib.music_edit import create_router as create_music_edit_router
+app.include_router(create_music_edit_router(DATA, lambda: _jobs))
 from lib.game_api import create_router as create_game_router
 app.include_router(create_game_router(
     jobs=lambda: _jobs,
@@ -1185,7 +1188,13 @@ def _archive_job_to_gallery(job: dict) -> None:
         "height": job.get("height"),
         "mode": job.get("mode") or "t2v",
         "reproduction_snapshot": job.get('reproduction_snapshot') or shot_reproduce.snapshot(job),
+        "motion_reproduction_parts": job.get("motion_reproduction_parts"),
+        "reproduce_of": job.get("reproduce_of"),
         "silent_audio": bool(job.get('silent_audio')),
+        "scene_audio_file": job.get('scene_audio_file'),
+        "scene_audio_mode": job.get('scene_audio_mode'),
+        "music_video": job.get('music_video'),
+        "continuum_driving_audio": job.get('continuum_driving_audio'),
         "seed": job.get("seed"),
         "aspect": job.get("aspect"),
         "quality": job.get("quality"),
@@ -2337,6 +2346,7 @@ async def health():
         "comfy_url": COMFY_URL,
         "queue_alive": q_alive,
         "queue_busy": _running,
+        "continuum_song_audio": True,
         "logs_dir": str(LOGS),
     }
 
@@ -3060,14 +3070,22 @@ async def generate(body: GenerateBody):
                             and not continue_from)
         if follow_video and ref_images:
             prompt_txt = continuum.align_reference_labels(prompt_txt, ref_images, ref_images)
-        if body.duration < 4 or body.duration > 15 or body.scene_audio_file or (ref_videos and not follow_video):
+        if body.duration < 4 or body.duration > 15 or (ref_videos and not follow_video):
             raise HTTPException(400, 'Continuum supports 4–15 second chunks; external media is not supported in this first integration')
         async with httpx.AsyncClient(timeout=5) as client:
             response = await client.get(f"{COMFY_URL}/object_info")
             info = response.json() if response.is_success else {}
         if continuum.SAMPLER not in info:
             raise HTTPException(409, 'Continuum is not loaded; finish the queue and restart Studio/ComfyUI')
+        if body.scene_audio_file:
+            if body.scene_audio_mode != 'reference' or continue_from:
+                raise HTTPException(400, 'Driving song audio requires a new Continuum take in reference mode')
+            optional = info[continuum.SAMPLER].get('input', {}).get('optional', {})
+            if 'driving_audio' not in optional or 'audio_vae' not in optional:
+                raise HTTPException(409, 'Installed Continuum does not support Driving Audio')
         parent = _clip_record(continue_from) if continue_from else None
+        if parent and (parent.get('scene_audio_file') or parent.get('continuum_driving_audio')):
+            raise HTTPException(409, 'Song-guided Continuum needs a new scene with its next song interval; the original take is preserved')
         native_parent = bool(parent and parent.get('continuation_state_key'))
         if continue_from and not (parent and (parent.get('continuum_run') or native_parent)):
             raise HTTPException(409, 'Source clip has no Continuum run record')
@@ -3321,7 +3339,8 @@ async def _motion_transfer_continuum(body: MotionTransferLongBody, source: Path,
     run.continuum_segment_prompts = None
     run.continuum_video_follow = True
     if body.include_video_audio:
-        run._motion_original_audio = source.name
+        # Use the job-owned snapshot; removing the uploaded source must not break final audio mux.
+        run._motion_original_audio = local.name
     run.continue_from_job_id = None
     run.lane = "motion"
     job = await generate(run)
@@ -3407,7 +3426,14 @@ async def _assemble_motion_long_locked(long_id: str) -> Optional[dict]:
         output={"filename": out.name, "subfolder": "", "type": "studio", "url": f"/api/clips/{final_id}/video"},
         motion_long_id=long_id, motion_long_parts=[j["id"] for j in parts],
         motion_long_seconds=first.get("motion_long_seconds"),
+        motion_reproduction_parts=[
+            {"id": part["id"], "status": "done",
+             "reproduction_snapshot": part.get("reproduction_snapshot") or shot_reproduce.snapshot(part)}
+            for part in parts
+        ],
     )
+    if first.get("reproduce_clip_of"):
+        final["reproduce_of"] = first["reproduce_clip_of"]
     if first.get("motion_long_prompt"):
         final["prompt"] = first["motion_long_prompt"]
         final["motion_long_beats"] = first.get("motion_long_beats")
@@ -3764,7 +3790,7 @@ async def retry_job(job_id: str):
             raise HTTPException(404, "no job")
         if job["status"] not in ("error", "cancelled"):
             raise HTTPException(400, "only error / cancelled jobs can be retried")
-        parent_id = job.get("continue_from")
+        parent_id = job.get("continue_from") if not decode_recovery.available(job) else None
         if parent_id:
             parent = next((j for j in _jobs if j["id"] == parent_id), None)
             if not parent or parent.get("status") != "done":
@@ -3779,6 +3805,19 @@ async def retry_job(job_id: str):
 
 
 def _reset_job_for_retry(job: dict) -> None:
+    if job.get('mode') == 'continuum':
+        if decode_recovery.available(job):
+            job['decode_only'] = True
+        elif job.get('decode_only'):
+            raise HTTPException(409, 'The saved decode checkpoint is missing; no expensive resampling was started.')
+        else:
+            job['decode_checkpoint_id'] = job['id']
+            if not job.get('continue_from') and not job.get('continuum_resume'):
+                # Queue saves and full retries are fresh runs, never cached-prefix
+                # resumes of Spectrum's mutable model binding.
+                for key in ('continuum_base_graph', 'continuum_model_link', 'continuum_sigma_link'):
+                    job.pop(key, None)
+                job['continuum_run'] = 'studio_' + uuid.uuid4().hex
     job["status"] = "queued"
     job["progress"] = 0
     job["progress_label"] = "queued again"
@@ -3810,7 +3849,7 @@ async def retry_all_errors():
         # parents (no continue_from) first, then continues
         failed.sort(key=lambda j: (1 if j.get("continue_from") else 0, j.get("created_at") or 0))
         for job in failed:
-            parent_id = job.get("continue_from")
+            parent_id = job.get("continue_from") if not decode_recovery.available(job) else None
             if parent_id:
                 parent = next((j for j in _jobs if j["id"] == parent_id), None)
                 # parent may itself be getting re-queued in this pass
@@ -4068,6 +4107,7 @@ async def load_queue_save(save_id: str):
             for key in _QUEUE_SAVE_LINK_KEYS:
                 if job.get(key) in new_ids:
                     job[key] = new_ids[job[key]]
+            _reset_job_for_retry(job)
             job.update(status="queued", progress=0, progress_label="queued from record",
                        created_at=now + n / 1000, restored_from_save=save_id)
             restored.append(job)
@@ -5818,7 +5858,7 @@ async def cinema_generate_sheet(body: CinemaSheetBody):
             method = "h3" if body.image_provider in ("minimax", "look_sheets") else "qwen"
         if method not in ("h3", "qwen", "sheet"):
             raise ValueError("Unknown asset production method")
-        if method == "h3":
+        if method == "h3" and (body.kind or "character") != "character":
             return await _queue_cinema_sheet_job(
                 kind=body.kind or "character", name=body.name, notes=body.notes or "",
                 asset_id=body.asset_id, quality=body.quality, aspect=body.aspect or "16:9",
@@ -6290,7 +6330,8 @@ async def _generate_cinema_image_studio_sheet(
         if not ref_path:
             raise HTTPException(400, "Source reference image not found")
         source_name = await comfy.upload_image(ref_path, f"h3_qwen_source_{uuid.uuid4().hex[:12]}.png")
-    if source_name:
+    separate_views = bool(source_name) or kind == "character"
+    if separate_views:
         w, h = resolve_size("9:16" if kind in ("character", "creature") else aspect, normalize_quality(quality))
         graph = _build_still("build_reference_views", kind=kind, notes=notes, style_line=style_line,
             source_image=source_name, steps=image_steps, seed=uuid.uuid4().int % (2**32), width=w, height=h)
@@ -6314,8 +6355,10 @@ async def _generate_cinema_image_studio_sheet(
         async def _on_progress(pct: int, label: str, meta: Optional[dict] = None):
             if not job or job.get("status") != "running":
                 return
-            if source_name:
-                count = look_sheets.view_count(kind)
+            if separate_views:
+                views = look_sheets.view_count(kind)
+                anchor = not bool(source_name)
+                count = views + int(anchor)
                 if meta and meta.get("comfy_step") is not None:
                     step = meta["comfy_step"]
                     if step < view_progress["last_step"]:
@@ -6323,7 +6366,9 @@ async def _generate_cinema_image_studio_sheet(
                     view_progress["last_step"] = step
                     pct = 100 * (view_progress["completed"] + step / max(1, meta.get("comfy_step_max", image_steps))) / count
                     job["progress"] = max(1, min(99, int(pct)))
-                    job["progress_label"] = f"{model_label} · view {view_progress['completed'] + 1}/{count} · {label}"
+                    stage = ("identity anchor" if anchor and view_progress["completed"] == 0 else
+                             f"view {view_progress['completed'] + (0 if anchor else 1)}/{views}")
+                    job["progress_label"] = f"{model_label} · {stage} · {label}"
             else:
                 job["progress"] = max(1, min(99, int(pct)))
                 job["progress_label"] = label
@@ -6343,7 +6388,7 @@ async def _generate_cinema_image_studio_sheet(
                     raise HTTPException(502, "The image render failed in ComfyUI")
                 outputs = history.get("outputs") or {}
                 images = (outputs.get("70") or {}).get("images") or []
-                if source_name:
+                if separate_views:
                     view_meta = [row for node_id in graph if node_id.startswith("70_")
                                  for row in (outputs.get(node_id) or {}).get("images", [])]
                     images = view_meta if len(view_meta) == look_sheets.view_count(kind) else []
@@ -6370,7 +6415,7 @@ async def _generate_cinema_image_studio_sheet(
     sheet_source = REFS / f"h3_sheet_{uuid.uuid4().hex[:12]}.png"
     shutil.copy2(source, sheet_source)
     paths = [sheet_source]
-    if source_name:
+    if separate_views:
         paths = []
         for index, meta in enumerate(view_meta):
             dest = REFS / f"{sheet_source.stem}_view{index + 1}.png"
@@ -6823,6 +6868,77 @@ async def cinema_produce_one(body: CinemaSingleProduceBody):
     if queued.get("jobs"):
         _save_jobs()
     return queued
+
+
+async def _clone_recorded_clip(source: dict) -> dict:
+    recorded = source.get("reproduction_snapshot") or source
+    if not recorded.get("acceleration_settings") or not recorded.get("h3_models"):
+        try:
+            history = await comfy.history(source["prompt_id"]) if source.get("prompt_id") else {}
+            record = history.get(source.get("prompt_id"), {})
+            recorded = shot_reproduce.recover_settings(recorded, (record.get("prompt") or [None, None, {}])[2])
+        except (OSError, ValueError, KeyError, IndexError, httpx.HTTPError):
+            pass
+    try:
+        job = shot_reproduce.clone({**source, "reproduction_snapshot": recorded}, single_scene=False)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    images = [*(job.get("ref_images") or []), job.get("first_frame_name"), job.get("last_frame_name")]
+    images += [row.get("source_file") or row.get("file") for row in job.get("reference_manifest") or []]
+    if any(name and not ((REFS / name).is_file() or (COMFY_INPUT / name).is_file()) for name in images):
+        raise HTTPException(409, "A saved reference image is missing. Restore it before repeating this video.")
+    for name in [*(job.get("ref_videos") or []), job.get("continuum_ref_video"), job.get("motion_original_audio")]:
+        if name:
+            _ref_video_path(name)
+    if job.get("scene_audio_file") and not (REF_AUDIOS / job["scene_audio_file"]).is_file():
+        raise HTTPException(409, "The saved audio file is missing.")
+    if job.get("motion_long_original_audio") and not Path(job.get("motion_long_source") or "").is_file():
+        raise HTTPException(409, "The original Motion Transfer video is missing.")
+    if job.get("continue_from"):
+        parent = _clip_record(job["continue_from"])
+        if not parent or parent.get("status", "done") != "done":
+            raise HTTPException(409, "The recorded previous clip must be available before repeating this video.")
+    return job
+
+
+@app.post("/api/clips/{clip_id}/reproduce")
+async def reproduce_clip(clip_id: str):
+    """Repeat a recorded clip or its complete Motion Transfer group with fresh output IDs."""
+    if not await comfy.healthy():
+        raise HTTPException(503, "ComfyUI is not running")
+    async with _lock:
+        source = _clip_record(clip_id)
+        if not source:
+            raise HTTPException(404, "Video record not found")
+        duplicate = next((job for job in _jobs if job.get("status") in ("queued", "running")
+                          and (job.get("reproduce_of") == clip_id or job.get("reproduce_clip_of") == clip_id)), None)
+        if duplicate:
+            return {"job": duplicate, "already_queued": True}
+        if source.get("mode") == "motion_long":
+            recorded = source.get("reproduction_snapshot") or source
+            parts = source.get("motion_reproduction_parts") or [
+                _clip_record(part_id) for part_id in recorded.get("motion_long_parts") or []
+            ]
+            if not parts or any(part is None for part in parts):
+                raise HTTPException(409, "The original Motion Transfer part records are missing.")
+            jobs = [await _clone_recorded_clip(part) for part in parts]
+            long_id = "mlong-" + uuid.uuid4().hex[:10]
+            remap = {part["id"]: job["id"] for part, job in zip(parts, jobs)}
+            for index, job in enumerate(jobs, start=1):
+                job.update(motion_long_id=long_id, batch_id=long_id, motion_long_index=index,
+                           motion_long_total=len(jobs), batch_index=index, batch_total=len(jobs),
+                           reproduce_clip_of=clip_id)
+                if job.get("continue_from") in remap:
+                    job["continue_from"] = remap[job["continue_from"]]
+        else:
+            jobs = [await _clone_recorded_clip(source)]
+            # Repeating a displayed part renders that part alone.
+            for key in list(jobs[0]):
+                if key.startswith("motion_long_"):
+                    jobs[0].pop(key)
+        _jobs.extend(jobs)
+        _save_jobs()
+    return {"job": jobs[0], "count": len(jobs), "already_queued": False}
 
 
 class CinemaReproduceBody(BaseModel):
@@ -10323,9 +10439,9 @@ async def _run_job_impl(job: dict):
         _save_jobs()
         first = None
         native_handoff = False
-        if job.get('mode') == 'continuum' and job.get('continue_from') and not job.get('continuum_resume'):
+        if not job.get('decode_only') and job.get('mode') == 'continuum' and job.get('continue_from') and not job.get('continuum_resume'):
             native_handoff = native_continuation.prepare(job, _clip_record(job['continue_from']), COMFY_ROOT)
-        if not native_handoff:
+        if not native_handoff and not job.get('decode_only'):
             await continuum.prepare_director_handoff(job, _resolve_first_frame)
         if (job.get("mode") or "").lower() not in ("multishot", "continuum"):
             first = await _resolve_first_frame(job)
@@ -10341,7 +10457,7 @@ async def _run_job_impl(job: dict):
             job["width"], job["height"] = w, h
             _save_jobs()
         length = duration_to_length(int(job["duration"]))
-        if job.get("reference_manifest"):
+        if job.get("reference_manifest") and not job.get('decode_only'):
             job["reference_manifest"] = await asset_references.materialize(
                 job["reference_manifest"], REFS, COMFY_INPUT, comfy.upload_image)
             job["ref_images"] = [row["file"] for row in job["reference_manifest"]]
@@ -10390,7 +10506,12 @@ async def _run_job_impl(job: dict):
                     "instant; do not restart the scene or introduce a new establishing shot.\n\n"
                     + prompt_text
                 )
-        if job.get("scene_audio_file") and job.get("scene_audio_mode") == "reference":
+        if mode == 'continuum' and job.get('scene_audio_file'):
+            from lib.scene_audio import validate_source
+            source = validate_source(job['scene_audio_file'], 'reference', REF_AUDIOS)
+            job['continuum_driving_audio'] = await comfy.upload_audio(source, source.name)
+            prompt = continuum.build(job)
+        elif job.get("scene_audio_file") and job.get("scene_audio_mode") == "reference":
             from lib.scene_audio import validate_source
             source = validate_source(job["scene_audio_file"], "reference", REF_AUDIOS)
             audio_name = await comfy.upload_audio(source, source.name)
@@ -10417,7 +10538,8 @@ async def _run_job_impl(job: dict):
             if first:
                 prompt = add_h3_first_frame_guide(prompt, first)
         elif mode == "continuum":
-            prompt = (native_continuation.build(job) if job.get('continuation_source_key')
+            prompt = (decode_recovery.build(job) if job.get('decode_only') else
+                      native_continuation.build(job) if job.get('continuation_source_key')
                       else continuum.build(job))
         elif mode == "multishot":
             script = (job.get("script") or job.get("prompt") or "").strip()
@@ -10594,10 +10716,18 @@ async def _run_job_impl(job: dict):
                 inputs["prompt"] = apply_selected_triggers(inputs["prompt"], file=lora_name or "")
         if job.get("sheet_method") == "look_sheets":
             look_sheets.add_nodes(prompt, job.get("sheet_kind") or "character", f"H3_Studio_Look/{job['id'][:8]}")
-        prompt = h3_enhancements.patch_graph(prompt, job)
-        prompt = local_quality.apply(prompt, job)
-        if job.get('save_continuation_tail'):
+        if not job.get('decode_only'):
+            prompt = h3_enhancements.patch_graph(prompt, job)
+            prompt = local_quality.apply(prompt, job)
+        if job.get('save_continuation_tail') and not job.get('decode_only'):
             prompt = native_continuation.capture(prompt, job, length)
+        if mode == 'continuum' and 'c_sample' in prompt:
+            async with httpx.AsyncClient(timeout=10) as client:
+                info = await client.get(COMFY_URL + '/object_info')
+                info.raise_for_status()
+            if not decode_recovery.REQUIRED_NODES.issubset(info.json()):
+                raise RuntimeError('Protected decode nodes are unavailable. Restart Studio/ComfyUI before rendering; no sampling was started.')
+            prompt = decode_recovery.protect(prompt, job)
         job['effective_spectrum'] = h3_acceleration.graph_settings(prompt)
         job['effective_sparse'] = h3_acceleration.sparse_graph_settings(prompt)
         # Freeze inputs before output last-frame extraction mutates job fields.
@@ -10656,6 +10786,7 @@ async def _run_job_impl(job: dict):
         # error or a confirmed queue disappearance may mark this job failed.
         # The per-job Stop control remains the escape hatch for a true hang.
         tick = 0
+        backend_watch = decode_recovery.BackendWatch()
         while True:
             if job["status"] == "cancelled":
                 return
@@ -10664,11 +10795,17 @@ async def _run_job_impl(job: dict):
             try:
                 hist = await comfy.history(prompt_id)
             except Exception as e:
+                if backend_watch.observe(await comfy.healthy()):
+                    job['decode_checkpoint_available'] = decode_recovery.available(job)
+                    raise RuntimeError('ComfyUI backend is unavailable for 30 seconds; it may have crashed. '
+                        + ('Retry will decode the saved AV checkpoint without sampling again.'
+                           if job['decode_checkpoint_available'] else 'No completed AV checkpoint was found.')) from e
                 if tick % 5 == 0:
                     job["progress_label"] = f"waiting for history ({e})"[:80]
                     _save_jobs_throttled(2.0)
                 await asyncio.sleep(1)
                 continue
+            backend_watch.observe(True)
 
             if prompt_id in hist:
                 entry = hist[prompt_id]

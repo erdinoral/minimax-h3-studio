@@ -1,4 +1,49 @@
 (() => {
+  // Music visual contract: no unresolved image labels in scene-only shots.
+  function musicVisualPrompt(hasPerformer, mode, styleHint, direction, singing = false) {
+    const sectionPrefix = hasPerformer ? "<Picture 1> defines the same performer, face and clothing. " : singing ? "The on-screen performer described in the scene direction sings the song. " : "Scene-only music video, no on-screen performer. ";
+    const context = hasPerformer || singing ? "One continuous music video performance. Preserve face, clothing, light and screen direction."
+      : "A visual music video sequence. Preserve scene geography, lighting and screen direction. No on-screen performer.";
+    const prompt = [
+      hasPerformer ? "<Picture 1> is the performer and defines their identity, hair and clothing." : sectionPrefix,
+      singing && mode === "continuum" ? "The driving audio is the exact song interval for this scene. The performer sings its vocal syllables and pauses in sync with the advancing audio timeline. Do not restart the song in later sections. No speech or subtitles." : mode === "normal" ? (hasPerformer ? "<Audio 1> is the exact song excerpt the performer is singing." : "<Audio 1> is the soundtrack reference for the scene's mood and rhythm.") : "Visual music video sequence. No speech, text or subtitles.",
+      hasPerformer && mode === "normal" ? "One continuous shot. Match the mouth movements to the sung syllables and pauses in <Audio 1> from the first frame." : context,
+      "No spoken dialogue or subtitles.", styleHint,
+      direction ? `Scene direction: ${direction}` : hasPerformer ? "A cinematic live performance on a dark stage with soft colored light." : "Cinematic scenery with atmospheric lighting and subtle environmental movement.",
+    ].join(" ");
+    return { prompt, sectionPrefix, context };
+  }
+  // End music visual contract.
+  function musicLyricAt(lines, time) {
+    let active = -1;
+    lines.forEach((line, index) => {
+      if (line.time !== null && Number.isFinite(line.time) && line.time <= time &&
+          (active < 0 || line.time >= lines[active].time)) active = index;
+    });
+    return active;
+  }
+  function musicLyricClock(view, songTime, clipTime, clipStart) {
+    return view === 'result' ? (Number(clipStart) || 0) + clipTime : songTime;
+  }
+  function musicSingingPrompt(text) {
+    return String(text || '').replace(/SILENT VISUAL ONLY for music video:[\s\S]*?One continuous shot, no cuts, no dialogue, silent\./gi, '').trim();
+  }
+  function musicRequestFromJob(job) {
+    if (!job.music_video || !job.steps) return null;
+    const result = { mode: job.ref_images?.length ? 'ref' : 't2v', prompt: job.prompt,
+      duration: job.duration, quality: job.quality, aspect: job.aspect, steps: job.steps,
+      sampler: job.sampler, scheduler: job.scheduler, ref_images: job.ref_images || [],
+      lora_name: job.effective_lora_name || job.lora_name || '',
+      lora_strengths: job.effective_lora_strength || job.lora_strengths || {},
+      music_video: job.music_video, asset_auto_match: false, prompt_rewriter_enabled: false, lane: 'scene' };
+    if (job.mode === 'continuum') Object.assign(result, { continuation_method: 'continuum',
+      duration: job.continuum_chunk_seconds || 5, continuum_chunks: job.continuum_prompts?.length || 1,
+      continuum_segment_prompts: job.continuum_prompts, silent_audio: !job.scene_audio_file,
+      ...(job.scene_audio_file ? { scene_audio_file: job.scene_audio_file, scene_audio_mode: 'reference' } : {}) });
+    else Object.assign(result, { mode: 'ref', scene_audio_file: job.scene_audio_file,
+      scene_audio_mode: 'reference' });
+    return result;
+  }
   const $ = (id) => document.getElementById(`music-video-${id}`);
   const form = $("form");
   if (!form) return;
@@ -6,6 +51,7 @@
   let chunkDuration = 5;
   let duration = 5;
   let productionMode = "normal";
+  let continuumSongAudio = false;
   let stageView = "workspace";
   let timelineView = "song";
   let promptLayout = "single";
@@ -43,7 +89,7 @@
 
   function setTimelineView(view) {
     timelineView = view;
-    for (const name of ["song", "queue"]) {
+    for (const name of ["song", "edit", "queue"]) {
       const active = view === name;
       $(name + "-tab").classList.toggle("on", active);
       $(name + "-tab").setAttribute("aria-selected", String(active));
@@ -51,14 +97,16 @@
     }
     $("song-panel").hidden = view !== "song";
     $("queue").hidden = view !== "queue";
+    $("edit-panel").hidden = view !== "edit";
     if (view === "song") requestAnimationFrame(() => window.dispatchEvent(new Event("resize")));
   }
-  for (const name of ["song", "queue"]) {
+  for (const name of ["song", "edit", "queue"]) {
     $(name + "-tab").addEventListener("click", () => { setTimelineView(name); scheduleWorkspaceSave(); });
     $(name + "-tab").addEventListener("keydown", event => {
       if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
       event.preventDefault();
-      const next = event.key === "Home" ? "song" : event.key === "End" ? "queue" : timelineView === "song" ? "queue" : "song";
+      const tabs = ["song", "edit", "queue"];
+      const next = event.key === "Home" ? "song" : event.key === "End" ? "queue" : tabs[(tabs.indexOf(timelineView) + (event.key === "ArrowLeft" ? 2 : 1)) % 3];
       setTimelineView(next); $(next + "-tab").focus(); scheduleWorkspaceSave();
     });
   }
@@ -67,13 +115,13 @@
     tr: {
       title: "Müzik Klibi", song: "Şarkı seç", start: "Başlangıç (sn)",
       development: "Geliştirme aşamasında",
-      timeline: "Şarkı zaman çizelgesi", none: "Seçilmedi", noPreview: "Henüz önizleme yok",
+      timeline: "Çalışma ve üretimler", editTab: "Çalışma", none: "Seçilmedi", noPreview: "Henüz önizleme yok",
       loadingWave: "Ses dalgası hazırlanıyor…", badWave: "Ses dalgası okunamadı.",
-      listen: "5 saniyeyi dinle", character: "Karakter görseli", direction: "Sahne tarifi",
+      listen: "5 saniyeyi dinle", character: "Karakter görseli (isteğe bağlı)", removeCharacter: "Görseli kaldır", direction: "Sahne tarifi",
       directionHint: "Karanlık sahnede yakın plan, mor ışıklar", quality: "Kalite",
       medium: "Orta · 736p", high: "Kaliteli · 1088p", generate: "Performans klibi üret",
       preview: "Performans Önizlemesi", original: "Orijinal şarkıyla dinle",
-      empty: "Şarkıyı ve karakter görselini seçerek başla.",
+      empty: "Şarkını seçip sahneyi anlat. Karakter görseli isteğe bağlıdır.",
       tooShort: "Şarkı en az 5 saniye olmalı.", tooLarge: "Şarkı en fazla 40 MB olabilir.",
       badAudio: "Bu ses dosyası tarayıcıda açılamadı.", uploading: "Referanslar hazırlanıyor…",
       queued: "Üretim sırada…", rendering: "Performans üretiliyor", done: "Klip hazır. Orijinal şarkıyla senkronu kontrol et.",
@@ -82,13 +130,13 @@
     en: {
       title: "Music Video", song: "Choose song", start: "Start (s)",
       development: "In development",
-      timeline: "Song timeline", none: "No file selected", noPreview: "No preview yet",
+      timeline: "Workspace and production", editTab: "Sequence", none: "No file selected", noPreview: "No preview yet",
       loadingWave: "Reading waveform…", badWave: "Could not read the waveform.",
-      listen: "Play 5-second selection", character: "Character image", direction: "Scene direction",
+      listen: "Play 5-second selection", character: "Character image (optional)", removeCharacter: "Remove image", direction: "Scene direction",
       directionHint: "Close-up on a dark stage with violet lights", quality: "Quality",
       medium: "Medium · 736p", high: "Quality · 1088p", generate: "Generate performance",
       preview: "Performance preview", original: "Play with original song",
-      empty: "Choose a song and a character image to get started.",
+      empty: "Choose a song and describe the scene. A character image is optional.",
       tooShort: "The song must be at least 5 seconds long.", tooLarge: "The song must be 40 MB or smaller.",
       badAudio: "This audio file could not be opened in the browser.", uploading: "Preparing references…",
       queued: "Waiting in the queue…", rendering: "Generating performance", done: "Clip ready. Check the sync with the original song.",
@@ -111,7 +159,7 @@
     extendableHint: "Açıkken bu iş Spectrum olmadan üretilir. Kapalıyken mevcut Spectrum ayarı kullanılır.",
     generate: "Üret", rewriting: "Prompt düzenleniyor…", rewritten: "Prompt düzenlendi.", needPrompt: "Önce bir prompt yaz.",
     directionHint: "Sahneyi, kamerayı ve performansı anlat… (Ctrl+Enter = sıraya ekle)",
-    workspace: "Çalışma alanı", result: "Sonuç", workspaceEmpty: "Karakter görselini seçerek başla.", resultEmpty: "Henüz üretilmiş klip yok.", resultBusy: "Klip üretiliyor. Hazır olduğunda burada görünecek.",
+    workspace: "Çalışma alanı", result: "Sonuç", workspaceEmpty: "Şarkını seçip sahneyi anlat. Karakter görseli isteğe bağlıdır.", resultEmpty: "Henüz üretilmiş klip yok.", resultBusy: "Klip üretiliyor. Hazır olduğunda burada görünecek.",
     preset: "Kalite ön ayarı", draft: "Taslak", medium: "Orta", high: "Kaliteli",
     style: "Görsel tarz", duration: "Bölüm süresi", seconds: "saniye", aspect: "Görüntü oranı",
     advanced: "Üretim ayarları", quality: "Çözünürlük", steps: "Adım", normal: "Normal",
@@ -129,7 +177,7 @@
     separating: "Stemler ayrıştırılıyor", loading_model: "Yerel model hazırlanıyor / ilk kullanımda indiriliyor…",
     starting: "Stem işlemi başlatılıyor…", stemDone: "Ayrı ses kanalları hazır.",
     mix: "Şarkı", vocals: "Vokal", drums: "Davul", bass: "Bas", other: "Diğer",
-    normalHint: "Klip, oynatma imlecinden başlayan sesi performans referansı olarak kullanır.",
+    normalHint: "Klip, bu zaman aralığındaki şarkıyı performans referansı olarak kullanır.",
     continuumHint: "Bölümler tek bir Continuum videosu oluşturur. Şarkı önizlemede eşlenir. Bu modda şarkıya bağlı dudak senkronu desteklenmiyor.",
     tooShort: "Şarkı klip süresinden kısa.",
     listenSelection: "Seçimi dinle", modeDirection: "Sahne ve kamera tarifi",
@@ -150,7 +198,7 @@
     extendableHint: "When on, this run skips Spectrum. When off, your existing Spectrum setting is used.",
     generate: "Generate", rewriting: "Rewriting prompt…", rewritten: "Prompt rewritten.", needPrompt: "Write a prompt first.",
     directionHint: "Describe the scene, camera and performance… (Ctrl+Enter = queue)",
-    workspace: "Workspace", result: "Result", workspaceEmpty: "Choose a character image to get started.", resultEmpty: "No generated clip yet.", resultBusy: "Your clip is being generated. It will appear here when ready.",
+    workspace: "Workspace", result: "Result", workspaceEmpty: "Choose a song and describe the scene. A character image is optional.", resultEmpty: "No generated clip yet.", resultBusy: "Your clip is being generated. It will appear here when ready.",
     preset: "Quality preset", draft: "Draft", medium: "Medium", high: "Quality",
     style: "Visual style", duration: "Section duration", seconds: "seconds", aspect: "Aspect ratio",
     advanced: "Generation settings", quality: "Resolution", steps: "Steps", normal: "Normal",
@@ -168,7 +216,7 @@
     separating: "Separating stems", loading_model: "Loading local model / downloading on first use…",
     starting: "Starting stem separation…", stemDone: "Separated audio tracks are ready.",
     mix: "Song", vocals: "Vocals", drums: "Drums", bass: "Bass", other: "Other",
-    normalHint: "The clip uses the audio starting at the playhead as its performance reference.",
+    normalHint: "The clip uses the song at this time interval as its performance reference.",
     continuumHint: "Sections produce one Continuum video. Preview plays the matching song excerpt. Song-driven lip sync is unavailable in this mode.",
     tooShort: "The song is shorter than the clip duration.",
     listenSelection: "Play selection", modeDirection: "Scene and camera direction",
@@ -182,6 +230,11 @@
   let lastJob;
   let resultJob;
   let musicJobs = [];
+  let editTimeline = null;
+  let timelineBanks = {};
+  let timelineSongKey = "";
+  const songKey = file => file ? [file.name, file.size, file.lastModified].join("|") : "";
+  const nextStart = () => editTimeline?.model.end() || 0;
   let musicJobRecords = {};
   try { musicJobRecords = JSON.parse(localStorage.getItem("h3.musicVideoJobs") || "{}"); } catch {}
   if (!musicJobRecords || typeof musicJobRecords !== "object" || Array.isArray(musicJobRecords)) musicJobRecords = {};
@@ -275,10 +328,26 @@
     status = key;
     statusDetail = detail;
     $("status").textContent = [strings()[key], detail].filter(Boolean).join(" ");
+    if (key === "uploading") showStageProgress({ status: "queued", progress: 0, progress_label: strings()[key] });
+  }
+
+  function showStageProgress(job) {
+    const box = $("progress");
+    if (!box) return;
+    box.hidden = !job;
+    if (!job) return;
+    const percent = job.status === "done" ? 100 : Math.min(99, Math.max(0, Math.round(Number(job.progress) || 0)));
+    $("progress-fill").style.width = `${percent}%`;
+    $("progress-pct").textContent = `${percent}%`;
+    $("progress-track").setAttribute("aria-valuenow", String(percent));
+    $("progress-label").textContent = job.error || job.progress_label || (job.status === "queued" ? strings().queued : strings().rendering);
+    box.dataset.status = job.status;
   }
 
   function translate() {
     const copy = strings();
+    $("lyrics-overlay-label").textContent = document.documentElement.lang === 'tr' ? 'Sözleri videoda göster' : 'Show lyrics on video';
+    $("sing-label").textContent = document.documentElement.lang === 'tr' ? 'Şarkıyı söyle · Deneysel' : 'Sing the song · Experimental';
     document.getElementById("ws-music").textContent = copy.title;
     form.closest("main").querySelectorAll("[data-music-text]").forEach((node) => {
       node.textContent = copy[node.dataset.musicText];
@@ -313,19 +382,22 @@
     wave.setAttribute("aria-valuenow", String(source.currentTime || 0));
     wave.setAttribute("aria-disabled", String(!ready || locked));
     const audioReady = Number.isFinite(source.duration) && source.duration > 0 && Boolean(sourceUrl);
-    $("play").disabled = locked || !audioReady || !source.paused;
-    $("stop").disabled = !audioReady || source.paused;
-    $("restart").disabled = locked || !audioReady;
-    $("generate").disabled = locked || !ready || source.currentTime + duration > source.duration + .001 || !$("character").files.length;
+    $("play").disabled = !audioReady;
+    $("stop").disabled = !audioReady;
+    $("restart").disabled = !audioReady;
+    $("generate").disabled = locked || !ready || nextStart() + duration > source.duration + .001;
     $("song").disabled = locked || Boolean(decoding);
-    for (const id of ["character", "direction"]) $(id).disabled = locked;
+    for (const id of ["character", "direction", "sing"]) $(id).disabled = locked;
+    $("sing").disabled ||= productionMode === 'continuum' && !continuumSongAudio;
+    $("sing").title = productionMode === 'continuum' && !continuumSongAudio ? 'Şarkı desteği için kuyruk bittikten sonra Studio yeniden başlatılmalı.' : '';
+    $("remove-character").disabled = locked || !$("character").files.length;
     for (const node of form.querySelectorAll("#music-video-presets button, #music-video-styles button, #music-video-aspects button, #music-video-continuum, #music-video-layout button, #music-video-count, #music-video-context, #music-video-continuity, #music-video-extendable, #music-video-rewrite, #music-video-sections textarea, #music-video-sections button, #music-video-add-section, #music-video-duration, #music-video-quality, #music-video-steps, #music-video-seed")) node.disabled = locked;
     $("separate").disabled = stemBusy || !sourceUrl || busy;
     $("stem-channels").disabled = $("stem-device").disabled = $("stem-preset").disabled = stemBusy;
     $("lyrics-extract").disabled = lyricsBusy || restoringWorkspace || !sourceUrl;
     for (const id of ["lyrics-input", "lyrics-file", "lyrics-edit", "stamp-lyric"]) $(id).disabled = lyricsBusy || restoringWorkspace || projectSaveBusy;
     $("project-save").disabled = restoringWorkspace || projectSaveBusy;
-    $("project-select").disabled = restoringWorkspace || projectSaveBusy;
+    $("project-select").disabled = locked;
     $("project-name").disabled = restoringWorkspace || projectSaveBusy;
     updateControls();
     drawWave();
@@ -335,11 +407,12 @@
     const preview = $("character-preview");
     const showResult = stageView === "result" && Boolean(video.getAttribute("src"));
     video.hidden = !showResult;
-    preview.hidden = stageView !== "workspace" || !characterUrl;
+    preview.hidden = stageView !== "workspace" || !characterUrl || Boolean(editTimeline?.model.scenes.length);
+    editTimeline?.setVisible(stageView === "workspace");
     $("original-toggle").hidden = !showResult || !original.getAttribute("src");
     $("stage-empty").textContent = stageView === "workspace" ? strings().workspaceEmpty
       : busy ? strings().resultBusy : strings().resultEmpty;
-    $("stage-empty").hidden = showResult || !preview.hidden;
+    $("stage-empty").hidden = showResult || !preview.hidden || Boolean(editTimeline);
     $("view").dataset.view = stageView;
     $("view").setAttribute("aria-label", strings().preview);
     for (const tab of $("view").querySelectorAll("[data-music-view]")) {
@@ -349,6 +422,7 @@
       tab.tabIndex = selected ? 0 : -1;
     }
     $("stage").classList.toggle("has-video", !preview.hidden || !video.hidden);
+    renderLyricOverlay();
   }
 
   function selectStage(view) {
@@ -399,6 +473,11 @@
     source.removeAttribute("src");
     source.load();
     const file = $("song").files[0];
+    if (!restoringWorkspace) {
+      if (timelineSongKey) timelineBanks[timelineSongKey] = editTimeline?.snapshot();
+      timelineSongKey = songKey(file);
+      editTimeline?.restore(timelineBanks[timelineSongKey]);
+    }
     lyricKey = file ? "h3.musicLyrics." + [file.name, file.size, file.lastModified].join(".") : "";
     try { $("lyrics-input").value = lyricKey ? localStorage.getItem(lyricKey) || "" : ""; } catch {}
     parseLyrics();
@@ -473,9 +552,9 @@
     }
     updateForm();
   }
-  $("play").addEventListener("click", () => void playSong());
-  $("stop").addEventListener("click", () => source.pause());
-  $("restart").addEventListener("click", () => void playSong(true));
+  $("play").addEventListener("click", () => { if (!source.paused) source.pause(); else void playSong(); });
+  $("stop").addEventListener("click", () => { source.currentTime = Math.max(0, source.currentTime - 5); });
+  $("restart").addEventListener("click", () => { source.currentTime = Math.min(source.duration || 0, source.currentTime + 5); });
   source.addEventListener("timeupdate", () => {
     updateForm();
     highlightLyrics(source.currentTime);
@@ -542,6 +621,7 @@
   function finish(key, detail) {
     busy = false;
     showStatus(key, detail);
+    if (key === "failed" || key === "cancelled") showStageProgress({ status: key, progress: 0, error: detail || strings()[key] });
     refreshStage();
     updateForm();
   }
@@ -556,7 +636,8 @@
         original.src = job.audio;
         useOriginal.checked = true;
         video.muted = true;
-        stageView = "result";
+        stageView = "workspace";
+        if (source.paused) source.currentTime = Math.min(nextStart(), source.duration || nextStart());
         refreshStage();
         finish("done");
         scheduleWorkspaceSave();
@@ -581,60 +662,62 @@
     if (busy || rewriting || !hasAudio() || !form.reportValidity()) return;
     const song = $("song").files[0];
     const character = $("character").files[0];
-    if (!song || !character) return;
-    const offset = source.currentTime || 0;
+    if (!song) return;
+    const offset = nextStart();
     if (!Number.isFinite(offset) || offset < 0 || offset + duration > source.duration + 0.001) {
       showStatus("remainingAudio");
       window.h3Toast?.(strings().remainingAudio);
       return false;
     }
     const direction = $("direction").value.trim();
+    if (productionMode === "continuum" && promptLayout === "sections" &&
+        (!direction || [...sections.querySelectorAll("textarea")].some(area => !area.value.trim()))) {
+      showStatus("needPrompt"); window.h3Toast?.(strings().needPrompt); return false;
+    }
     pausePreview();
     stageView = "workspace";
     refreshStage();
     busy = true;
     updateForm();
     showStatus("uploading");
+    editTimeline?.setSubmitting(true);
     try {
       const lora = preset === "high" ? { lora_name: "", lora_strengths: {} } : await window.H3MusicProduction.speedLora();
+      const singing = $("sing").checked;
+      if (singing && productionMode === 'continuum' && !continuumSongAudio) throw Error('Şarkı desteği için kuyruk bittikten sonra Studio yeniden başlatılmalı.');
+      const guidedAudio = productionMode === "normal" || singing;
       const audio = await upload("/api/refs/upload-audio", song,
-        productionMode === "normal" ? { start: offset, end: offset + duration } : {});
-      const image = await upload("/api/refs/upload", character);
+        guidedAudio ? { start: offset, end: offset + duration } : {});
+      const image = character ? await upload("/api/refs/upload", character) : null;
       const styleHint = window.H3MusicProduction.styleHint(style);
-      const prompt = [
-        "<Picture 1> is the performer and defines their identity, hair and clothing.",
-        productionMode === "normal" ? "<Audio 1> is the exact song excerpt the performer is singing." : "Visual music video sequence. No speech, text or subtitles.",
-        productionMode === "normal" ? "One continuous shot. Match the mouth movements to the sung syllables and pauses in <Audio 1> from the first frame." : "Keep the same performer, costume, scene geography and lighting through the sequence.",
-        "Preserve the performer's identity. No spoken dialogue, subtitles or cuts.",
-        styleHint,
-        direction ? `Scene direction: ${direction}` : "A cinematic live performance on a dark stage with soft colored light.",
-      ].join(" ");
+      const visual = musicVisualPrompt(Boolean(image), productionMode, styleHint, direction, singing);
+      const prompt = visual.prompt;
       const musicMetadata = {
         song_name: song.name, start_sec: offset, duration_sec: duration,
-        audio_file: audio.filename, audio_offset: productionMode === "continuum" ? offset : 0,
+        audio_file: audio.filename, audio_offset: guidedAudio ? 0 : offset,
       };
-      const job = await request("/api/generate", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          mode: "ref", ref_images: [image.name],
+      const payload = {
+          mode: image || productionMode === "normal" ? "ref" : "t2v", ref_images: image ? [image.name] : [],
           ...(productionMode === "normal"
             ? { scene_audio_file: audio.filename, scene_audio_mode: "reference" }
             : { continuation_method: "continuum", continuum_chunks: sectionCount(),
                 continuum_segment_prompts: promptLayout === "single" ? Array(sectionCount()).fill(prompt)
                   : [prompt, ...[...sections.querySelectorAll("textarea")].map(node =>
-                    "<Picture 1> defines the same performer, face and clothing. " + styleHint + ". " + node.value.trim())],
-                continuum_context: $("context").value.trim() || "One continuous music video performance. Preserve face, clothing, light and screen direction.",
+                    visual.sectionPrefix + styleHint + ". " + node.value.trim())],
+                continuum_context: $("context").value.trim() || visual.context,
                 continuum_continuity: $("continuity").value, continuum_extendable: $("extendable").checked }),
+          ...(singing ? { scene_audio_file: audio.filename, scene_audio_mode: "reference" } : {}),
           prompt, duration: chunkDuration, quality: $("quality").value, aspect,
           steps: Number($("steps").value), seed: Number($("seed").value),
           sampler: "res_multistep", scheduler: "simple", ...lora,
-          silent_audio: productionMode === "continuum", asset_auto_match: false, prompt_rewriter_enabled: false, lane: "scene",
+          silent_audio: !guidedAudio, asset_auto_match: false, prompt_rewriter_enabled: false, lane: "scene",
           music_video: musicMetadata,
-        }),
-      });
-      lastJob = { id: job.id, audio: audio.url, offset, audioOffset: productionMode === "continuum" ? offset : 0 };
-      musicJobRecords[job.id] = { ...lastJob, song_name: song.name, duration_sec: duration };
+      };
+      const job = await request("/api/generate", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+      editTimeline.register(job, { id: crypto.randomUUID(), start: offset, duration, prompt, request: payload });
+      editTimeline.setSubmitting(false);
+      lastJob = { id: job.id, audio: audio.url, offset, audioOffset: guidedAudio ? 0 : offset };
+      musicJobRecords[job.id] = { ...lastJob, song_name: song.name, duration_sec: duration, request: payload };
       try { localStorage.setItem("h3.musicVideoJobs", JSON.stringify(musicJobRecords)); } catch {}
       updateMusicQueueJob({ ...job, music_video: musicMetadata });
       try { sessionStorage.setItem("h3.musicVideoJob", JSON.stringify(lastJob)); } catch {}
@@ -642,18 +725,23 @@
       await watch(lastJob);
       return true;
     } catch (error) {
+      editTimeline?.setSubmitting(false);
       finish("failed", error.message);
       return false;
     }
   }
   form.addEventListener("submit", generatePerformance);
+  $("remove-character").addEventListener("click", () => {
+    $("character").value = "";
+    $("character").dispatchEvent(new Event("change", { bubbles: true }));
+  });
 
   window.H3MusicProduction.directorContext = () => ({
     workspace: "music", visual_style: style, clip_duration: chunkDuration,
     quality: $("quality").value, aspect, prompt_mode: productionMode,
     section_count: sectionCount(), song: $("song").files[0]?.name || "",
-    performer_selected: Boolean($("character").files.length), start: source.currentTime || 0,
-    end: (source.currentTime || 0) + duration, current_prompt: $("direction").value,
+    performer_selected: Boolean($("character").files.length), start: nextStart(),
+    end: nextStart() + duration, current_prompt: $("direction").value,
     section_prompts: [...sections.querySelectorAll("textarea")].map(area => area.value),
   });
   window.H3MusicProduction.setDirectorSettings = (settings) => {
@@ -688,7 +776,7 @@
     updateForm();
     scheduleWorkspaceSave();
     if (!queue) return true;
-    if (!hasAudio() || !$("song").files.length || !$("character").files.length) {
+    if (!hasAudio() || !$("song").files.length) {
       showStatus("empty");
       window.h3Toast?.(strings().empty);
       return false;
@@ -712,16 +800,17 @@
       projectAsset($("song").files[0]), projectAsset($("character").files[0]),
     ]);
     return {
-      version: 1, project_id: projectId, project_name: $("project-name").value,
+      edit_timeline: { tracks: { ...timelineBanks, [timelineSongKey]: editTimeline?.snapshot() } },
+      version: 2, project_id: projectId, project_name: $("project-name").value,
       song, character, position: source.currentTime || 0,
-      settings: { preset, aspect, style, chunk_duration: chunkDuration, production_mode: productionMode,
+      settings: { preset, aspect, style, chunk_duration: chunkDuration, production_mode: productionMode, singing: $("sing").checked,
         prompt_layout: promptLayout, quality: $("quality").value, steps: $("steps").value, seed: $("seed").value,
         count: $("count").value, continuity: $("continuity").value, context: $("context").value,
         extendable: $("extendable").checked, stem_device: $("stem-device").value,
         stem_preset: $("stem-preset").value, stem_channels: $("stem-channels").value },
       direction: $("direction").value,
       sections: [...sections.querySelectorAll("textarea")].map(area => area.value),
-      lyrics: $("lyrics-input").value, editing_lyrics: !$("lyrics-input").hidden,
+      lyrics: $("lyrics-input").value, editing_lyrics: !$("lyrics-input").hidden, lyric_overlay: $("lyrics-overlay-toggle").checked,
       stem_job: stemJob, selected_stems: [...selectedStems], lyrics_job: lyricsBusy ? lyricsJob : null,
       timeline_view: timelineView, stage_view: stageView, last_job: lastJob, result: resultJob, use_original: useOriginal.checked,
       result_position: video.currentTime || 0, job_records: musicJobRecords,
@@ -780,7 +869,7 @@
 
   async function restoreWorkspace(record) {
     const state = record.state;
-    if (!state || state.version !== 1) throw Error("Unsupported music project version");
+    if (!state || ![1, 2].includes(state.version)) throw Error("Unsupported music project version");
     restoringWorkspace = true;
     ++workspaceVersion;
     clearTimeout(draftTimer);
@@ -789,6 +878,7 @@
     updateForm();
     try {
       const settings = state.settings || {};
+      $("sing").checked = Boolean(settings.singing);
       preset = ["draft", "medium", "high"].includes(settings.preset) ? settings.preset : "medium";
       aspect = settings.aspect || "16:9";
       style = settings.style || "realistic";
@@ -810,6 +900,7 @@
       }
       markChoice($("styles"), "[data-style]", style, "style");
       markChoice($("aspects"), "[data-aspect]", aspect, "aspect");
+      timelineBanks = state.edit_timeline?.tracks || {};
       await Promise.all([restoreProjectAsset(state.song, $("song")), restoreProjectAsset(state.character, $("character"))]);
       if (state.song) {
         await new Promise(resolve => {
@@ -826,15 +917,18 @@
         });
       } else $("song").dispatchEvent(new Event("change", { bubbles: true }));
       $("character").dispatchEvent(new Event("change", { bubbles: true }));
+      timelineSongKey = songKey($("song").files[0]);
+      editTimeline?.restore(timelineBanks[timelineSongKey]);
       if (hasAudio()) source.currentTime = Math.min(source.duration, Math.max(0, Number(state.position) || 0));
       $("lyrics-input").value = state.lyrics || "";
+      $("lyrics-overlay-toggle").checked = state.lyric_overlay !== false;
       saveLyrics();
       $("lyrics-input").hidden = $("stamp-lyric").hidden = !state.editing_lyrics;
       $("lyrics").hidden = Boolean(state.editing_lyrics);
       musicJobRecords = { ...musicJobRecords, ...(state.job_records || {}) };
       lastJob = state.last_job || null;
       resultJob = state.result || null;
-      setTimelineView(state.timeline_view === "queue" ? "queue" : "song");
+      setTimelineView(["song", "edit", "queue"].includes(state.timeline_view) ? state.timeline_view : "song");
       stageView = state.stage_view === "result" ? "result" : "workspace";
       video.removeAttribute("src");
       original.removeAttribute("src");
@@ -979,6 +1073,10 @@
   }
 
   function renderMusicQueue() {
+    editTimeline?.update(musicJobs);
+    const active = musicJobs.find(job => job.status === "running") || musicJobs.find(job => job.status === "queued")
+      || musicJobs.find(job => job.id === lastJob?.id);
+    showStageProgress(active);
     const holder = $("queue-list");
     if (!holder) return;
     const copy = strings();
@@ -1037,12 +1135,23 @@
         row.append(error);
       }
       if (job.status === "done" && job.output?.url) {
+        const actions = document.createElement("div"); actions.className = "music-video-queue-actions";
+        const add = document.createElement("button"); add.type = "button"; add.className = "btn-secondary";
+        add.textContent = document.documentElement.lang === "tr" ? "Çalışmaya ekle" : "Add to sequence";
+        add.addEventListener("click", () => {
+          if (metadata.song_name && metadata.song_name !== $("song").files[0]?.name) {
+            window.h3Toast?.("Choose this clip's song first."); return;
+          }
+          editTimeline.importJob(job, { id: crypto.randomUUID(), start: nextStart(), duration: Number(seconds),
+            name: metadata.song_name || copy.queueClip, prompt: job.prompt || "", request: saved.request || musicRequestFromJob(job) });
+          stageView = "workspace"; refreshStage();
+        }); actions.append(add);
         const open = document.createElement("button");
         open.type = "button";
         open.className = "btn-secondary";
         open.textContent = copy.queueOpen;
         open.addEventListener("click", () => openMusicQueueResult(job));
-        row.append(open);
+        actions.append(open); row.append(actions);
       }
       holder.append(row);
     }
@@ -1068,15 +1177,16 @@
       : (highQuality ? copy.stemHighInfo : copy.stemFastInfo);
     $("stem-profile").textContent = profile + (sixChannels ? " · " + copy.stemSixHint : "");
     const tr = document.documentElement.lang === "tr";
-    const transport = tr ? { play: "Oynat", stop: "Durdur", restart: "En baştan başlat" }
-      : { play: "Play", stop: "Stop", restart: "Restart from beginning" };
+    const transport = tr ? { play: source.paused ? "Oynat" : "Duraklat", stop: "5 saniye geri", restart: "5 saniye ileri" }
+      : { play: source.paused ? "Play" : "Pause", stop: "Back 5 seconds", restart: "Forward 5 seconds" };
+    $("play").textContent = source.paused ? "▶" : "Ⅱ"; $("stop").textContent = "≪"; $("restart").textContent = "≫";
     for (const [id, label] of Object.entries(transport)) {
       $(id).title = label;
       $(id).setAttribute("aria-label", label);
     }
     $("play").parentElement.setAttribute("aria-label", tr ? "Şarkı oynatıcısı" : "Song player");
-    $("mode-hint").textContent = hasAudio() && source.currentTime + duration > source.duration + .001
-      ? copy.remainingAudio : productionMode === "normal" ? copy.normalHint : copy.continuumHint;
+    $("mode-hint").textContent = hasAudio() && nextStart() + duration > source.duration + .001
+      ? copy.remainingAudio : `${tr ? "Sonraki sahne" : "Next scene"}: ${timestamp(nextStart())} – ${timestamp(nextStart() + duration)}. ` + ($("sing").checked ? (tr ? 'Bu aralıktaki şarkı sesi üretimi yönlendirir. Dudak senkronu deneysel; sonucu kontrol et.' : 'This song interval drives generation. Lip sync is experimental; review the result.') : productionMode === "normal" ? copy.normalHint : copy.continuumHint);
     $("preset-summary").textContent = `${$("quality").value}p · ${$("steps").value} ${copy.steps.toLowerCase()}${preset !== "high" ? " · Hybrid r48 LoRA" : ""}`;
     const perSection = productionMode === "continuum" && promptLayout === "sections";
     $("continuum-settings").hidden = productionMode !== "continuum";
@@ -1219,7 +1329,7 @@
     for (const line of $("lyrics-input").value.split(/\r?\n/)) {
       const matches = [...line.matchAll(/\[(\d+):([0-5]?\d(?:\.\d+)?)\]/g)];
       const text = line.replace(/\[[^\]]*\]/g, "").trim();
-      if (!text) continue;
+      if (!text && !matches.length) continue;
       if (!matches.length) lyrics.push({ text, time: null });
       for (const match of matches) lyrics.push({ text, time: Number(match[1]) * 60 + Number(match[2]) });
     }
@@ -1255,20 +1365,51 @@
       row.append(document.createTextNode(lyric.text));
       list.append(row);
     });
-    highlightLyrics(source.currentTime || 0);
+    highlightLyrics(musicLyricClock(stageView, source.currentTime || 0, video.currentTime || 0, (resultJob || lastJob)?.offset));
   }
   function highlightLyrics(time) {
-    let active = -1;
-    lyrics.forEach((line, index) => {
-      if (line.time !== null && line.time <= time && (active < 0 || line.time >= lyrics[active].time)) active = index;
-    });
+    const active = musicLyricAt(lyrics, time);
     for (const row of $("lyrics").children) {
       const selected = Number(row.dataset.lyric) === active;
+      const newlySelected = selected && row.getAttribute('aria-current') !== 'true';
       row.classList.toggle("on", selected);
       if (selected) row.setAttribute("aria-current", "true");
       else row.removeAttribute("aria-current");
+      if (newlySelected && !$("lyrics").hidden) {
+        const list = $("lyrics");
+        const bounds = list.getBoundingClientRect();
+        const line = row.getBoundingClientRect();
+        if (bounds.height > 0) list.scrollTo({
+          top: Math.max(0, list.scrollTop + line.top - bounds.top - (list.clientHeight - line.height) / 2),
+          behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
+        });
+      }
     }
+    renderLyricOverlay();
   }
+  function renderLyricOverlay() {
+    const overlay = $("lyric-overlay");
+    const time = musicLyricClock(stageView, source.currentTime || 0, video.currentTime || 0, (resultJob || lastJob)?.offset);
+    const index = musicLyricAt(lyrics, time);
+    const scene = stageView === 'workspace' && editTimeline?.model.at(time);
+    const take = scene && editTimeline.model.selectedTake(scene);
+    const hasVideo = stageView === 'result' ? Boolean(video.getAttribute('src')) : take?.status === 'done' && Boolean(take.url);
+    const text = index >= 0 ? lyrics[index].text : '';
+    if (overlay.textContent !== text) overlay.textContent = text;
+    overlay.hidden = !$("lyrics-overlay-toggle").checked || !hasVideo || !text;
+  }
+  let lyricFrame = 0;
+  function animateLyrics() {
+    cancelAnimationFrame(lyricFrame);
+    renderLyricOverlay();
+    const media = stageView === 'result' ? video : source;
+    if (!media.paused && !media.ended) lyricFrame = requestAnimationFrame(animateLyrics);
+  }
+  for (const media of [source, video]) {
+    for (const event of ['play', 'pause', 'seeked', 'seeking', 'ended', 'loadedmetadata']) media.addEventListener(event, animateLyrics);
+  }
+  $("lyrics-overlay-toggle").addEventListener('change', () => { renderLyricOverlay(); scheduleWorkspaceSave(); });
+  window.addEventListener('pagehide', () => cancelAnimationFrame(lyricFrame));
   function saveLyrics() {
     try { if (lyricKey) localStorage.setItem(lyricKey, $("lyrics-input").value); } catch {}
     parseLyrics();
@@ -1528,7 +1669,72 @@
     clearTimeout(lyricsTimer);
     pausePreview();
   });
+  $("sing").addEventListener('change', () => { updateForm(); scheduleWorkspaceSave(); });
+  editTimeline = window.H3MusicTimeline.mount($("edit-timeline"), {
+    canSing: scene => scene.request?.continuation_method !== 'continuum' || continuumSongAudio,
+    audio: source,
+    peaks: () => peaks,
+    onChange: () => { updateForm(); scheduleWorkspaceSave(); },
+    showWorkspace: () => { stageView = "workspace"; refreshStage(); },
+    onNext: () => {
+      $("direction").value = "";
+      for (const area of sections.querySelectorAll("textarea")) area.value = "";
+      $("direction").focus(); scheduleWorkspaceSave();
+    },
+    async regenerate(scene, { singing = false } = {}) {
+      if (busy || restoringWorkspace) throw Error("Wait for the current production to finish.");
+      const song = $("song").files[0]; if (!song) throw Error("Choose the original song first.");
+      const payload = JSON.parse(JSON.stringify(scene.request));
+      const isContinuum = payload.continuation_method === "continuum";
+      if (isContinuum && singing && !continuumSongAudio) throw Error('Şarkı desteği için kuyruk bittikten sonra Studio yeniden başlatılmalı.');
+      const guidedAudio = !isContinuum || singing || Boolean(payload.scene_audio_file);
+      const renderDuration = payload.music_video?.duration_sec || payload.duration * (payload.continuum_chunks || 1);
+      if (scene.start + renderDuration > source.duration + .001) throw Error("The song is shorter than this scene's render duration.");
+      busy = true; updateForm();
+      try {
+        const audio = await upload("/api/refs/upload-audio", song, guidedAudio ? { start: scene.start, end: scene.start + renderDuration } : {});
+        payload.prompt = scene.prompt; payload.seed = -1;
+        if (singing) {
+          const singingDirection = `The on-screen performer sings the vocal syllables and pauses in ${isContinuum ? 'the driving audio' : '<Audio 1>'} in sync. Continue through the song timeline without restarting. Preserve identity, clothing and scene. No dialogue or subtitles.`;
+          payload.prompt = singingDirection + ' ' + musicSingingPrompt(payload.prompt);
+          payload.continuum_context = musicSingingPrompt(payload.continuum_context);
+          if (isContinuum) payload.continuum_segment_prompts = (payload.continuum_segment_prompts || [scene.prompt]).map(p => singingDirection + ' ' + musicSingingPrompt(p));
+        }
+        if (isContinuum) {
+          const parts = payload.continuum_segment_prompts || [];
+          payload.continuum_segment_prompts = parts.every(p => p === parts[0]) ? Array(payload.continuum_chunks).fill(payload.prompt) : [payload.prompt, ...parts.slice(1)];
+        } else { payload.scene_audio_file = audio.filename; payload.scene_audio_mode = "reference"; }
+        if (guidedAudio) { payload.scene_audio_file = audio.filename; payload.scene_audio_mode = 'reference'; payload.silent_audio = false; }
+        payload.music_video = { song_name: song.name, start_sec: scene.start, duration_sec: renderDuration,
+          audio_file: audio.filename, audio_offset: guidedAudio ? 0 : scene.start };
+        const job = await request("/api/generate", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+        editTimeline.register(job, { prompt: payload.prompt, request: payload, replacePrevious: true }, scene.id);
+        lastJob = { id: job.id, audio: audio.url, offset: scene.start, audioOffset: guidedAudio ? 0 : scene.start };
+        musicJobRecords[job.id] = { ...lastJob, song_name: song.name, duration_sec: renderDuration };
+        updateMusicQueueJob(job); scheduleWorkspaceSave(); void watch(lastJob);
+      } catch (error) { finish("failed", error.message); throw error; }
+    },
+    async export(clips) {
+      const song = await projectAsset($("song").files[0]); if (!song) throw Error("Choose a song first.");
+      return request("/api/music-edit/export", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ song_file: song.file_id, clips }) });
+    },
+  });
+  const songCard = $("song").closest('.studio-upload-card');
+  const songRemove = document.createElement('button'); songRemove.type = 'button'; songRemove.className = 'music-song-remove'; songRemove.textContent = '×'; songRemove.setAttribute('aria-label', 'Şarkıyı kaldır'); songCard.append(songRemove);
+  songRemove.addEventListener('click', () => { $("song").value = ''; $("song").dispatchEvent(new Event('change')); });
+  const assetThumb = document.createElement('img'); assetThumb.className = 'music-asset-thumb'; assetThumb.alt = 'Yüklenen görsel'; $("character").closest('.studio-upload-card').append(assetThumb);
+  function refreshUploads() {
+    const loaded = Boolean($("song").files.length); songCard.classList.toggle('has-song', loaded); songRemove.hidden = !loaded;
+    assetThumb.hidden = !characterUrl; if (characterUrl) assetThumb.src = characterUrl;
+  }
+  new MutationObserver(refreshUploads).observe($("song-name"), {childList:true,subtree:true});
+  $("song").addEventListener('change', refreshUploads); $("character").addEventListener('change', refreshUploads); refreshUploads();
   translate();
   updateForm();
+  request('/api/health').then(health => {
+    continuumSongAudio = Boolean(health.continuum_song_audio);
+    updateForm(); editTimeline.render();
+  }).catch(() => {});
   void initializeMusicWorkspace();
 })();

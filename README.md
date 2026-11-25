@@ -959,6 +959,12 @@ API: `GET /api/h3-enhancements` returns `refmod_enabled`, `refmod_ready`, `hyper
 
 Settings → Video engine includes an opt-in Spectrum switch. It is off by default. See [setup, local API and comparison notes](docs/spectrum-acceleration.md).
 
+### Protected Continuum decoding
+
+For persistent pre-VAE checkpoints and disk-backed Continuum decoding, see
+[decode recovery](docs/decode-recovery.md). No sampling or quality preset changes
+are required.
+
 ## Sponsors
 
 Enjoying H3 Studio? [Buy Erdin a coffee](https://buymeacoffee.com/erdindev) to support ongoing development, bug fixes, and new features.

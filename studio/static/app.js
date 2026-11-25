@@ -5891,6 +5891,26 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
     }
   }
 
+  async function reproduceClip(clipId, button) {
+    if (!clipId) return;
+    if (button) button.disabled = true;
+    try {
+      const response = await fetch(`/api/clips/${encodeURIComponent(clipId)}/reproduce`, {method: "POST"});
+      const data = await response.json().catch(() => ({}));
+      if (response.status === 404 && data.detail === "Not Found") {
+        throw new Error(tt("cinema.reproduceRestart"));
+      }
+      if (!response.ok) throw new Error(errDetail(data));
+      toast(tt(data.already_queued ? "clip.reproduceBusy" : "clip.reproduceQueued"));
+      setProdLane(data.job?.lane || "scene");
+      await refreshJobs();
+    } catch (error) {
+      toast(String(error.message || error));
+    } finally {
+      if (button?.isConnected) button.disabled = false;
+    }
+  }
+
   async function produceCinemaOne(shotId, button) {
     const shot = cinemaShotById(shotId);
     if (!shot || !(shot.text || "").trim()) {
@@ -6356,6 +6376,7 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
     stage?.classList.remove("has-video");
     $("btn-player-close")?.classList.add("hidden");
     $("btn-player-delete")?.classList.add("hidden");
+    $("btn-reproduce")?.classList.add("hidden");
     $("btn-player-next")?.classList.add("hidden");
     $("btn-player-prev")?.classList.add("hidden");
     $("btn-download")?.setAttribute("href", "#");
@@ -6406,6 +6427,7 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
       (jobId && state.galleryItems && state.galleryItems.find((j) => j.id === jobId)) ||
       null;
     if (job && prompt !== undefined) setClipPrompt(prompt, jobProductionMeta(job), job.seed);
+    $("btn-reproduce")?.classList.toggle("hidden", !jobId);
     document.dispatchEvent(new CustomEvent('h3-player-clip', {detail:job}));
     const name =
       downloadName ||
@@ -7893,7 +7915,7 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
     const targetContext = directorTargetContext();
     const instructions = {
       motion: "Help operate the active Motion workspace. Preserve the uploaded motion video and identity references. Write prompts for the selected Motion mode, not a standalone film. Return ready prompts in brief.shots when requested. Do not require a production-purpose selection.",
-      music: "Help operate the Music Video workspace with its selected song interval and performer image. Write visual performance directions in brief.shots. Keep the requested section count. Normal mode uses the song as an audio reference. Continuum currently supports visuals with song playback but not song-driven lip sync.",
+      music: "Help operate the Music Video workspace with its selected song interval and performer image. Write visual performance directions in brief.shots. Keep the requested section count. Normal mode uses the song as an audio reference. Continuum has an explicit experimental Sing the song option using the scene's exact audio interval as Driving Audio. Do not promise exact lip sync; visual-only Continuum uses song playback without audio guidance.",
       game: "Help operate Game / Sprites using its selected character and animations. Return a static character description of at most 400 characters in brief.shots[0].h3Prompt. Existing animation templates handle movement, fixed camera and background. Do not introduce cinematic camera movement or scenery.",
       influencer: "The AI Influencer workspace is in development. Help plan the request within that context.",
     };
@@ -10085,6 +10107,16 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
           <button type="button" class="gallery-still btn-ghost" title="${tt("gallery.stillTitle")}">${tt("gallery.stillBtn")}</button>
         </div>
         <div class="meta">${j.duration != null ? jobVideoSeconds(j) + tt("sec") + " · " : ""}${j.width || "?"}×${j.height || "?"} · ${j.mode || "t2v"}${renderLabel ? " · " + renderLabel : ""}${clock ? " · " + clock : ""}</div>`;
+      const repeat = document.createElement("button");
+      repeat.type = "button";
+      repeat.className = "btn-secondary gallery-reproduce";
+      repeat.textContent = tt("clip.reproduce");
+      repeat.title = tt("clip.reproduceHelp");
+      repeat.onclick = (event) => {
+        event.stopPropagation();
+        void reproduceClip(j.id, repeat);
+      };
+      card.appendChild(repeat);
       const pickBtn = card.querySelector(".gallery-merge-pick");
       card.querySelector('.gallery-download').onclick = e => e.stopPropagation();
       if (pickBtn) {
@@ -10588,7 +10620,7 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
   async function submitGenerate() {
     const typed = $("prompt")?.value.trim() || "";
     const sectionPrompt = state.produceMode === "v2v" ? "" : String(window.getContinuumMainPrompt?.() || "").trim();
-    const prompt = sectionPrompt || typed;
+    let prompt = sectionPrompt || typed;
     if (handmadeSceneWorkflow()) {
       const sections = window.getVideoWorkflowPayload?.().continuum_segment_prompts;
       if (sections?.some(section => !section)) {
@@ -10639,6 +10671,9 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
       return false;
     }
     const isSwap = isV2v && state.v2vKind === "swap";
+    if (isSwap && !prompt && state.v2vImages.length) {
+      prompt = "Replace the main person in <Video 1> with the character in <Picture 1>. Keep the reference character face, hair and clothing. Follow the source pose, gaze, expression and movement. Preserve the scene, camera and other people. No added dialogue, captions or cuts.";
+    }
     const faceSwapEnabled = isV2v && !isSwap && !!$("v2v-face-swap")?.checked;
     const isFaceSwap = faceSwapEnabled && state.v2vImages.length > 0;
     if (isV2v && !prompt && !isFaceSwap) {
@@ -10651,7 +10686,9 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
         noteGenerate(tf("toast.v2vSwapNeedImage"));
         return false;
       }
-      swapLora = readyLora("character-swap");
+      swapLora = $("v2v-swap-model")?.value === "character-swap-v15"
+        ? readyLora("character-swap-v15") || readyLora("file:h3_character_swap_v1.5.safetensors")
+        : readyLora("character-swap");
       if (!swapLora) {
         noteGenerate(tf("toast.v2vSwapLora"));
         return false;
@@ -10737,7 +10774,14 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
       }
       if (isSwap) {
         body.v2v_role = "swap";
+        // A/B adapters are alternatives, never a stack of V1 + V1.5.
+        const versions = ["h3_character_swap_pro4500_1000.safetensors", "h3_character_swap_v1.5.safetensors"];
+        body.lora_name = String(body.lora_name || "").split("|").filter(name => !versions.includes(name)).join("|");
+        for (const name of versions) delete body.lora_strengths?.[name];
+        if (versions.includes((state.loraCatalog || []).find(spec => spec.id === body.lora_id)?.file)) body.lora_id = "";
         addLoraToBody(body, swapLora);
+        body.lora_strengths = {...body.lora_strengths, [swapLora.file]: 1.0};
+        if (body.lora_id === swapLora.id) body.lora_strength = 1.0;
       }
       if (isI2v) {
         if (state.firstFrameName) body.first_frame_name = state.firstFrameName;
@@ -11919,6 +11963,7 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
   document.querySelectorAll("#v2v-kind [data-v2v-kind]").forEach((button) => {
     button.addEventListener("click", () => setV2vKind(button.dataset.v2vKind));
   });
+  $("v2v-swap-model")?.addEventListener("change", () => setV2vKind("swap"));
   document.querySelectorAll(".file-pick.v2v-drop").forEach((zone) => {
     for (const name of ["dragenter", "dragover"]) zone.addEventListener(name, () => zone.classList.add("is-dragover"));
     for (const name of ["dragleave", "drop"]) zone.addEventListener(name, () => zone.classList.remove("is-dragover"));
@@ -12873,6 +12918,9 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
     void saveCinema(true);
   });
   $("btn-player-close")?.addEventListener("click", () => clearPlayer());
+  $("btn-reproduce")?.addEventListener("click", (event) => {
+    void reproduceClip(state.selectedJobId, event.currentTarget);
+  });
   $("btn-player-delete")?.addEventListener("click", () => {
     if (state.selectedJobId) void deleteGalleryItem(state.selectedJobId);
   });

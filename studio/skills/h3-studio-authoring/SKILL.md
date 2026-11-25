@@ -7,6 +7,8 @@ description: Plan cinematic shots, craft videos, and other H3 Studio productions
 
 Read the user's brief and selected production purpose. Preserve supplied assets, runtime, language and camera choices. Draft only the fields needed by the chosen Studio workflow.
 
+For local production, reference preparation or evaluation, use the [H3 Studio production skill](../h3-studio-production/SKILL.md). The [AI skill index](../AI-SKILLS.md) collects workflow decisions, production recipes and sourced ideas. Planning notes do not establish that a feature is implemented.
+
 - For Cinema imports, use the [standard JSON template](../../schemas/h3-cinema-v1.example.json) or [seamless JSON template](../../schemas/h3-cinema-seamless-v1.example.json). Follow that template's section and mode contract. Remove its authoring instructions and input placeholders from the final JSON.
 - For Director chat, use the [Director brief contract](../../prompts/director_system.md). For Scene Continuum, write one finished English prompt per card and preserve their order.
 - Set the production purpose and render settings in Studio. The portable templates describe creative content. Use model-specific prompt structure from the [bundled MiniMax H3 guide](../../prompts/h3_skill/SKILL.md).

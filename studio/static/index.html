@@ -16,12 +16,12 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="/static/app.css?v=director-activity10" />
+  <link rel="stylesheet" href="/static/app.css?v=clip-reproduce1" />
   <link rel="stylesheet" href="/static/chrome-fit.css?v=cinema112" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;700&family=Instrument+Serif:ital@0;1&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/static/film-workspace.css?v=queue-dialog303" />
-  <link rel="stylesheet" href="/static/music-video.css?v=19" />
+  <link rel="stylesheet" href="/static/music-video.css?v=mv-edit32" />
   <link rel="stylesheet" href="/static/prompt-library.css?v=4" />
 </head>
 <body>
@@ -293,10 +293,14 @@
           </div>
           <div class="ios-segment v2v-kind-switch" id="v2v-kind" role="group">
             <button type="button" class="on" data-v2v-kind="motion" aria-pressed="true" data-i18n="v2v.tabMotion">Motion transfer</button>
-            <button type="button" data-v2v-kind="swap" aria-pressed="false" data-i18n="v2v.tabSwap">Objects swap</button>
+            <button type="button" data-v2v-kind="swap" aria-pressed="false" data-i18n="v2v.tabSwap">Karakter / Nesne</button>
           </div>
           <p class="muted mode-hint" id="v2v-hint-motion" data-i18n="hint.v2v">Motion Transfer: kaynak video hareket ve kamera için referanstır. FaceSwap açıkken yüz görseli, prompt yazsan da yüz değiştirmek için kullanılır.</p>
           <p class="muted mode-hint hidden" id="v2v-hint-swap" data-i18n="hint.v2vSwap">Objects swap: kaynak videodaki sahne, kamera ve hareket korunur; prompt’ta adını verdiğin kişi veya nesne eklediğin görseldekiyle değiştirilir. Character Swap LoRA otomatik açılır.</p>
+          <label id="v2v-swap-model-field"><span data-i18n="v2v.swapModel">Character Swap modeli</span>
+            <select id="v2v-swap-model"><option value="character-swap">Akatz · V1</option><option value="character-swap-v15">Akatz · V1.5</option></select>
+            <small class="muted" data-i18n="v2v.swapModelHint">Model seçince Karakter / Nesne modu açılır; normal FaceSwap ayrıdır.</small>
+          </label>
           <label class="file-pick v2v-drop" id="v2v-video-pick">
             <input type="file" id="v2v-video-files" class="file-pick-input" accept="video/*" />
             <span class="v2v-drop-icons" aria-hidden="true">
@@ -632,6 +636,7 @@
       <div class="player-actions">
         <button type="button" class="btn-secondary" id="btn-use-in-continue">Bu videodan devam</button>
         <a class="btn-secondary" id="btn-download" href="#" download>İndir</a>
+        <button type="button" class="btn-secondary hidden" id="btn-reproduce" data-i18n="clip.reproduce" data-i18n-title="clip.reproduceHelp">Tekrar üret</button>
         <button type="button" class="btn-secondary hidden" id="btn-player-delete" data-i18n="job.del">Sil</button>
         <button type="button" class="cta hidden" id="btn-open-prompt" title="Bu videonun üretim prompt’u" data-i18n-title="ui.btn-open-prompt.title">Prompt</button>
         <button type="button" class="btn-secondary" id="btn-video-labels" data-i18n="labels.open" disabled>Labels</button>
@@ -1075,6 +1080,15 @@
     <form id="music-video-form">
       <section class="zone zone-scene panel scene">
         <h2 data-music-text="title">Müzik Klibi</h2>
+        <div class="music-video-preset-panel">
+        <label data-music-text="preset">Kalite ön ayarı</label>
+        <div class="chips wrap" id="music-video-presets">
+          <button type="button" class="chip" data-preset="draft" data-music-text="draft">Taslak</button>
+          <button type="button" class="chip on" data-preset="medium" data-music-text="medium">Orta</button>
+          <button type="button" class="chip" data-preset="high" data-music-text="high">Kaliteli</button>
+        </div>
+        <p class="muted" id="music-video-preset-summary"></p>
+        </div>
         <div class="music-video-project-toolbar">
           <select id="music-video-project-select" aria-label="Kayıtlı çalışmalar"><option value="" data-music-text="newRecord">Yeni kayıt</option></select>
           <button type="button" class="btn-secondary" id="music-video-project-save" data-music-text="saveProject">Çalışmayı kaydet</button>
@@ -1087,10 +1101,11 @@
           <span class="file-pick-name" id="music-video-song-name" data-music-text="none">Seçilmedi</span>
         </label></div>
         <div class="studio-upload-card studio-upload-field"><label class="file-pick">
-          <input id="music-video-character" class="file-pick-input" type="file" accept="image/png,image/jpeg,image/webp" required />
-          <span class="file-pick-btn" data-music-text="character">Karakter görseli seç</span>
+          <input id="music-video-character" class="file-pick-input" type="file" accept="image/png,image/jpeg,image/webp" />
+          <span class="file-pick-btn" data-music-text="character">Karakter görseli (isteğe bağlı)</span>
           <span class="file-pick-name" id="music-video-character-name" data-music-text="none">Seçilmedi</span>
         </label></div>
+        <button type="button" class="btn-secondary" id="music-video-remove-character" data-music-text="removeCharacter">Remove image</button>
         <div id="music-video-controls" class="scene-project">
           <label data-music-text="style">Görsel tarz</label>
           <div class="chips wrap" id="music-video-styles"></div>
@@ -1111,13 +1126,6 @@
           <label for="music-video-seed">Seed<input id="music-video-seed" type="number" min="-1" max="4294967295" value="-1" required /></label>
           <label for="music-video-steps"><span data-music-text="steps">Adım</span><input id="music-video-steps" type="number" min="1" max="100" value="8" required /></label>
         </div>
-        <label data-music-text="preset">Kalite ön ayarı</label>
-        <div class="chips wrap" id="music-video-presets">
-          <button type="button" class="chip" data-preset="draft" data-music-text="draft">Taslak</button>
-          <button type="button" class="chip on" data-preset="medium" data-music-text="medium">Orta</button>
-          <button type="button" class="chip" data-preset="high" data-music-text="high">Kaliteli</button>
-        </div>
-        <p class="muted" id="music-video-preset-summary"></p>
         <p id="music-video-status" role="status" aria-live="polite"></p>
       </section>
       <section class="zone zone-player panel player">
@@ -1129,6 +1137,18 @@
           <span class="player-empty muted" id="music-video-stage-empty">Karakter görselini seçerek başla.</span>
           <img id="music-video-character-preview" hidden alt="" />
           <video id="music-video-result" controls playsinline preload="metadata" hidden></video>
+          <div id="music-video-edit-stage" class="music-edit-stage">
+            <video id="music-video-edit-preview" muted playsinline preload="metadata" hidden></video>
+            <span id="music-video-edit-empty" class="muted">Bir sahne seç veya yeni klip üret.</span>
+          </div>
+          <div id="music-video-lyric-overlay" class="music-video-lyric-overlay" hidden></div>
+        </div>
+        <div class="progress-box music-video-progress" id="music-video-progress" hidden>
+          <div class="progress-wrap">
+            <div class="progress-track" id="music-video-progress-track" role="progressbar" aria-label="Production progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="progress-fill" id="music-video-progress-fill"></div></div>
+            <span id="music-video-progress-pct">0%</span>
+          </div>
+          <div class="muted" id="music-video-progress-label" aria-live="polite"></div>
         </div>
         <audio id="music-video-original" preload="auto"></audio>
         <label id="music-video-original-toggle" hidden><input id="music-video-use-original" type="checkbox" checked /> <span data-music-text="original">Orijinal şarkıyla dinle</span></label>
@@ -1162,13 +1182,18 @@
           <button type="button" class="btn-ghost" id="music-video-rewrite">Rewrite</button>
           <button type="submit" class="cta" id="music-video-generate" data-music-text="generate" disabled>Üret</button>
         </div>
+        <label><input id="music-video-sing" type="checkbox" /> <span id="music-video-sing-label">Şarkıyı söyle · Deneysel</span></label>
         <p class="muted gen-hint" id="music-video-mode-hint"></p>
       </section>
       <section class="zone zone-prod panel music-video-timeline">
         <h2 id="music-video-timeline-label" data-music-text="timeline">Şarkı zaman çizelgesi</h2>
         <div class="chips music-video-timeline-tabs" role="tablist" aria-label="Şarkı ve üretimler">
           <button type="button" class="chip on" id="music-video-song-tab" role="tab" aria-selected="true" aria-controls="music-video-song-panel" data-music-text="songTab">Şarkı</button>
+          <button type="button" class="chip" id="music-video-edit-tab" role="tab" aria-selected="false" aria-controls="music-video-edit-panel" data-music-text="editTab">Çalışma</button>
           <button type="button" class="chip" id="music-video-queue-tab" role="tab" aria-selected="false" aria-controls="music-video-queue" data-music-text="productionQueue">Üretim kuyruğu</button>
+        </div>
+        <div id="music-video-edit-panel" role="tabpanel" aria-labelledby="music-video-edit-tab" hidden>
+          <section id="music-video-edit-timeline" class="music-edit-timeline" aria-label="Music video scene timeline"></section>
         </div>
         <div class="music-video-queue" id="music-video-queue" role="tabpanel" aria-labelledby="music-video-queue-tab" hidden>
           <p id="music-video-queue-count" class="muted"></p>
@@ -1209,6 +1234,7 @@
           <button type="button" class="btn-secondary" id="music-video-lyrics-edit" data-music-text="editLyrics">Düzenle</button>
           <label class="file-pick"><input class="file-pick-input" id="music-video-lyrics-file" type="file" accept=".lrc,.txt" /><span class="file-pick-btn" data-music-text="importLyrics">LRC / TXT aç</span></label>
         </div>
+        <label class="music-video-lyrics-toggle"><input id="music-video-lyrics-overlay-toggle" type="checkbox" checked /> <span id="music-video-lyrics-overlay-label">Sözleri videoda göster</span></label>
         <p id="music-video-lyrics-status" class="muted" role="status" aria-live="polite"></p>
         <p class="muted" data-music-text="lyricsHint">Zamanlı sözlere tıklayarak şarkıda o ana geç. Düzenlerken satır başına [00:12.50] ekleyebilir veya Dinlenen anı ekle düğmesini kullanabilirsin.</p>
         <textarea id="music-video-lyrics-input" rows="12" placeholder="[00:12.50] …" aria-label="Şarkı sözlerini düzenle" hidden></textarea>
@@ -1963,7 +1989,7 @@
     </div>
   </div>
 
-  <script src="/static/i18n.js?v=roadmap-status" charset="utf-8"></script>
+  <script src="/static/i18n.js?v=clip-reproduce1" charset="utf-8"></script>
   <script src="/static/film-workspace.js?v=cinema182L" charset="utf-8"></script>
   <script src="/static/plan-review.js?v=1" charset="utf-8"></script>
   <script src="/static/media-trim.js?v=1" charset="utf-8"></script>
@@ -1973,8 +1999,9 @@
   <script src="/static/vram-guard.js?v=2" charset="utf-8"></script>
   <script src="/static/prompt-library.js?v=4" charset="utf-8"></script>
   <script src="/static/roadmap-map.js?v=3" charset="utf-8"></script>
-  <script src="/static/app.js?v=director-activity10" charset="utf-8"></script>
-  <script src="/static/music-video.js?v=19" charset="utf-8"></script>
+  <script src="/static/app.js?v=clip-reproduce1" charset="utf-8"></script>
+  <script src="/static/music-timeline.js?v=4" charset="utf-8"></script>
+  <script src="/static/music-video.js?v=mv-edit31" charset="utf-8"></script>
   <script src="/static/lora-access.js?v=film1" charset="utf-8"></script>
   <script src="/static/model-storage.js?v=hardware3" charset="utf-8"></script>
   <script src="/static/model-downloads.js?v=3" charset="utf-8"></script>

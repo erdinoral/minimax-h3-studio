@@ -2,6 +2,12 @@
 
 Living product notes. Items move from **Idea → Spec → Build → Shipped**.
 
+AI operating guidance and conversation-derived ideas are indexed in [AI Skills](studio/skills/AI-SKILLS.md). That collection distinguishes current workflows, local preferences, experiments and proposals.
+
+## Desktop application and Community / Pro plan
+
+User-approved direction (24 November 2026): distribute H3 Studio as a standalone desktop app with free and paid tiers. Detailed scope, licensing inventory, Windows packaging, model management, migration, payment provider evaluation, entitlement service, offline use, updates and release gates: [Desktop commercialization plan](docs/desktop-commercialization-plan.md). This is planned work; no paywall or payment integration is implemented by this entry. Existing published MIT versions retain their rights. Existing product priorities below remain unchanged.
+
 ## Current priorities
 
 ### High
@@ -41,6 +47,7 @@ Living product notes. Items move from **Idea → Spec → Build → Shipped**.
 3. **Motion target selection.** Mark a face or object on a frame, preview its tracked mask and allow reselection after cuts. Composite the edited region over the source footage and verify surrounding faces, timing and background.
 4. **Gallery edits.** Covered by the low-priority editing workspace. Include trim, reframing and color match in its scope review.
 5. **Continuum review.** Show what each card inherits. Compare takes with the same inputs and one chosen setting changed. Extend the existing reference card workflow across workspaces.
+6. **Built-in local Director and Rewrite.** Planned; implementation deferred. Use one shared assistant that receives the active workspace, scene and character continuity, selected references, installed models/LoRAs, and available Studio capabilities. Connect validated application actions for settings, references, Continuum planning and production. Rewrite should plan camera, visible action and dialogue timing, then check the result against the user's intent and render constraints. Manage the local runtime and model from Studio without requiring a separately opened LLM app. Evaluate quantized Qwen3.5-4B against 9B on the same Studio scenes before choosing a default. Finish planning and unload the LLM before video generation; concurrent LLM inference during rendering and a CPU fallback are outside the initial scope.
 
 
 ## Next up

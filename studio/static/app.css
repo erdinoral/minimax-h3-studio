@@ -5867,6 +5867,7 @@ body:not(.ws-director) #lora-hint { display: none !important; }
 .continuum-segment textarea { width:100%; box-sizing:border-box; resize:vertical; }
 .continuum-segment button { justify-self:end; }
 .gallery-download { position:absolute; top:8px; right:42px; z-index:4; background:#102138; color:#fff; border:1px solid var(--border); border-radius:7px; padding:3px 10px; text-decoration:none; font-weight:bold; }
+.gallery-reproduce { margin: 6px; }
 .zone-prompt > #video-workflow-controls { flex-shrink: 0; }
 .zone-prompt #video-workflow-controls textarea { min-height: 90px; resize: vertical; flex: none; }
 .zone-prompt #prompt[hidden], .zone-prompt #btn-prompt-rewrite[hidden] { display: none; }

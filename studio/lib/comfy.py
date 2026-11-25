@@ -298,6 +298,11 @@ class ComfyClient:
                         node = data.get("node")
                         if node is None and (not pid or pid == prompt_id):
                             await _emit(99, "finishing", meta={"source": "ws"})
+                        elif node in ('c_checkpoint', 'c_video', 'c_finish'):
+                            label = {'c_checkpoint': 'saving video/audio checkpoint',
+                                     'c_video': 'decoding video/audio',
+                                     'c_finish': 'assembling video'}[node]
+                            await _emit(99, label, meta={'source': 'ws', 'node_id': node})
                         # ignore mid-graph node ticks — they used to look like stalls
                     elif mtype in ("execution_success", "executed"):
                         if not pid or pid == prompt_id:

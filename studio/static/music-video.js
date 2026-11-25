@@ -1693,7 +1693,16 @@
       busy = true; updateForm();
       try {
         const audio = await upload("/api/refs/upload-audio", song, guidedAudio ? { start: scene.start, end: scene.start + renderDuration } : {});
-        payload.prompt = scene.prompt; payload.seed = -1;
+        const lora = preset === 'high' ? { lora_name: '', lora_strengths: {} } : await window.H3MusicProduction.speedLora();
+        Object.assign(payload, {
+          quality: $("quality").value, steps: Number($("steps").value), aspect,
+          seed: Number($("seed").value), sampler: 'res_multistep', scheduler: 'simple',
+          ...lora,
+        });
+        // Older saved requests must not override the newly selected preset.
+        delete payload.lora_id;
+        delete payload.lora_strength;
+        payload.prompt = scene.prompt;
         if (singing) {
           const singingDirection = `The on-screen performer sings the vocal syllables and pauses in ${isContinuum ? 'the driving audio' : '<Audio 1>'} in sync. Continue through the song timeline without restarting. Preserve identity, clothing and scene. No dialogue or subtitles.`;
           payload.prompt = singingDirection + ' ' + musicSingingPrompt(payload.prompt);

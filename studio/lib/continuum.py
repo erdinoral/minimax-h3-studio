@@ -133,7 +133,7 @@ def build(job):
     graph = build_t2v_prompt(text='', width=job['width'], height=job['height'], length=124,
                             seed=job['seed'], steps=job['steps'], models=job['h3_models'],
                             sampler=job.get('sampler') or 'res_multistep',
-                            scheduler=job.get('scheduler') or 'simple', sage_attention='disabled',
+                            scheduler=job.get('scheduler') or 'simple', sage_attention=job.get('sage_attention') or 'auto',
                             lora_name=job.get('lora_name'), lora_strength=job.get('lora_strength') or 0.75)
     # Spectrum's mutable binding cannot safely participate in persisted prefix
     # reuse (see below), so the user chooses speed or a run that can be extended.
@@ -177,6 +177,9 @@ def build(job):
     if job.get('first_frame_name'):
         graph['c_first']=dict(class_type='LoadImage',inputs={'image':job['first_frame_name']})
         inputs['first_frame']=['c_first',0]
+    if job.get('continuum_driving_audio'):
+        graph['c_driving_audio'] = dict(class_type='LoadAudio', inputs={'audio': job['continuum_driving_audio']})
+        inputs.update(driving_audio=['c_driving_audio', 0], audio_vae=['24', 0], audio_continuity=True)
     if job.get('continuum_ref_video'):
         # Follow Timeline gives each chunk its own interval of this 24 fps source.
         graph['c_video_in']=dict(class_type='LoadVideo',inputs={'file':job['continuum_ref_video']})
@@ -196,11 +199,25 @@ def build(job):
         inputs['reference_images']=['c_refs',0]
     graph['c_sample']=dict(class_type=SAMPLER,inputs=inputs)
     graph['c_video']=dict(class_type='VAEDecode',inputs={'samples':['c_sample',0],'vae':['11',0]})
+    if job.get('continuum_predecode_unload'):
+        graph['c_predecode_unload'] = dict(class_type='VRAM_Debug', inputs={
+            'any_input': ['c_sample', 0], 'unload_all_models': True,
+            'empty_cache': True, 'gc_collect': True,
+        })
+        graph['c_video']['inputs']['samples'] = ['c_predecode_unload', 0]
     graph['c_audio']=dict(class_type='VAEDecodeAudio',inputs={'samples':['c_sample',1],'vae':['24',0]})
+    if job.get('continuum_predecode_unload'):
+        graph['c_audio']['inputs']['samples'] = ['c_predecode_audio', 0]
+        graph['c_predecode_audio'] = dict(class_type='VRAM_Debug', inputs={
+            'any_input': ['c_sample', 1], 'image_pass': ['c_video', 0],
+            'unload_all_models': False, 'empty_cache': False, 'gc_collect': False,
+        })
     graph['c_finish']=dict(class_type='H3ContinuumAssembleSeamV35',inputs={
         'images':['c_video',0],'audio':['c_audio',0],'assembly_plan':['c_sample',2],
         'exact_total_duration':True,'audio_seam':'Auto','video_seam':'Analyze Only',
         'buffer_backend':'Auto','diagnostics':'Basic'})
+    if job.get('continuum_driving_audio'):
+        graph['c_finish']['inputs']['driving_audio'] = ['c_sample', 4]
     graph['91']=dict(class_type='CreateVideo',inputs={'images':['c_finish',0],'audio':['c_finish',1],'fps':24})
     graph['92']=dict(class_type='SaveVideo',inputs={'video':['91',0],
         'filename_prefix':f"video/H3_Studio/{job['id'][:8]}",'format':'auto','codec':'auto'})

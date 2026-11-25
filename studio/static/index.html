@@ -16,11 +16,13 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="/static/app.css?v=h3image3" />
+  <link rel="stylesheet" href="/static/app.css?v=clip-reproduce1" />
   <link rel="stylesheet" href="/static/chrome-fit.css?v=cinema112" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;700&family=Instrument+Serif:ital@0;1&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/static/film-workspace.css?v=queue-dialog303" />
+  <link rel="stylesheet" href="/static/music-video.css?v=mv-edit32" />
+  <link rel="stylesheet" href="/static/prompt-library.css?v=4" />
 </head>
 <body>
   <header class="topbar">
@@ -29,17 +31,12 @@
       <button type="button" class="chip on" data-ws="scene" id="ws-scene" role="tab" aria-selected="true">Sahne</button>
       <button type="button" class="chip chip-director" data-ws="director" id="ws-director" role="tab" aria-selected="false">Direktör</button>
       <button type="button" class="chip" data-ws="motion" id="ws-motion" role="tab" aria-selected="false">Motion</button>
+      <button type="button" class="chip" data-ws="music" id="ws-music" role="tab" aria-selected="false" aria-controls="view-music-video">Müzik Klibi</button>
       <button type="button" class="chip" data-ws="game" id="ws-game" role="tab" aria-selected="false">Oyun / Sprites</button>
+      <button type="button" class="chip" data-ws="influencer" id="ws-influencer" role="tab" aria-selected="false" aria-controls="view-influencer">AI Influencer</button>
     </nav>
-    <div class="sysbar" id="sysbar" title="Sistem performansı">
-      <div class="sys-item"><span>CPU</span><b id="sys-cpu">—</b></div>
-      <div class="sys-item"><span>RAM</span><b id="sys-ram">—</b></div>
-      <div class="sys-item"><span>GPU</span><b id="sys-gpu">—</b></div>
-      <div class="sys-item"><span>VRAM</span><b id="sys-vram">—</b></div>
-      <div class="sys-item"><span>Disk</span><b id="sys-disk">—</b></div>
-      <div class="sys-item" id="sys-comfy-item"><span>Comfy</span><b id="sys-comfy">—</b></div>
-    </div>
     <nav class="menu">
+      <button type="button" class="menu-btn" id="btn-roadmap" aria-haspopup="dialog" aria-controls="view-roadmap" data-i18n="roadmap.title">Yol Haritası</button>
       <div class="lang-switch" id="lang-switch">
         <button type="button" class="lang-toggle" id="lang-toggle" aria-haspopup="menu" aria-expanded="false" aria-controls="lang-menu" aria-label="Language">
           <span class="lang-burger" aria-hidden="true"><i></i><i></i><i></i></span>
@@ -54,11 +51,27 @@
         </div>
       </div>
       <button type="button" id="btn-gallery" class="menu-btn" title="Üretilen videolar">Galeri</button>
+      <button type="button" id="ws-prompts" class="menu-btn" aria-haspopup="dialog" aria-controls="view-prompt-library" data-pl="title">Prompt Kütüphanesi</button>
+      <button type="button" class="menu-btn sys-toggle" id="sys-toggle" aria-expanded="false" aria-controls="sys-drawer-panel">
+        <span data-i18n="sys.title">Sistem performansı</span>
+      </button>
       <button type="button" id="btn-settings" class="menu-btn">Ayarlar</button>
       <button type="button" id="btn-support" class="menu-btn support-rainbow-btn" title="Sponsor / sorun bildir">Destek</button>
       <button type="button" id="btn-workflow-guide" class="menu-btn">Guide</button>
       <span class="comfy-pill" id="comfy-pill" title="Comfy arka uç — Pinokio Stop ile kapanır" data-i18n-title="ui.comfy-pill.title">Comfy …</span>
     </nav>
+    <div class="sys-drawer-panel" id="sys-drawer-panel" inert>
+      <div class="sys-drawer-content">
+        <div class="sysbar" id="sysbar" title="Sistem performansı">
+          <div class="sys-item"><span>CPU</span><b id="sys-cpu">—</b><meter id="sys-cpu-meter" max="100" value="0" aria-hidden="true" hidden></meter></div>
+          <div class="sys-item"><span>RAM</span><b id="sys-ram">—</b><meter id="sys-ram-meter" max="100" value="0" aria-hidden="true" hidden></meter></div>
+          <div class="sys-item"><span>GPU</span><b id="sys-gpu">—</b><meter id="sys-gpu-meter" max="100" value="0" aria-hidden="true" hidden></meter></div>
+          <div class="sys-item"><span>VRAM</span><b id="sys-vram">—</b><meter id="sys-vram-meter" max="100" value="0" aria-hidden="true" hidden></meter></div>
+          <div class="sys-item"><span>Disk</span><b id="sys-disk">—</b></div>
+          <div class="sys-item" id="sys-comfy-item"><span>Comfy</span><b id="sys-comfy">—</b></div>
+        </div>
+      </div>
+    </div>
   </header>
 
   <main class="workspace" id="view-studio">
@@ -104,6 +117,7 @@
             <button type="button" class="chip" data-group="purpose" data-purpose="social" aria-pressed="false">sosyal</button>
             <button type="button" class="chip" data-group="purpose" data-purpose="documentary" aria-pressed="false">belgesel</button>
             <button type="button" class="chip" data-group="purpose" data-purpose="explainer" aria-pressed="false">nasıl çalışır</button>
+            <button type="button" class="chip" data-group="purpose" data-purpose="handmade" aria-pressed="false">El Yapımı</button>
             <button type="button" class="chip" data-group="purpose" data-purpose="intro" aria-pressed="false">intro</button>
             <button type="button" class="chip" data-group="purpose" data-purpose="outro" aria-pressed="false">outro</button>
           </div>
@@ -279,10 +293,14 @@
           </div>
           <div class="ios-segment v2v-kind-switch" id="v2v-kind" role="group">
             <button type="button" class="on" data-v2v-kind="motion" aria-pressed="true" data-i18n="v2v.tabMotion">Motion transfer</button>
-            <button type="button" data-v2v-kind="swap" aria-pressed="false" data-i18n="v2v.tabSwap">Objects swap</button>
+            <button type="button" data-v2v-kind="swap" aria-pressed="false" data-i18n="v2v.tabSwap">Karakter / Nesne</button>
           </div>
-          <p class="muted mode-hint" id="v2v-hint-motion" data-i18n="hint.v2v">Motion Transfer: referans video sadece hareket, koreografi, zamanlama ve kamera içindir. Hedef karakter/ürün/görünüm için foto ekle; Studio &lt;Video 1&gt; = hareket, &lt;Picture 1&gt; = görünüm olarak bağlar. Prompt boş bırakılırsa videodaki ana yüz, görseldeki yüzle değiştirilir. Çıktı videonun tam süresi kadardır: 5 sn'lik parçalar sırayla üretilip tek videoda birleştirilir.</p>
+          <p class="muted mode-hint" id="v2v-hint-motion" data-i18n="hint.v2v">Motion Transfer: kaynak video hareket ve kamera için referanstır. FaceSwap açıkken yüz görseli, prompt yazsan da yüz değiştirmek için kullanılır.</p>
           <p class="muted mode-hint hidden" id="v2v-hint-swap" data-i18n="hint.v2vSwap">Objects swap: kaynak videodaki sahne, kamera ve hareket korunur; prompt’ta adını verdiğin kişi veya nesne eklediğin görseldekiyle değiştirilir. Character Swap LoRA otomatik açılır.</p>
+          <label id="v2v-swap-model-field"><span data-i18n="v2v.swapModel">Character Swap modeli</span>
+            <select id="v2v-swap-model"><option value="character-swap">Akatz · V1</option><option value="character-swap-v15">Akatz · V1.5</option></select>
+            <small class="muted" data-i18n="v2v.swapModelHint">Model seçince Karakter / Nesne modu açılır; normal FaceSwap ayrıdır.</small>
+          </label>
           <label class="file-pick v2v-drop" id="v2v-video-pick">
             <input type="file" id="v2v-video-files" class="file-pick-input" accept="video/*" />
             <span class="v2v-drop-icons" aria-hidden="true">
@@ -305,7 +323,8 @@
             <span class="file-pick-name" data-i18n-empty="pick.none">Seçilmedi</span>
           </label>
           <div class="ref-thumbs" id="v2v-image-thumbs"></div>
-          <label class="check"><input type="checkbox" id="v2v-include-audio" checked /> <span id="v2v-audio-label">Video’daki sesi de referans al</span></label>
+          <label class="check" id="v2v-face-swap-option"><input type="checkbox" id="v2v-face-swap" checked /> <span>Face Swap</span></label>
+          <label class="check"><input type="checkbox" id="v2v-include-audio" checked /> <span id="v2v-audio-label">Videonun orijinal sesini koru</span></label>
           <label class="check" data-i18n-title="v2v.continuumHint" title="Parçalar ayrı işler yerine tek Continuum çalışmasında üretilir; her parça öncekinin son karelerini bağlam olarak görür. Deneysel."><input type="checkbox" id="v2v-continuum" /> <span data-i18n="v2v.continuum">Parçaları Continuum ile birleştir (deneysel)</span></label>
         </div>
 
@@ -617,9 +636,9 @@
       <div class="player-actions">
         <button type="button" class="btn-secondary" id="btn-use-in-continue">Bu videodan devam</button>
         <a class="btn-secondary" id="btn-download" href="#" download>İndir</a>
-        <button type="button" class="btn-secondary hidden" id="btn-player-delete">Sil</button>
+        <button type="button" class="btn-secondary hidden" id="btn-reproduce" data-i18n="clip.reproduce" data-i18n-title="clip.reproduceHelp">Tekrar üret</button>
+        <button type="button" class="btn-secondary hidden" id="btn-player-delete" data-i18n="job.del">Sil</button>
         <button type="button" class="cta hidden" id="btn-open-prompt" title="Bu videonun üretim prompt’u" data-i18n-title="ui.btn-open-prompt.title">Prompt</button>
-        <button type="button" class="btn-secondary h3-refine-action" id="btn-h3-refine" disabled>H3 Refine <small>Experimental</small></button>
         <button type="button" class="btn-secondary" id="btn-video-labels" data-i18n="labels.open" disabled>Labels</button>
       </div>
       <div class="prod-info" id="prod-info">
@@ -748,10 +767,16 @@
       <h2>H3 Yönetmen</h2>
       <span class="muted director-project" id="director-project">Proje seç</span>
       <div class="director-tools">
-        <span class="muted" id="director-status">Ollama …</span>
+
         <button type="button" class="dir-tool" id="btn-dir-collapse" data-i18n-title="dir.llmClose" title="Kapat">×</button>
       </div>
     </div>
+    <div class="director-context-bar"><span id="director-target" role="status"></span></div>
+    <div class="director-llm-settings">
+      <button type="button" class="director-llm-summary" id="director-llm-toggle" aria-expanded="false" aria-controls="director-llm-body">
+        <span data-director-text="llmSettings">Yönetmen LLM</span><span class="muted" id="director-status">Ollama …</span><span class="res-drop-chevron" aria-hidden="true"></span>
+      </button>
+      <div class="director-llm-body" id="director-llm-body" inert><div class="director-llm-inner">
     <div class="llm-prod-pick" id="llm-prod-pick">
       <label id="llm-prod-provider-label"><span data-i18n="ayar.llm">Yönetmen (hangi LLM)</span>
         <select id="llm-provider">
@@ -771,32 +796,44 @@
       <button type="button" class="btn-secondary" id="btn-llm-provider-save">Yönetmeni uygula</button>
       <p class="muted mode-hint" id="llm-prod-hint" data-i18n="ayar.llmHint">API anahtarları sağ üst Ayarlar’da. Üretim (Comfy/H3) bundan etkilenmez.</p>
     </div>
+      </div></div>
+    </div>
     <div class="director-scroll" id="director-scroll">
-      <div class="chips wrap director-chips" id="director-chips" role="group" aria-label="Proje tarzı" data-i18n-aria-label="ui.director-chips.aria-label">
-        <button type="button" class="chip" data-group="purpose" data-purpose="short_film" data-chip="kısa film" aria-pressed="false">kısa film</button>
-        <button type="button" class="chip" data-group="purpose" data-purpose="music_video" data-chip="müzik klibi" data-silent="1" aria-pressed="false" title="Sessiz görüntü; şarkı finalde">müzik klibi</button>
-        <button type="button" class="chip" data-group="purpose" data-purpose="ad" data-chip="reklam" aria-pressed="false">reklam</button>
-        <button type="button" class="chip" data-group="purpose" data-purpose="trailer" data-chip="trailer" aria-pressed="false">trailer</button>
-        <button type="button" class="chip" data-group="purpose" data-purpose="social" data-chip="sosyal" aria-pressed="false">sosyal</button>
-        <button type="button" class="chip" data-group="purpose" data-purpose="documentary" data-chip="belgesel" aria-pressed="false">belgesel</button>
-        <button type="button" class="chip" data-group="purpose" data-purpose="explainer" data-chip="nasıl çalışır" aria-pressed="false">nasıl çalışır</button>
-        <button type="button" class="chip" data-group="purpose" data-purpose="intro" data-chip="intro" aria-pressed="false">intro</button>
-        <button type="button" class="chip" data-group="purpose" data-purpose="outro" data-chip="outro" aria-pressed="false">outro</button>
-        <button type="button" class="chip" data-group="style" data-style="realistic" data-chip="gerçekçi tarz" aria-pressed="false">gerçekçi</button>
-        <button type="button" class="chip" data-group="style" data-style="anime" data-chip="anime tarz" aria-pressed="false">anime</button>
-        <button type="button" class="chip" data-group="style" data-style="disney" data-chip="disney 3D tarz" aria-pressed="false">disney</button>
-        <button type="button" class="chip" data-group="style" data-style="game" data-chip="oyun sinematik tarz" aria-pressed="false">oyun</button>
-        <button type="button" class="chip" data-group="style" data-style="cgi_3d" data-chip="3D CGI tarz" aria-pressed="false">3D CGI</button>
-        <button type="button" class="chip" data-group="style" data-style="comic" data-chip="çizgi roman tarz" aria-pressed="false">çizgi roman</button>
-        <button type="button" class="chip" data-group="style" data-style="illustration" data-chip="illüstrasyon tarz" aria-pressed="false">illüstrasyon</button>
-        <button type="button" class="chip" data-group="style" data-style="oil_paint" data-chip="yağlı boya tarz" aria-pressed="false">yağlı boya</button>
-        <button type="button" class="chip" data-group="style" data-style="clay" data-chip="kil animasyon tarz" aria-pressed="false">kil</button>
-        <button type="button" class="chip" data-group="style" data-style="found_footage" data-chip="found footage tarz" aria-pressed="false">found footage</button>
-        <button type="button" class="chip" data-group="clip" data-clip="4" data-chip="4 sn klipler" aria-pressed="false">4 sn</button>
-        <button type="button" class="chip" data-group="clip" data-clip="5" data-chip="5 sn klipler" aria-pressed="false">5 sn</button>
-        <button type="button" class="chip" data-group="clip" data-clip="6" data-chip="6 sn klipler" aria-pressed="false">6 sn</button>
-        <button type="button" class="chip" data-group="clip" data-clip="8" data-chip="8 sn klipler" aria-pressed="false">8 sn</button>
-        <button type="button" class="chip" data-group="clip" data-clip="10" data-chip="10 sn klipler" aria-pressed="false">10 sn</button>
+      <div class="director-chips scene-project" id="director-chips">
+        <div class="director-choice-group chips" id="director-purpose-choices" role="group" aria-labelledby="director-purpose-title">
+          <span id="director-purpose-title" data-i18n="scene.purpose">Üretim türü</span>
+          <button type="button" class="chip" data-group="purpose" data-purpose="short_film" data-chip="kısa film" aria-pressed="false">kısa film</button>
+          <button type="button" class="chip" data-group="purpose" data-purpose="music_video" data-chip="müzik klibi" data-silent="1" aria-pressed="false" title="Sessiz görüntü; şarkı finalde">müzik klibi</button>
+          <button type="button" class="chip" data-group="purpose" data-purpose="ad" data-chip="reklam" aria-pressed="false">reklam</button>
+          <button type="button" class="chip" data-group="purpose" data-purpose="trailer" data-chip="trailer" aria-pressed="false">trailer</button>
+          <button type="button" class="chip" data-group="purpose" data-purpose="social" data-chip="sosyal" aria-pressed="false">sosyal</button>
+          <button type="button" class="chip" data-group="purpose" data-purpose="documentary" data-chip="belgesel" aria-pressed="false">belgesel</button>
+          <button type="button" class="chip" data-group="purpose" data-purpose="explainer" data-chip="nasıl çalışır" aria-pressed="false">nasıl çalışır</button>
+          <button type="button" class="chip" data-group="purpose" data-purpose="handmade" data-chip="El Yapımı" aria-pressed="false">El Yapımı</button>
+          <button type="button" class="chip" data-group="purpose" data-purpose="intro" data-chip="intro" aria-pressed="false">intro</button>
+          <button type="button" class="chip" data-group="purpose" data-purpose="outro" data-chip="outro" aria-pressed="false">outro</button>
+        </div>
+        <div class="director-choice-group chips" id="director-style-choices" role="group" aria-labelledby="director-style-title">
+          <span id="director-style-title" data-i18n="scene.style">Görsel tarz</span>
+          <button type="button" class="chip" data-group="style" data-style="realistic" data-chip="gerçekçi tarz" aria-pressed="false">gerçekçi</button>
+          <button type="button" class="chip" data-group="style" data-style="anime" data-chip="anime tarz" aria-pressed="false">anime</button>
+          <button type="button" class="chip" data-group="style" data-style="disney" data-chip="disney 3D tarz" aria-pressed="false">disney</button>
+          <button type="button" class="chip" data-group="style" data-style="game" data-chip="oyun sinematik tarz" aria-pressed="false">oyun</button>
+          <button type="button" class="chip" data-group="style" data-style="cgi_3d" data-chip="3D CGI tarz" aria-pressed="false">3D CGI</button>
+          <button type="button" class="chip" data-group="style" data-style="comic" data-chip="çizgi roman tarz" aria-pressed="false">çizgi roman</button>
+          <button type="button" class="chip" data-group="style" data-style="illustration" data-chip="illüstrasyon tarz" aria-pressed="false">illüstrasyon</button>
+          <button type="button" class="chip" data-group="style" data-style="oil_paint" data-chip="yağlı boya tarz" aria-pressed="false">yağlı boya</button>
+          <button type="button" class="chip" data-group="style" data-style="clay" data-chip="kil animasyon tarz" aria-pressed="false">kil</button>
+          <button type="button" class="chip" data-group="style" data-style="found_footage" data-chip="found footage tarz" aria-pressed="false">found footage</button>
+        </div>
+        <div class="director-choice-group chips" id="director-clip-choices" role="group" aria-labelledby="director-clip-title">
+          <span id="director-clip-title" data-i18n="scene.duration">Süre</span>
+          <button type="button" class="chip" data-group="clip" data-clip="4" data-chip="4 sn klipler" aria-pressed="false">4 sn</button>
+          <button type="button" class="chip" data-group="clip" data-clip="5" data-chip="5 sn klipler" aria-pressed="false">5 sn</button>
+          <button type="button" class="chip" data-group="clip" data-clip="6" data-chip="6 sn klipler" aria-pressed="false">6 sn</button>
+          <button type="button" class="chip" data-group="clip" data-clip="8" data-chip="8 sn klipler" aria-pressed="false">8 sn</button>
+          <button type="button" class="chip" data-group="clip" data-clip="10" data-chip="10 sn klipler" aria-pressed="false">10 sn</button>
+        </div>
       </div>
       <div class="director-post-pass">
         <span class="muted" id="director-post-label">Kare hızı</span>
@@ -841,6 +878,7 @@
             <option value="social">sosyal</option>
             <option value="documentary">belgesel</option>
             <option value="explainer">nasıl çalışır</option>
+            <option value="handmade">El Yapımı</option>
             <option value="intro">intro</option>
             <option value="outro">outro</option>
           </select>
@@ -905,6 +943,12 @@
       <div class="director-chat" id="director-log"></div>
     </div>
     <div class="director-footer" id="director-footer">
+      <div class="director-activity" id="director-activity" hidden>
+        <span class="director-activity-dot" aria-hidden="true"></span>
+        <span id="director-activity-label" role="status" aria-live="polite"></span>
+        <span class="muted" id="director-activity-detail"></span>
+        <span class="muted" id="director-activity-elapsed" aria-hidden="true"></span>
+      </div>
       <div class="director-actions" id="director-actions">
         <label style="display:inline-flex;align-items:center;gap:8px;margin-right:12px;">
           <input type="checkbox" id="link-continue" checked />
@@ -928,6 +972,7 @@
         <h2>Videonun prompt’u</h2>
         <span class="muted gallery-order-hint" id="clip-prompt-meta"></span>
         <button type="button" class="btn-secondary" id="btn-copy-prompt">Kopyala</button>
+        <button type="button" class="btn-secondary" id="btn-save-library-prompt" data-pl="save">Kütüphaneye kaydet</button>
         <button type="button" class="btn-secondary" id="btn-use-prompt">Prompt’a al</button>
           <a class="btn-secondary hidden" id="clip-diagnostics-link" download data-i18n="clip.diagnostics">Tanılama raporu</a>
         <button type="button" class="menu-btn" id="btn-clip-prompt-close">Kapat</button>
@@ -948,6 +993,256 @@
       <pre id="error-logs-text" class="error-logs-text"></pre>
     </div>
   </div>
+
+  <dialog id="view-roadmap" class="panel roadmap-dialog" aria-labelledby="roadmap-title">
+    <header class="roadmap-header">
+      <h2 id="roadmap-title" data-i18n="roadmap.title">Yol Haritası</h2>
+      <form method="dialog">
+        <button type="submit" class="menu-btn" data-i18n="roadmap.close" autofocus>Kapat</button>
+      </form>
+    </header>
+    <section class="roadmap-group" aria-labelledby="roadmap-high">
+      <h3 id="roadmap-high" data-i18n="roadmap.high">Yüksek öncelik</h3>
+      <canvas class="roadmap-map" width="320" height="112" aria-hidden="true"></canvas>
+      <p class="roadmap-carnival" data-i18n="roadmap.carnival" hidden>Patikadaki tüm işler tamamlandı</p>
+      <ul>
+        <li data-completed="true"><strong data-i18n="roadmap.prompts">Prompt Kütüphanesi</strong><p data-i18n="roadmap.promptsDetail">İlk sürüm tamamlandı. Kategoriler, önizleme kartları ve yerel kayıt.</p></li>
+        <li><strong data-i18n="roadmap.continuum">Continuum güvenilirliği</strong><p data-i18n="roadmap.continuumDetail">Son doğrulanan parçadan devam etme ve uzun üretimlerde görüntü ile ses tutarlılığı.</p></li>
+        <li><strong data-i18n="roadmap.director">Direktör ve storyboard</strong><p data-i18n="roadmap.directorDetail">Onaylı çekimler, take seçimi ve poz, hareket, kostüm referans kartları.</p></li>
+        <li><strong data-i18n="roadmap.motion">Motion hedef seçimi</strong><p data-i18n="roadmap.motionDetail">Yüzü veya nesneyi kareden seçme ve takibi önizleme.</p></li>
+      </ul>
+    </section>
+    <section class="roadmap-group" aria-labelledby="roadmap-medium">
+      <h3 id="roadmap-medium" data-i18n="roadmap.medium">Orta öncelik</h3>
+      <canvas class="roadmap-map" width="320" height="112" aria-hidden="true"></canvas>
+      <p class="roadmap-carnival" data-i18n="roadmap.carnival" hidden>Patikadaki tüm işler tamamlandı</p>
+      <ul>
+        <li><strong data-i18n="roadmap.music">Müzik Klibi</strong><p data-i18n="roadmap.musicDetail">Tek performans klibinden düzenlenebilir çok sahneli kliplere geçiş.</p></li>
+        <li><strong data-i18n="roadmap.influencer">AI Influencer</strong><p data-i18n="roadmap.influencerDetail">Aynı karakteri farklı kıyafet ve mekânlarda tutarlı kullanma.</p></li>
+      </ul>
+    </section>
+    <section class="roadmap-group" aria-labelledby="roadmap-low">
+      <h3 id="roadmap-low" data-i18n="roadmap.low">Düşük öncelik</h3>
+      <canvas class="roadmap-map" width="320" height="112" aria-hidden="true"></canvas>
+      <p class="roadmap-carnival" data-i18n="roadmap.carnival" hidden>Patikadaki tüm işler tamamlandı</p>
+      <ul>
+        <li><strong data-i18n="roadmap.editing">Kurgu</strong><p data-i18n="roadmap.editingDetail">Galeri kliplerini kırpma, sıralama, müzik ekleme ve dışa aktarma.</p></li>
+      </ul>
+    </section>
+  </dialog>
+
+  <dialog id="view-prompt-library" class="panel prompt-library" aria-labelledby="pl-title">
+      <header class="prompt-library-header">
+        <h2 id="pl-title" data-pl="title">Prompt Kütüphanesi</h2>
+        <div class="prompt-library-actions">
+          <button type="button" class="btn-secondary" id="pl-new" data-pl="add">Yeni prompt</button>
+          <button type="button" class="menu-btn" id="pl-close" data-pl="close" autofocus>Kapat</button>
+        </div>
+      </header>
+      <div id="pl-folders" class="prompt-library-grid"></div>
+      <div id="pl-folder" hidden>
+        <header class="prompt-library-folder-header">
+          <button type="button" class="btn-secondary" id="pl-back" data-pl="back">← Kategoriler</button>
+          <h2 id="pl-folder-title" tabindex="-1"></h2>
+        </header>
+        <div class="prompt-library-filters">
+          <label><span data-pl="collection">Koleksiyon</span><select id="pl-collection">
+            <option value="all" data-pl="all">Tümü</option>
+            <option value="catalog" data-pl="catalog">Hazır prompt’lar</option>
+            <option value="mine" data-pl="mine">Kaydettiklerim</option>
+          </select></label>
+          <label><span data-pl="search">Ara</span><input type="search" id="pl-search" /></label>
+        </div>
+        <p id="pl-status" role="status"></p>
+        <div id="pl-cards" class="prompt-library-grid"></div>
+      </div>
+  </dialog>
+
+  <dialog id="pl-dialog" class="prompt-library-dialog panel" aria-labelledby="pl-dialog-title">
+    <form id="pl-form">
+      <h2 id="pl-dialog-title" data-pl="save">Kütüphaneye kaydet</h2>
+      <label><span data-pl="name">Başlık</span><input id="pl-name" required maxlength="100" /></label>
+      <label><span data-pl="category">Kategori</span><select id="pl-edit-category" required></select></label>
+      <label><span>Prompt</span><textarea id="pl-text" rows="7" maxlength="20000" required></textarea></label>
+      <p id="pl-form-status" role="status"></p>
+      <div class="prompt-library-actions">
+        <button type="submit" class="cta" data-pl="save">Kütüphaneye kaydet</button>
+        <button type="button" class="btn-secondary" id="pl-cancel" data-pl="cancel">Vazgeç</button>
+      </div>
+    </form>
+  </dialog>
+
+  <main id="view-influencer" class="workspace influencer-preview hidden" role="tabpanel" aria-labelledby="ws-influencer">
+    <h1 data-i18n="influencer.inDevelopment">Geliştirme aşamasında</h1>
+  </main>
+
+  <main id="view-music-video" class="workspace music-video hidden" role="tabpanel" aria-labelledby="ws-music">
+    <form id="music-video-form">
+      <section class="zone zone-scene panel scene">
+        <h2 data-music-text="title">Müzik Klibi</h2>
+        <div class="music-video-preset-panel">
+        <label data-music-text="preset">Kalite ön ayarı</label>
+        <div class="chips wrap" id="music-video-presets">
+          <button type="button" class="chip" data-preset="draft" data-music-text="draft">Taslak</button>
+          <button type="button" class="chip on" data-preset="medium" data-music-text="medium">Orta</button>
+          <button type="button" class="chip" data-preset="high" data-music-text="high">Kaliteli</button>
+        </div>
+        <p class="muted" id="music-video-preset-summary"></p>
+        </div>
+        <div class="music-video-project-toolbar">
+          <select id="music-video-project-select" aria-label="Kayıtlı çalışmalar"><option value="" data-music-text="newRecord">Yeni kayıt</option></select>
+          <button type="button" class="btn-secondary" id="music-video-project-save" data-music-text="saveProject">Çalışmayı kaydet</button>
+        </div>
+        <input id="music-video-project-name" type="text" maxlength="160" aria-label="Çalışma adı" placeholder="Çalışma adı" />
+        <p id="music-video-project-status" class="muted" role="status"></p>
+        <div class="studio-upload-card studio-upload-field"><label class="file-pick">
+          <input id="music-video-song" class="file-pick-input" type="file" accept=".mp3,.wav,.flac,.ogg,.m4a,.aac" required />
+          <span class="file-pick-btn" data-music-text="song">Şarkı seç</span>
+          <span class="file-pick-name" id="music-video-song-name" data-music-text="none">Seçilmedi</span>
+        </label></div>
+        <div class="studio-upload-card studio-upload-field"><label class="file-pick">
+          <input id="music-video-character" class="file-pick-input" type="file" accept="image/png,image/jpeg,image/webp" />
+          <span class="file-pick-btn" data-music-text="character">Karakter görseli (isteğe bağlı)</span>
+          <span class="file-pick-name" id="music-video-character-name" data-music-text="none">Seçilmedi</span>
+        </label></div>
+        <button type="button" class="btn-secondary" id="music-video-remove-character" data-music-text="removeCharacter">Remove image</button>
+        <div id="music-video-controls" class="scene-project">
+          <label data-music-text="style">Görsel tarz</label>
+          <div class="chips wrap" id="music-video-styles"></div>
+          <label for="music-video-duration" data-music-text="duration">Bölüm süresi</label>
+          <select id="music-video-duration"><option>4</option><option selected>5</option><option>6</option><option>8</option><option>10</option><option>15</option></select>
+          <label data-music-text="aspect">Görüntü oranı</label>
+          <div class="chips wrap" id="music-video-aspects">
+            <button type="button" class="chip on" data-aspect="16:9">16:9</button>
+            <button type="button" class="chip" data-aspect="9:16">9:16</button>
+            <button type="button" class="chip" data-aspect="1:1">1:1</button>
+            <button type="button" class="chip" data-aspect="21:9">21:9</button>
+            <button type="button" class="chip" data-aspect="4:3">4:3</button>
+          </div>
+          <label for="music-video-quality" data-music-text="quality">Çözünürlük</label>
+          <select id="music-video-quality"><option value="352">352p</option><option value="480">480p</option><option value="608">608p</option><option value="736" selected>736p</option><option value="768">768p</option><option value="1088">1088p</option></select>
+        </div>
+        <div class="music-video-knobs">
+          <label for="music-video-seed">Seed<input id="music-video-seed" type="number" min="-1" max="4294967295" value="-1" required /></label>
+          <label for="music-video-steps"><span data-music-text="steps">Adım</span><input id="music-video-steps" type="number" min="1" max="100" value="8" required /></label>
+        </div>
+        <p id="music-video-status" role="status" aria-live="polite"></p>
+      </section>
+      <section class="zone zone-player panel player">
+        <div class="motion-view-switch" id="music-video-view" role="tablist" data-view="workspace" aria-label="Performans önizlemesi">
+          <button type="button" role="tab" class="on" data-music-view="workspace" aria-selected="true" aria-controls="music-video-stage" tabindex="0"><span class="mv-rec" aria-hidden="true"></span><span data-music-text="workspace">Çalışma alanı</span></button>
+          <button type="button" role="tab" data-music-view="result" aria-selected="false" aria-controls="music-video-stage" tabindex="-1"><span data-music-text="result">Sonuç</span></button>
+        </div>
+        <div class="player-stage" id="music-video-stage">
+          <span class="player-empty muted" id="music-video-stage-empty">Karakter görselini seçerek başla.</span>
+          <img id="music-video-character-preview" hidden alt="" />
+          <video id="music-video-result" controls playsinline preload="metadata" hidden></video>
+          <div id="music-video-edit-stage" class="music-edit-stage">
+            <video id="music-video-edit-preview" muted playsinline preload="metadata" hidden></video>
+            <span id="music-video-edit-empty" class="muted">Bir sahne seç veya yeni klip üret.</span>
+          </div>
+          <div id="music-video-lyric-overlay" class="music-video-lyric-overlay" hidden></div>
+        </div>
+        <div class="progress-box music-video-progress" id="music-video-progress" hidden>
+          <div class="progress-wrap">
+            <div class="progress-track" id="music-video-progress-track" role="progressbar" aria-label="Production progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="progress-fill" id="music-video-progress-fill"></div></div>
+            <span id="music-video-progress-pct">0%</span>
+          </div>
+          <div class="muted" id="music-video-progress-label" aria-live="polite"></div>
+        </div>
+        <audio id="music-video-original" preload="auto"></audio>
+        <label id="music-video-original-toggle" hidden><input id="music-video-use-original" type="checkbox" checked /> <span data-music-text="original">Orijinal şarkıyla dinle</span></label>
+      </section>
+      <section class="zone zone-prompt panel prompt">
+        <h2>Prompt</h2>
+        <div class="h3-workflow-card">
+          <div class="continuum-heading"><strong>Continuum <small data-music-text="experimental">Deneysel</small></strong>
+            <label class="continuum-toggle"><input id="music-video-continuum" type="checkbox" aria-label="Continuum" /><span id="music-video-continuum-state">OFF</span></label>
+          </div>
+          <div id="music-video-continuum-settings" hidden>
+            <div class="continuum-layout" id="music-video-layout">
+              <button type="button" class="chip on" data-layout="single" data-music-text="singlePrompt">Tek prompt</button>
+              <button type="button" class="chip" data-layout="sections" data-music-text="perSection">Bölüm bölüm</button>
+            </div>
+            <label id="music-video-count-label"><span data-music-text="sectionCount">Bölüm sayısı</span><input id="music-video-count" type="number" min="1" max="16" value="2" /></label>
+            <details class="continuum-advanced">
+              <summary data-music-text="continuitySettings">Tutarlılık ayarları</summary>
+              <label><span data-music-text="sharedContext">Ortak karakter ve ortam</span><textarea id="music-video-context" rows="3" maxlength="8000"></textarea></label>
+              <label><span data-music-text="transitionContext">Geçiş bağlamı</span><select id="music-video-continuity"><option value="balanced" data-music-text="balancedContext">Dengeli · 22 kare</option><option value="strong" data-music-text="strongContext">Güçlü · 39 kare (deneysel)</option></select></label>
+              <label class="continuum-extendable"><input id="music-video-extendable" type="checkbox" checked /><span data-music-text="extendable">Sonradan uzatılabilir kaydet</span><small class="muted" data-music-text="extendableHint">Açıkken bu iş Spectrum olmadan üretilir. Kapalıyken mevcut Spectrum ayarı kullanılır.</small></label>
+            </details>
+            <p id="music-video-total" class="muted"></p>
+          </div>
+        </div>
+        <label id="music-video-first-section" for="music-video-direction" hidden></label>
+        <textarea id="music-video-direction" rows="3" maxlength="8000"></textarea>
+        <div id="music-video-sections" hidden></div>
+        <button type="button" class="btn-secondary" id="music-video-add-section" data-music-text="addSection" hidden>+ Devam bölümü</button>
+        <div class="gen-actions">
+          <button type="button" class="btn-ghost" id="music-video-rewrite">Rewrite</button>
+          <button type="submit" class="cta" id="music-video-generate" data-music-text="generate" disabled>Üret</button>
+        </div>
+        <label><input id="music-video-sing" type="checkbox" /> <span id="music-video-sing-label">Şarkıyı söyle · Deneysel</span></label>
+        <p class="muted gen-hint" id="music-video-mode-hint"></p>
+      </section>
+      <section class="zone zone-prod panel music-video-timeline">
+        <h2 id="music-video-timeline-label" data-music-text="timeline">Şarkı zaman çizelgesi</h2>
+        <div class="chips music-video-timeline-tabs" role="tablist" aria-label="Şarkı ve üretimler">
+          <button type="button" class="chip on" id="music-video-song-tab" role="tab" aria-selected="true" aria-controls="music-video-song-panel" data-music-text="songTab">Şarkı</button>
+          <button type="button" class="chip" id="music-video-edit-tab" role="tab" aria-selected="false" aria-controls="music-video-edit-panel" data-music-text="editTab">Çalışma</button>
+          <button type="button" class="chip" id="music-video-queue-tab" role="tab" aria-selected="false" aria-controls="music-video-queue" data-music-text="productionQueue">Üretim kuyruğu</button>
+        </div>
+        <div id="music-video-edit-panel" role="tabpanel" aria-labelledby="music-video-edit-tab" hidden>
+          <section id="music-video-edit-timeline" class="music-edit-timeline" aria-label="Music video scene timeline"></section>
+        </div>
+        <div class="music-video-queue" id="music-video-queue" role="tabpanel" aria-labelledby="music-video-queue-tab" hidden>
+          <p id="music-video-queue-count" class="muted"></p>
+          <div id="music-video-queue-list" role="list"></div>
+        </div>
+        <div id="music-video-song-panel" role="tabpanel" aria-labelledby="music-video-song-tab">
+        <div class="music-video-stem-toolbar">
+          <div class="music-video-stem-options">
+            <label for="music-video-stem-channels"><span data-music-text="stemChannels">Kanallar</span><select id="music-video-stem-channels"><option value="4" data-music-text="stemFour">4 kanal</option><option value="6" data-music-text="stemSix">6 kanal</option></select></label>
+            <label for="music-video-stem-device"><span data-music-text="stemDevice">İşlemci</span><select id="music-video-stem-device"><option value="cpu">CPU</option><option value="gpu">GPU · CUDA</option></select></label>
+            <label for="music-video-stem-preset"><span data-music-text="stemQuality">Ayrıştırma kalitesi</span><select id="music-video-stem-preset"><option value="fast" data-music-text="stemFast">Hızlı</option><option value="quality" data-music-text="stemHigh">Kaliteli</option></select></label>
+          </div>
+          <button type="button" class="btn-secondary" id="music-video-separate" data-music-text="separate" disabled>Stemleri ayır</button>
+          <span class="muted" data-music-text="stemHint">Yerel HDemucs · ilk kullanımda model indirilir · en fazla 10 dk</span>
+        </div>
+        <p id="music-video-stem-profile" class="muted"></p>
+        <p id="music-video-stem-status" class="muted" role="status"></p>
+        <div class="music-video-wave" role="slider" tabindex="0" aria-label="Şarkıda gezin" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0">
+          <canvas id="music-video-waveform" aria-hidden="true"></canvas>
+        </div>
+        <div id="music-video-stems"></div>
+        <div class="music-video-playback-row">
+          <output id="music-video-clock">0:00.00 / 0:00.00</output>
+          <div class="music-video-transport" role="group" aria-label="Şarkı oynatıcısı">
+            <button type="button" id="music-video-play" class="btn-secondary" aria-label="Oynat" title="Oynat" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z" /></svg></button>
+            <button type="button" id="music-video-stop" class="btn-secondary" aria-label="Durdur" title="Durdur" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="1" /></svg></button>
+            <button type="button" id="music-video-restart" class="btn-secondary" aria-label="En baştan başlat" title="En baştan başlat" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9a8 8 0 1 1 0 6M4 3v6h6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" /></svg></button>
+          </div>
+        </div>
+        <audio id="music-video-source" preload="metadata"></audio>
+        <p id="music-video-wave-status" class="muted" role="status"></p>
+        </div>
+      </section>
+      <section class="zone zone-ayar panel">
+        <h2 data-music-text="lyrics">Şarkı sözleri</h2>
+        <div class="music-video-lyrics-actions">
+          <button type="button" class="btn-secondary" id="music-video-lyrics-extract" data-music-text="extractLyrics" disabled>Otomatik çıkar</button>
+          <button type="button" class="btn-secondary" id="music-video-lyrics-edit" data-music-text="editLyrics">Düzenle</button>
+          <label class="file-pick"><input class="file-pick-input" id="music-video-lyrics-file" type="file" accept=".lrc,.txt" /><span class="file-pick-btn" data-music-text="importLyrics">LRC / TXT aç</span></label>
+        </div>
+        <label class="music-video-lyrics-toggle"><input id="music-video-lyrics-overlay-toggle" type="checkbox" checked /> <span id="music-video-lyrics-overlay-label">Sözleri videoda göster</span></label>
+        <p id="music-video-lyrics-status" class="muted" role="status" aria-live="polite"></p>
+        <p class="muted" data-music-text="lyricsHint">Zamanlı sözlere tıklayarak şarkıda o ana geç. Düzenlerken satır başına [00:12.50] ekleyebilir veya Dinlenen anı ekle düğmesini kullanabilirsin.</p>
+        <textarea id="music-video-lyrics-input" rows="12" placeholder="[00:12.50] …" aria-label="Şarkı sözlerini düzenle" hidden></textarea>
+        <button type="button" class="btn-secondary" id="music-video-stamp-lyric" data-music-text="stampLyric" hidden>Dinlenen anı ekle</button>
+        <div id="music-video-lyrics" aria-live="off"></div>
+      </section>
+    </form>
+  </main>
 
   <div class="overlay cinema-dock hidden" id="view-cinema">
     <div class="gallery-panel cinema-panel is-mode-seamless">
@@ -1455,10 +1750,6 @@
         </div>
         <section class="support-donors" id="support-donors">
           <h3 data-i18n="support.donorsTitle">Destekleyenler</h3>
-          <article class="support-featured-sponsor">
-            <strong>Diamond204a</strong> <span class="muted">· $25</span>
-            <p class="mode-hint" data-i18n="support.firstSponsor">İlk sponsorumuz. $25 desteği ve geri bildirimleriyle uygulamanın gelişimine katkıda bulunuyor. Teşekkürler!</p>
-          </article>
           <p class="muted mode-hint" id="support-donors-empty" data-i18n="support.donorsEmpty">İlk bağış senin adını buraya yazar.</p>
           <p class="support-donors-list hidden" id="support-donors-list" hidden></p>
         </section>
@@ -1493,14 +1784,101 @@
     <div class="gallery-panel settings-panel">
       <header>
         <h2>Ayarlar</h2>
-        <span class="muted gallery-order-hint">API anahtarları · LoRA indirme · bu makinede saklanır</span>
         <button type="button" class="menu-btn" id="btn-settings-close">← Studio</button>
       </header>
+      <div class="settings-tabs" role="tablist" aria-label="Settings">
+        <button type="button" class="chip" role="tab" id="settings-tab-appearance" aria-controls="settings-appearance" aria-selected="true" tabindex="0" data-i18n="settings.tab.appearance">Görünüm</button>
+        <button type="button" class="chip" role="tab" id="settings-tab-profiles" aria-controls="settings-profiles" aria-selected="false" tabindex="-1" data-i18n="settings.tab.profiles">Hazır Ayarlar</button>
+        <button type="button" class="chip" role="tab" id="settings-tab-engine" aria-controls="settings-engine" aria-selected="false" tabindex="-1" data-i18n="settings.tab.engine">Motor</button>
+        <button type="button" class="chip" role="tab" id="settings-tab-weights" aria-controls="settings-weights" aria-selected="false" tabindex="-1" data-i18n="settings.tab.weights">Ağırlıklar</button>
+        <button type="button" class="chip" role="tab" id="settings-tab-loras" aria-controls="settings-loras" aria-selected="false" tabindex="-1" data-i18n="settings.tab.loras">LoRA’lar</button>
+        <button type="button" class="chip" role="tab" id="settings-tab-director" aria-controls="settings-director" aria-selected="false" tabindex="-1" data-i18n="settings.tab.director">Yönetmen / API</button>
+        <button type="button" class="chip" role="tab" id="settings-tab-notifications" aria-controls="settings-notifications" aria-selected="false" tabindex="-1" data-i18n="settings.tab.notifications">Bildirimler</button>
+      </div>
       <div class="llm-settings" id="llm-settings">
-        <section id="studio-theme-settings"></section>
-        <section id="h3-engine-control" class="h3-engine-card"></section>
+        <section role="tabpanel" id="settings-appearance" aria-labelledby="settings-tab-appearance">
+<section id="studio-theme-settings"></section>
+<label class="check" style="margin-top:1rem">
+          <input type="checkbox" id="settings-chrome-fit" checked />
+          <span id="settings-chrome-fit-label">Pro chrome (Sahne/Direktör · chip · kare kartları)</span>
+        </label>
+        </section>
+        <section role="tabpanel" id="settings-profiles" aria-labelledby="settings-tab-profiles" hidden>
+<form id="hardware-profile">
+  <div class="hardware-fields">
+    <label><span data-i18n="settings.hardwareGpu">Ekran kartı</span><select id="hardware-gpu" required><option value="" data-i18n="settings.hardwareChoose">Seçin</option><optgroup label="GeForce RTX 20"><option>RTX 2060</option><option>RTX 2060 SUPER</option><option>RTX 2070</option><option>RTX 2070 SUPER</option><option>RTX 2080</option><option>RTX 2080 SUPER</option><option>RTX 2080 Ti</option></optgroup><optgroup label="GeForce RTX 30"><option>RTX 3050</option><option>RTX 3050 Ti</option><option>RTX 3060</option><option>RTX 3060 Ti</option><option>RTX 3070</option><option>RTX 3070 Ti</option><option>RTX 3080</option><option>RTX 3080 Ti</option><option>RTX 3090</option><option>RTX 3090 Ti</option></optgroup><optgroup label="GeForce RTX 40"><option>RTX 4050</option><option>RTX 4060</option><option>RTX 4060 Ti</option><option>RTX 4070</option><option>RTX 4070 SUPER</option><option>RTX 4070 Ti</option><option>RTX 4070 Ti SUPER</option><option>RTX 4080</option><option>RTX 4080 SUPER</option><option>RTX 4090</option></optgroup><optgroup label="GeForce RTX 50"><option>RTX 5050</option><option>RTX 5060</option><option>RTX 5060 Ti</option><option>RTX 5070</option><option>RTX 5070 Ti</option><option>RTX 5080</option><option>RTX 5090</option></optgroup><optgroup label="RTX PRO"><option>RTX PRO 6000 Blackwell</option></optgroup><option value="other" data-i18n="settings.hardwareOther">Diğer</option></select></label>
+    <label><span>RAM (GB)</span><select id="hardware-ram" required><option value="" data-i18n="settings.hardwareChoose">Seçin</option><option value="4">4 GB</option><option value="8">8 GB</option><option value="12">12 GB</option><option value="16">16 GB</option><option value="20">20 GB</option><option value="24">24 GB</option><option value="32">32 GB</option><option value="40">40 GB</option><option value="48">48 GB</option><option value="64">64 GB</option><option value="80">80 GB</option><option value="96">96 GB</option><option value="112">112 GB</option><option value="128">128 GB</option></select></label>
+    <label><span>VRAM (GB)</span><select id="hardware-vram" required><option value="" data-i18n="settings.hardwareChoose">Seçin</option><option value="1">1 GB</option><option value="2">2 GB</option><option value="3">3 GB</option><option value="4">4 GB</option><option value="5">5 GB</option><option value="6">6 GB</option><option value="8">8 GB</option><option value="10">10 GB</option><option value="11">11 GB</option><option value="12">12 GB</option><option value="16">16 GB</option><option value="20">20 GB</option><option value="24">24 GB</option><option value="32">32 GB</option><option value="48">48 GB</option><option value="64">64 GB</option><option value="72">72 GB</option><option value="80">80 GB</option><option value="96">96 GB</option></select></label>
+  </div>
+  <div class="chips wrap">
+    <button type="button" class="btn-secondary" id="hardware-detect" data-i18n="settings.hardwareDetect">Donanımı algıla</button>
+    <button type="submit" class="btn-secondary" data-i18n="settings.hardwareApply">Önerilen ayarları uygula</button>
+  </div>
+  <p class="muted mode-hint" id="hardware-summary" aria-live="polite"></p>
+</form>
+        </section>
+        <section role="tabpanel" id="settings-engine" aria-labelledby="settings-tab-engine" hidden>
+<section id="h3-engine-control" class="h3-engine-card"></section>
         <div id="optional-h3-models"></div>
-        <h3 class="llm-settings-title">Yönetmen LLM / API anahtarları</h3>
+        </section>
+        <section role="tabpanel" id="settings-weights" aria-labelledby="settings-tab-weights" hidden>
+<section id="model-downloads"></section>
+<section id="model-storage"></section>
+<details class="h3-models-advanced" id="h3-models-advanced" style="margin-top:1.25rem">
+          <summary id="h3-models-summary">Gelişmiş · H3 modelleri</summary>
+          <p class="muted mode-hint" id="h3-models-hint">Comfy’deki Load Diffusion / CLIP / VAE seçimleri. Yanlış dosya üretimi bozar. Boş = Studio varsayılanı.</p>
+          <label><span id="h3-unet-label">Diffusion · FL2VA (Yeni video / Continue)</span>
+            <select id="h3-unet"></select>
+          </label>
+          <label><span id="h3-unet-ref-label">Diffusion · Ref2VA (Referans / Yüz / V2V)</span>
+            <select id="h3-unet-ref2va"></select>
+          </label>
+          <label><span id="h3-clip-label">CLIP / Text encoder</span>
+            <select id="h3-clip"></select>
+          </label>
+          <label><span id="h3-vae-label">Video VAE</span>
+            <select id="h3-vae"></select>
+          </label>
+          <label><span id="h3-audio-vae-label">Audio VAE</span>
+            <select id="h3-audio-vae"></select>
+          </label>
+          <label><span id="h3-video-decoder-label">Video çözücü · deneysel LightVAE</span>
+            <select id="h3-video-decoder"></select>
+            <small class="muted" id="h3-video-decoder-hint">Boş = mevcut VAE. Yalnızca çıkış videosunu çözer; referans kodlaması değişmez.</small>
+          </label>
+          <div class="chips wrap" style="margin-top:8px;gap:8px">
+            <button type="button" class="btn-secondary" id="btn-h3-models-save">Model seçimini kaydet</button>
+            <button type="button" class="btn-ghost" id="btn-h3-models-reset">Varsayılana dön</button>
+          </div>
+          <p class="muted mode-hint" id="h3-models-status"></p>
+
+        </details>
+        </section>
+        <section role="tabpanel" id="settings-loras" aria-labelledby="settings-tab-loras" hidden>
+<h3 class="llm-settings-title" id="settings-lora-title" style="margin-top:1.25rem">H3 LoRA’lar</h3>
+        <label><span data-i18n="lora.civitaiKey">Civitai API key (optional)</span><input type="password" id="lora-civitai-key" autocomplete="off" /></label>
+        <button type="button" class="btn-ghost" id="btn-lora-civitai-key" data-i18n="lora.saveKey">Save Civitai key</button>
+        <p class="muted mode-hint" id="lora-access-status" aria-live="polite"></p>
+        <p class="muted mode-hint" data-i18n="lora.filmTools">Outfit sheets and video/audio latent continuation tools are available as ComfyUI workflows.</p>
+        <a class="btn-ghost" id="film-tools-link" target="_blank" rel="noopener" hidden data-i18n="lora.openFilmTools">Open film tools in ComfyUI</a>
+        <p class="muted mode-hint lora-shop-title" id="lora-shop-title">Hazır LoRA’lar — yoksa isme tıkla, Hugging Face’ten iner</p>
+        <div class="lora-shop" id="lora-shop"></div>
+        <section id="lora-downloads"></section>
+
+        <label class="file-pick">
+          <input type="file" id="lora-file" class="file-pick-input" accept=".safetensors" />
+          <span class="file-pick-btn" id="lora-file-btn">LoRA ekle</span>
+          <span class="file-pick-name">.safetensors</span>
+        </label>
+        <label class="lora-url-row">
+          <span class="muted" id="lora-url-span">URL</span>
+          <input type="url" id="lora-url" placeholder="https://huggingface.co/.../foo.safetensors" />
+          <button type="button" class="btn-ghost" id="btn-lora-url">URL’den al</button>
+        </label>
+        <p class="muted mode-hint" id="settings-lora-hint">PC’de yoksa tek tık indirir (Hugging Face). Hazır olanlar yeşil. Üretim Ayarlar’dan seçip Uygula. SDXL/Pony/Wan/Flux listede yok.</p>
+        </section>
+        <section role="tabpanel" id="settings-director" aria-labelledby="settings-tab-director" hidden>
+<h3 class="llm-settings-title">Yönetmen LLM / API anahtarları</h3>
         <p class="muted mode-hint" id="llm-settings-intro">1) Aktif sağlayıcıyı seç (Gemini) · 2) Key yapıştır · 3) <strong>API ayarlarını kaydet</strong>. Sadece key kaydetmek yetmez — sağlayıcı da Gemini olmalı. Video üretimi (Comfy/H3) değişmez.</p>
         <label><span id="llm-active-label">Aktif sağlayıcı</span>
           <select id="llm-provider-settings">
@@ -1548,13 +1926,9 @@
         </label>
         <button type="button" class="btn-secondary" id="btn-llm-save">API ayarlarını kaydet</button>
         <p class="muted mode-hint" id="llm-settings-hint">Sağlayıcı + key → Kaydet. Bulut LLM VRAM kullanmaz.</p>
-
-        <label class="check" style="margin-top:1rem">
-          <input type="checkbox" id="settings-chrome-fit" checked />
-          <span id="settings-chrome-fit-label">Pro chrome (Sahne/Direktör · chip · kare kartları)</span>
-        </label>
-
-        <h3 class="llm-settings-title" id="notify-enable-title" style="margin-top:1.25rem">Telefon bildirimi (Telegram)</h3>
+        </section>
+        <section role="tabpanel" id="settings-notifications" aria-labelledby="settings-tab-notifications" hidden>
+<h3 class="llm-settings-title" id="notify-enable-title" style="margin-top:1.25rem">Telefon bildirimi (Telegram)</h3>
         <p class="muted mode-hint" id="notify-intro">
           AkiFactory’deki bot ile aynı kanal. Üretim / seri bitince veya hata olunca Telegram’a mesaj düşer.
           Bot’a bir kez <code>/start</code> yazmış olman gerekir.
@@ -1593,61 +1967,17 @@
           <button type="button" class="btn-ghost" id="btn-notify-test">Test mesajı gönder</button>
         </div>
         <p class="muted mode-hint" id="notify-settings-hint">Tik’ler otomatik kaydolur · AkiFactory aktar → Test → Telegram’a bak.</p>
-
-
-        <h3 class="llm-settings-title" id="settings-lora-title" style="margin-top:1.25rem">H3 LoRA’lar</h3>
-        <label><span data-i18n="lora.civitaiKey">Civitai API key (optional)</span><input type="password" id="lora-civitai-key" autocomplete="off" /></label>
-        <button type="button" class="btn-ghost" id="btn-lora-civitai-key" data-i18n="lora.saveKey">Save Civitai key</button>
-        <p class="muted mode-hint" id="lora-access-status" aria-live="polite"></p>
-        <p class="muted mode-hint" data-i18n="lora.filmTools">Outfit sheets and video/audio latent continuation tools are available as ComfyUI workflows.</p>
-        <a class="btn-ghost" id="film-tools-link" target="_blank" rel="noopener" hidden data-i18n="lora.openFilmTools">Open film tools in ComfyUI</a>
-        <p class="muted mode-hint lora-shop-title" id="lora-shop-title">Hazır LoRA’lar — yoksa isme tıkla, Hugging Face’ten iner</p>
-        <div class="lora-shop" id="lora-shop"></div>
-        <section id="model-storage" style="margin-top:24px"></section>
-        <label class="file-pick">
-          <input type="file" id="lora-file" class="file-pick-input" accept=".safetensors" />
-          <span class="file-pick-btn" id="lora-file-btn">LoRA ekle</span>
-          <span class="file-pick-name">.safetensors</span>
-        </label>
-        <label class="lora-url-row">
-          <span class="muted" id="lora-url-span">URL</span>
-          <input type="url" id="lora-url" placeholder="https://huggingface.co/.../foo.safetensors" />
-          <button type="button" class="btn-ghost" id="btn-lora-url">URL’den al</button>
-        </label>
-        <p class="muted mode-hint" id="settings-lora-hint">PC’de yoksa tek tık indirir (Hugging Face). Hazır olanlar yeşil. Üretim Ayarlar’dan seçip Uygula. SDXL/Pony/Wan/Flux listede yok.</p>
-
-        <details class="h3-models-advanced" id="h3-models-advanced" style="margin-top:1.25rem">
-          <summary id="h3-models-summary">Gelişmiş · H3 modelleri</summary>
-          <p class="muted mode-hint" id="h3-models-hint">Comfy’deki Load Diffusion / CLIP / VAE seçimleri. Yanlış dosya üretimi bozar. Boş = Studio varsayılanı.</p>
-          <label><span id="h3-unet-label">Diffusion · FL2VA (Yeni video / Continue)</span>
-            <select id="h3-unet"></select>
-          </label>
-          <label><span id="h3-unet-ref-label">Diffusion · Ref2VA (Referans / Yüz / V2V)</span>
-            <select id="h3-unet-ref2va"></select>
-          </label>
-          <label><span id="h3-clip-label">CLIP / Text encoder</span>
-            <select id="h3-clip"></select>
-          </label>
-          <label><span id="h3-vae-label">Video VAE</span>
-            <select id="h3-vae"></select>
-          </label>
-          <label><span id="h3-audio-vae-label">Audio VAE</span>
-            <select id="h3-audio-vae"></select>
-          </label>
-          <label><span id="h3-video-decoder-label">Video çözücü · deneysel LightVAE</span>
-            <select id="h3-video-decoder"></select>
-            <small class="muted" id="h3-video-decoder-hint">Boş = mevcut VAE. Yalnızca çıkış videosunu çözer; referans kodlaması değişmez.</small>
-          </label>
-          <div class="chips wrap" style="margin-top:8px;gap:8px">
-            <button type="button" class="btn-secondary" id="btn-h3-models-save">Model seçimini kaydet</button>
-            <button type="button" class="btn-ghost" id="btn-h3-models-reset">Varsayılana dön</button>
-          </div>
-          <p class="muted mode-hint" id="h3-models-status"></p>
-
-        </details>
+        </section>
       </div>
     </div>
   </div>
+
+  <dialog id="hardware-onboarding" aria-labelledby="hardware-onboarding-title">
+    <h2 id="hardware-onboarding-title" data-i18n="settings.hardwareWelcome">Donanım kurulumu</h2>
+    <p class="muted" data-i18n="settings.hardwareSetupHint">Donanımını algıla veya listelerden seç. Uygula düğmesi eksik model dosyalarını indirme sırasına ekler.</p>
+    <div id="hardware-onboarding-fields"></div>
+    <button type="button" class="btn-ghost" id="hardware-later" data-i18n="settings.hardwareLater">Daha sonra</button>
+  </dialog>
 
   <div class="cinema-still-modal hidden" id="cinema-still-modal" aria-hidden="true">
     <div class="cinema-still-dialog" role="dialog" aria-modal="true">
@@ -1659,7 +1989,7 @@
     </div>
   </div>
 
-  <script src="/static/i18n.js?v=h3image5" charset="utf-8"></script>
+  <script src="/static/i18n.js?v=clip-reproduce1" charset="utf-8"></script>
   <script src="/static/film-workspace.js?v=cinema182L" charset="utf-8"></script>
   <script src="/static/plan-review.js?v=1" charset="utf-8"></script>
   <script src="/static/media-trim.js?v=1" charset="utf-8"></script>
@@ -1667,19 +1997,24 @@
   <script src="/static/asset-references.js?v=4" charset="utf-8"></script>
   <script src="/static/director-chains.js?v=sequences294-1" charset="utf-8"></script>
   <script src="/static/vram-guard.js?v=2" charset="utf-8"></script>
-  <script src="/static/app.js?v=h3image4" charset="utf-8"></script>
+  <script src="/static/prompt-library.js?v=4" charset="utf-8"></script>
+  <script src="/static/roadmap-map.js?v=3" charset="utf-8"></script>
+  <script src="/static/app.js?v=clip-reproduce1" charset="utf-8"></script>
+  <script src="/static/music-timeline.js?v=4" charset="utf-8"></script>
+  <script src="/static/music-video.js?v=mv-edit31" charset="utf-8"></script>
   <script src="/static/lora-access.js?v=film1" charset="utf-8"></script>
-  <script src="/static/model-storage.js?v=folders246L" charset="utf-8"></script>
+  <script src="/static/model-storage.js?v=hardware3" charset="utf-8"></script>
+  <script src="/static/model-downloads.js?v=3" charset="utf-8"></script>
   <script src="/static/studio-guide.js?v=8" charset="utf-8"></script>
   <script src="/static/workflow-access.js?v=guide259L" charset="utf-8"></script>
 <script src="/static/h3-enhancements.js?v=4"></script>
-  <script src="/static/video-workflows.js?v=15"></script>
+  <script src="/static/video-workflows.js?v=16"></script>
   <script src="/static/video-labels.js?v=1"></script>
   <script src="/static/motion-sketch.js?v=6"></script>
   <script src="/static/motion-robot.js?v=9"></script>
-  <script src="/static/game-sprites.js?v=7"></script>
-  <script src="/static/scene-selectors.js?v=4"></script>
+  <script src="/static/game-sprites.js?v=director9-7"></script>
+  <script src="/static/scene-selectors.js?v=9"></script>
   <script src="/static/scene-settings.js?v=3"></script>
-  <script src="/static/sponsor-banner.js?v=4"></script>
+  <script src="/static/sponsor-banner.js?v=6"></script>
 </body>
 </html>

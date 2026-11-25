@@ -207,10 +207,11 @@
     "social",
     "documentary",
     "explainer",
+    "handmade",
     "intro",
     "outro",
   ];
-  const CINEMA_PURPOSE_KEYS = ["short_film", "music_video", "ad", "explainer", "intro", "outro"];
+  const CINEMA_PURPOSE_KEYS = ["short_film", "music_video", "ad", "explainer", "handmade", "intro", "outro"];
   // Kept as inert compatibility values while old saved settings are loaded.
   // The public UI no longer exposes this mode.
   const ADULT_LORA_ID = "erosmax-4step";
@@ -1047,7 +1048,7 @@
     $("btn-open-prompt")?.classList.toggle("hidden", !has);
   }
 
-  function openPromptView(text, meta, seed, jobId) {
+  function openPromptView(text, meta, seed, jobId, videoUrl) {
     if (text !== undefined) setClipPrompt(text, meta, seed);
     const t = (state.clipPrompt || "").trim();
     if (!t) {
@@ -1058,6 +1059,11 @@
     if (pre) pre.textContent = t;
     const report = $('clip-diagnostics-link');
     const reportJobId = jobId || (text === undefined ? state.selectedJobId : null);
+    const save = $("btn-save-library-prompt");
+    if (save) {
+      const preview = videoUrl || state.jobs.find((job) => job.id === reportJobId)?.output?.url;
+      save.onclick = () => window.h3PromptLibrary.openEditor({ prompt: t, video: preview });
+    }
     if (report) {
       report.classList.toggle('hidden', !reportJobId);
       report.href = reportJobId ? `/api/jobs/${encodeURIComponent(reportJobId)}/diagnostics` : '';
@@ -1162,11 +1168,55 @@
     setDirectorModal(!!open);
   }
 
+  function directorTarget() {
+    return state.studioWorkspace || "scene";
+  }
+
+  function directorTargetContext() {
+    const workspace = directorTarget();
+    if (workspace === "music") return window.H3MusicProduction?.directorContext?.() || { workspace };
+    return {
+      workspace, mode: workspace === "motion" ? "v2v" : state.produceMode,
+      motion_source: workspace === "motion" ? window.h3MotionSource?.() : undefined,
+      motion_kind: workspace === "motion" ? state.v2vKind : undefined,
+      clip_duration: state.duration || 5, quality: state.quality, aspect: state.aspect,
+      visual_style: state.projectStyle,
+      current_prompt: $("prompt")?.value || "",
+      ...(workspace === "game" ? window.H3GameDirector?.context?.() : {}),
+    };
+  }
+
+  function syncDirectorTarget() {
+    const workspace = directorTarget();
+    const tr = document.documentElement.lang === "tr";
+    const names = tr
+      ? { scene: "Sahne", director: "Direktör", motion: "Motion", music: "Müzik Klibi", game: "Oyun / Sprites", influencer: "AI Influencer" }
+      : { scene: "Scene", director: "Director", motion: "Motion", music: "Music Video", game: "Game / Sprites", influencer: "AI Influencer" };
+    $("director-dock").dataset.workspace = workspace;
+    $("director-target").textContent = (tr ? "Çalışılan bölüm · " : "Working in · ") + names[workspace];
+    const label = document.querySelector('[data-director-text="llmSettings"]');
+    if (label) label.textContent = tr ? "Yönetmen LLM" : "Director LLM";
+    $("director-msg").placeholder = tr ? names[workspace] + " için ne yapmak istiyorsun?" : "What would you like to create in " + names[workspace] + "?";
+    syncProjectChips();
+  }
+
+  function setDirectorSettingsOpen(open) {
+    $("director-llm-toggle").setAttribute("aria-expanded", String(open));
+    $("director-llm-body").inert = !open;
+    $("director-llm-body").classList.toggle("open", open);
+  }
+  $("director-llm-toggle")?.addEventListener("click", () => {
+    setDirectorSettingsOpen($("director-llm-toggle").getAttribute("aria-expanded") !== "true");
+  });
+  document.addEventListener("h3-workspace", syncDirectorTarget);
+  document.addEventListener("h3-lang", syncDirectorTarget);
+
   function setDirectorModal(open) {
     const dock = $("director-dock");
     const backdrop = $("director-backdrop");
     if (!dock) return;
     const on = !!open;
+    if (on) syncDirectorTarget();
     dock.classList.toggle("modal-open", on);
     dock.setAttribute("aria-hidden", on ? "false" : "true");
     backdrop?.classList.toggle("hidden", !on);
@@ -4324,6 +4374,7 @@
     modal.setAttribute("aria-hidden", "false");
     const story = $("cinema-ai-story");
     if (!story.value.trim()) story.value = ensureCinema().role_script || "";
+    if (ensureCinema().setup?.purpose === "handmade") $("cinema-ai-total").value = "30";
     $("cinema-ai-status").textContent = "";
     syncCinemaAiCount();
     story.focus();
@@ -4951,7 +5002,13 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
     if (state.studioWorkspace !== "director") {
       state.studioWorkspace = "director";
       document.body.classList.add("ws-director");
-      document.body.classList.remove("ws-scene", "ws-motion", "ws-game");
+      document.body.classList.remove("ws-scene", "ws-motion", "ws-game", "ws-music");
+      $("view-studio")?.classList.remove("hidden");
+      $("view-music-video")?.classList.add("hidden");
+      $("view-influencer")?.classList.add("hidden");
+      $("music-video-result")?.pause();
+      $("music-video-source")?.pause();
+      $("music-video-original")?.pause();
       document.querySelectorAll("#workspace-switch .chip[data-ws]").forEach((btn) => {
         const on = btn.dataset.ws === "director";
         btn.classList.toggle("on", on);
@@ -5834,6 +5891,26 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
     }
   }
 
+  async function reproduceClip(clipId, button) {
+    if (!clipId) return;
+    if (button) button.disabled = true;
+    try {
+      const response = await fetch(`/api/clips/${encodeURIComponent(clipId)}/reproduce`, {method: "POST"});
+      const data = await response.json().catch(() => ({}));
+      if (response.status === 404 && data.detail === "Not Found") {
+        throw new Error(tt("cinema.reproduceRestart"));
+      }
+      if (!response.ok) throw new Error(errDetail(data));
+      toast(tt(data.already_queued ? "clip.reproduceBusy" : "clip.reproduceQueued"));
+      setProdLane(data.job?.lane || "scene");
+      await refreshJobs();
+    } catch (error) {
+      toast(String(error.message || error));
+    } finally {
+      if (button?.isConnected) button.disabled = false;
+    }
+  }
+
   async function produceCinemaOne(shotId, button) {
     const shot = cinemaShotById(shotId);
     if (!shot || !(shot.text || "").trim()) {
@@ -6299,6 +6376,7 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
     stage?.classList.remove("has-video");
     $("btn-player-close")?.classList.add("hidden");
     $("btn-player-delete")?.classList.add("hidden");
+    $("btn-reproduce")?.classList.add("hidden");
     $("btn-player-next")?.classList.add("hidden");
     $("btn-player-prev")?.classList.add("hidden");
     $("btn-download")?.setAttribute("href", "#");
@@ -6328,7 +6406,7 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
     return productionOrderCmp(a, b);
   }
 
-  function showPlayerVideo(url, jobId, prompt, downloadName) {
+  function showPlayerVideo(url, jobId, prompt, downloadName, { autoplay = false } = {}) {
     const player = $("player");
     const stage = document.querySelector(".player-stage");
     if (!player || !url) return;
@@ -6341,11 +6419,15 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
     $("btn-player-delete")?.classList.remove("hidden");
     const playUrl = url.split("?")[0];
     player.src = playUrl + (playUrl.includes("?") ? "&" : "?") + "t=" + Date.now();
+    if (autoplay) void player.play().catch((error) => {
+      if (error.name !== "AbortError") toast(error.message);
+    });
     const job =
       (jobId && state.jobs && state.jobs.find((j) => j.id === jobId)) ||
       (jobId && state.galleryItems && state.galleryItems.find((j) => j.id === jobId)) ||
       null;
     if (job && prompt !== undefined) setClipPrompt(prompt, jobProductionMeta(job), job.seed);
+    $("btn-reproduce")?.classList.toggle("hidden", !jobId);
     document.dispatchEvent(new CustomEvent('h3-player-clip', {detail:job}));
     const name =
       downloadName ||
@@ -6444,23 +6526,75 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
       session.messages = session.messages || [];
       session.messages.push(msg);
     }
-    const div = document.createElement("div");
-    div.className = `dir-msg ${role}`;
-    const who = role === "user" ? tt("dir.you") : tt("dir.who");
-    div.innerHTML = `<span class="who">${who}</span>`;
-    div.appendChild(document.createTextNode(text || tt("dir.empty")));
-    log.appendChild(div);
+    log.appendChild(createDirectorMessage(role, text));
     log.scrollTop = log.scrollHeight;
   }
 
-  function dirThinkPhases() {
-    return [tt("dir.think0"), tt("dir.think1"), tt("dir.think2"), tt("dir.think3")];
+  let directorActivityToken = 0;
+  let directorActivityTimer;
+  let directorActivityStarted = 0;
+  let dirThinkActivityToken;
+
+  function updateDirectorActivity(token, stage, detail = "") {
+    if (token !== directorActivityToken) return;
+    const labels = document.documentElement.lang === "tr"
+      ? { thinking: "Düşünüyor", writing: "Yanıtı hazırlıyor", applying: "Uyguluyor", queueing: "Üretime aktarıyor", rewriting: "Planı düzenliyor", connecting: "Yönetmene bağlanıyor" }
+      : { thinking: "Thinking", writing: "Preparing response", applying: "Applying", queueing: "Sending to production", rewriting: "Revising the plan", connecting: "Connecting to the director" };
+    $("director-activity").hidden = false;
+    $("director-activity").dataset.stage = stage;
+    $("director-activity-label").textContent = labels[stage] || labels.thinking;
+    $("director-activity-detail").textContent = String(detail).slice(0, 180);
+  }
+
+  function beginDirectorActivity(stage, detail = "") {
+    const token = ++directorActivityToken;
+    clearInterval(directorActivityTimer);
+    directorActivityStarted = Date.now();
+    $("director-activity-elapsed").textContent = "0s";
+    updateDirectorActivity(token, stage, detail);
+    directorActivityTimer = setInterval(() => {
+      $("director-activity-elapsed").textContent = Math.floor((Date.now() - directorActivityStarted) / 1000) + "s";
+    }, 1000);
+    return token;
+  }
+
+  function endDirectorActivity(token) {
+    if (token !== directorActivityToken) return;
+    clearInterval(directorActivityTimer);
+    $("director-activity").hidden = true;
+  }
+
+  function createDirectorMessage(role, text) {
+    const message = document.createElement("div");
+    message.className = `dir-msg ${role}`;
+    const who = document.createElement("span");
+    who.className = "who";
+    who.textContent = role === "user" ? tt("dir.you") : tt("dir.who");
+    message.append(who);
+    const content = text || tt("dir.empty");
+    if (role === "user") {
+      message.append(document.createTextNode(content));
+      return message;
+    }
+    const parts = String(content).split(/(\*\*[^*\n]+\*\*)/g);
+    for (let index = 0; index < parts.length; index++) {
+      const part = parts[index];
+      if (index % 2) {
+        const emphasis = document.createElement("strong");
+        emphasis.textContent = part.slice(2, -2);
+        message.append(emphasis);
+      } else if (part) {
+        message.append(document.createTextNode(part));
+      }
+    }
+    return message;
   }
   let _dirThinkTimer = null;
   let _dirThinkStarted = 0;
   let _dirThinkFull = "";
 
   function clearDirectorThinking() {
+    endDirectorActivity(dirThinkActivityToken);
     if (_dirThinkTimer) {
       clearInterval(_dirThinkTimer);
       _dirThinkTimer = null;
@@ -6471,6 +6605,7 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
 
   function beginDirectorThinking(label) {
     clearDirectorThinking();
+    dirThinkActivityToken = beginDirectorActivity("thinking", label || "");
     const log = $("director-log");
     if (!log) return null;
     const div = document.createElement("div");
@@ -6487,22 +6622,14 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
     _dirThinkFull = "";
     const body = div.querySelector(".think-body");
     const elapsed = div.querySelector(".think-elapsed");
-    let phase = 0;
     if (label) body.textContent = label;
-    else body.textContent = dirThinkPhases()[0] + "…";
+    else body.textContent = "";
     _dirThinkTimer = setInterval(() => {
       const el = document.getElementById("director-thinking");
       if (!el) return;
       const sec = Math.floor((Date.now() - _dirThinkStarted) / 1000);
       const e = el.querySelector(".think-elapsed");
       if (e) e.textContent = `${sec}s`;
-      // Rotate phases only when no live model thoughts yet
-      if (!_dirThinkFull) {
-        const phases = dirThinkPhases();
-        phase = Math.floor(sec / 4) % phases.length;
-        const b = el.querySelector(".think-body");
-        if (b) b.textContent = phases[phase] + "…";
-      }
       log.scrollTop = log.scrollHeight;
     }, 1000);
     return div;
@@ -6515,16 +6642,21 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
     if (!body) return;
     const type = (ev && ev.type) || "";
     if (type === "thinking") {
+      el.classList.add("has-content");
+      updateDirectorActivity(dirThinkActivityToken, "thinking");
       _dirThinkFull = (ev.full || _dirThinkFull + (ev.text || "")).slice(-1600);
       body.textContent = _dirThinkFull;
       el.classList.remove("answering");
     } else if (type === "answer") {
+      el.classList.add("has-content");
+      updateDirectorActivity(dirThinkActivityToken, "writing");
       el.classList.add("answering");
       _dirThinkFull = (_dirThinkFull + (ev.text || "")).slice(-2000);
       body.textContent = _dirThinkFull;
       const dots = el.querySelector(".think-dots");
       if (dots) dots.textContent = tt("dir.writing");
     } else if (type === "status" && ev.text) {
+      updateDirectorActivity(dirThinkActivityToken, "thinking", localizeSystemLabel(ev.text));
       if (!_dirThinkFull) body.textContent = localizeSystemLabel(ev.text);
     }
     $("director-log").scrollTop = $("director-log").scrollHeight;
@@ -6714,8 +6846,9 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
   }
 
   function syncDirectorBriefFromResponse(data) {
-    applyCinemaFromDirector(data);
+    if (!handmadeSceneWorkflow()) applyCinemaFromDirector(data);
     const brief = data && data.brief;
+    if (data?.ready) fillHandmadeSections(brief);
     const shots = brief && Array.isArray(brief.shots) ? brief.shots : [];
     if (shots.length) {
       state.directorBrief = brief;
@@ -7359,6 +7492,7 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
       "";
     syncModelSelects(model);
     _setLlmBtnBusy("btn-llm-provider-save", true, "ayar.llmApplying", "ayar.llmApply");
+    const activity = beginDirectorActivity("connecting");
     try {
       let pub = await ensureLlmPub({ fresh: true });
       const unsavedKey = _unsavedLlmKeyForProvider(provider);
@@ -7412,6 +7546,7 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
       directorLlmFeedback(String(e.message || e), "err");
     } finally {
       _setLlmBtnBusy("btn-llm-provider-save", false, "ayar.llmApplying", "ayar.llmApply");
+      endDirectorActivity(activity);
     }
     void refreshDirectorStatus();
   }
@@ -7541,7 +7676,9 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
             : nvidiaWarn || `${provider} · ${activeModel}`;
         setDirectorUi(true, label);
         if (!$("director-log").children.length && s.opening && !state.directorSessions.length) {
-          appendDirectorMsg("assistant", s.opening);
+          appendDirectorMsg("assistant", document.documentElement.lang === "tr"
+            ? "Ne yapmak istediğini anlat. Açık bölümün ayarları ve referanslarıyla bir plan hazırlayıp aynı bölümde üretime aktarabilirim."
+            : "Tell me what you want to create. I can prepare a plan using the active workspace's settings and references, then send it to production there.");
         }
       } else {
         const why = s.detail || "";
@@ -7644,14 +7781,15 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
   }
 
   function syncProjectChips() {
+    const musicContext = directorTarget() === "music" ? window.H3MusicProduction?.directorContext?.() : null;
     document
       .querySelectorAll("#director-chips .chip, #scene-purpose-chips .chip, #scene-style-chips .chip")
       .forEach((btn) => {
         const g = btn.dataset.group;
         let on = false;
         if (g === "purpose") on = btn.dataset.purpose === state.projectPurpose;
-        else if (g === "style") on = btn.dataset.style === state.projectStyle;
-        else if (g === "clip") on = Number(btn.dataset.clip) === Number(state.duration);
+        else if (g === "style") on = btn.dataset.style === (musicContext && btn.closest("#director-chips") ? musicContext.visual_style : state.projectStyle);
+        else if (g === "clip") on = Number(btn.dataset.clip) === Number(musicContext?.clip_duration || state.duration);
         btn.classList.toggle("on", on);
         btn.setAttribute("aria-pressed", on ? "true" : "false");
       });
@@ -7666,10 +7804,10 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
     const badge = $("director-project");
     if (badge) {
       const bits = [];
-      if (state.projectPurpose) bits.push(purposeLabel(state.projectPurpose) || state.projectPurpose);
-      if (state.projectStyle) bits.push(styleLabel(state.projectStyle) || state.projectStyle);
-      bits.push(`${state.duration} ${tt("sec")}`);
-      if (state.projectSilent || state.projectPurpose === "music_video") bits.push(tt("project.silentVisual"));
+      if (["scene", "director"].includes(directorTarget()) && state.projectPurpose) bits.push(purposeLabel(state.projectPurpose) || state.projectPurpose);
+      const currentStyle = musicContext?.visual_style || state.projectStyle;
+      if (currentStyle) bits.push(styleLabel(currentStyle) || currentStyle);
+      bits.push(`${musicContext?.clip_duration || state.duration} ${tt("sec")}`);
       badge.textContent = bits.length ? tf("project.badge", { bits: bits.join(" · ") }) : tt("project.pick");
     }
     updateProjectAudioHint();
@@ -7679,16 +7817,52 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
     if (bs && state.projectStyle) bs.value = state.projectStyle;
   }
 
+  function applyHandmadeDefaults() {
+    const cinema = ensureCinema();
+    cinema.duration = 5;
+    cinema.quality = "480";
+    cinema.steps = 8;
+    setAspect("9:16");
+    setDuration(cinema.duration);
+    setQuality(cinema.quality);
+    prepareDraftLora("draft");
+    setCinemaStudioMode("seamless", { persist: false });
+    renderCinemaKnobs();
+    if (state.studioWorkspace === "scene") window.openContinuumSections?.();
+  }
+
+  function handmadeSceneWorkflow() {
+    return state.projectPurpose === "handmade" && state.studioWorkspace === "scene";
+  }
+
+  function fillHandmadeSections(brief) {
+    if (!handmadeSceneWorkflow()) return false;
+    const prompts = (brief?.shots || []).map(shot => String(shot.h3Prompt || shot.prompt || "").trim());
+    return prompts.length > 0 && prompts.every(Boolean) &&
+      window.openContinuumSections?.(prompts);
+  }
+
   function selectProjectChip(btn, opts) {
     if (!btn || btn.disabled) return;
     const g = btn.dataset.group;
     const fromScene = !!(opts && opts.fromScene);
+    if (!fromScene && directorTarget() === "music") {
+      window.H3MusicProduction?.setDirectorSettings?.({ style: btn.dataset.style, duration: btn.dataset.clip });
+      syncProjectChips();
+      return;
+    }
     if (!fromScene) setDirectorOpen(true);
     if (g === "purpose") {
       const p = btn.dataset.purpose;
       state.projectPurpose = state.projectPurpose === p ? null : p;
       // Music video = silent visual only; all other purposes keep MiniMax audio
       state.projectSilent = state.projectPurpose === "music_video";
+      if (state.projectPurpose === "handmade") {
+        ensureCinema().setup.purpose = "handmade";
+        applyHandmadeDefaults();
+      } else if (ensureCinema().setup.purpose === "handmade") {
+        ensureCinema().setup.purpose = state.projectPurpose || "auto";
+      }
       syncProjectChips();
       const label = purposeLabel(state.projectPurpose) || "—";
       if (!state.projectPurpose) {
@@ -7738,17 +7912,36 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
   }
 
   async function directorChatRequest(message, onProgress) {
+    const targetContext = directorTargetContext();
+    const instructions = {
+      motion: "Help operate the active Motion workspace. Preserve the uploaded motion video and identity references. Write prompts for the selected Motion mode, not a standalone film. Return ready prompts in brief.shots when requested. Do not require a production-purpose selection.",
+      music: "Help operate the Music Video workspace with its selected song interval and performer image. Write visual performance directions in brief.shots. Keep the requested section count. Normal mode uses the song as an audio reference. Continuum has an explicit experimental Sing the song option using the scene's exact audio interval as Driving Audio. Do not promise exact lip sync; visual-only Continuum uses song playback without audio guidance.",
+      game: "Help operate Game / Sprites using its selected character and animations. Return a static character description of at most 400 characters in brief.shots[0].h3Prompt. Existing animation templates handle movement, fixed camera and background. Do not introduce cinematic camera movement or scenery.",
+      influencer: "The AI Influencer workspace is in development. Help plan the request within that context.",
+    };
+    message += "\n\n[Active H3 Studio workspace]\n" + JSON.stringify(targetContext);
+    if (instructions[targetContext.workspace]) message += "\n" + instructions[targetContext.workspace];
+    const sections = handmadeSceneWorkflow()
+      ? window.getVideoWorkflowPayload?.().continuum_segment_prompts : null;
+    if (sections?.length) {
+      const existing = sections.map((prompt, i) => prompt ? `Section ${i + 1}: ${prompt}` : "").filter(Boolean);
+      message += `\n\nScene Continuum: ${sections.length} cards, ${state.duration || 5} seconds each. ` +
+        "Use the current card count unless I explicitly request a new duration. " +
+        "Return one finished English h3Prompt per card in brief.shots, in order, up to 16 cards. " +
+        "Keep one continuous craft action per card and advance the material from the previous card. " +
+        "Use the same hands, tools, workbench and lighting. Use workshop sounds only.";
+      if (existing.length) message += "\nCurrent card drafts (use as context):\n" + existing.join("\n");
+    }
     const payload = {
       lora_names: (collectLoraPayload().lora_name || "").split("|").filter(Boolean),
       session_id: state.directorSessionId,
       message,
       model: $("director-model").value || null,
-      purpose: state.projectPurpose,
-      visual_style: state.projectStyle,
-      silent_audio: state.projectSilent || state.projectPurpose === "music_video",
-      clip_duration: state.duration || 5,
-      cinema_studio:
-        !!state.cinemaDirector || !$("view-cinema")?.classList.contains("hidden"),
+      purpose: targetContext.workspace === "music" ? "music_video" : state.projectPurpose,
+      visual_style: targetContext.visual_style || state.projectStyle,
+      silent_audio: targetContext.workspace === "music" || state.projectSilent || state.projectPurpose === "music_video",
+      clip_duration: targetContext.clip_duration || state.duration || 5,
+      cinema_studio: targetContext.workspace === "director",
       prompt_rewriter_enabled: !!$("prompt-rewriter-enabled")?.checked,
     };
     // Prefer SSE stream so thinking shows in the same assistant row
@@ -7985,6 +8178,7 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
       return;
     }
     const btns = [$("btn-plan-rewrite"), $("btn-rewrite-brief")].filter(Boolean);
+    const activity = beginDirectorActivity("rewriting");
     btns.forEach((b) => {
       b.disabled = true;
     });
@@ -8012,6 +8206,7 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
     } catch (e) {
       toast(String(e.message || e));
     } finally {
+      endDirectorActivity(activity);
       btns.forEach((b) => {
         b.disabled = false;
       });
@@ -8540,16 +8735,70 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
   }
 
   async function applyBrief(queue) {
+    const target = directorTarget();
+    if (!["scene", "director"].includes(target)) {
+      const texts = promptsFromBrief(state.directorBrief);
+      if (!texts.length) { tToast("toast.directorTalkFirst"); return; }
+      const buttons = [$("btn-queue-brief"), $("btn-plan-queue")].filter(Boolean);
+      if (state.directorApplying) return;
+      state.directorApplying = true;
+      const activity = beginDirectorActivity(queue ? "queueing" : "applying");
+      buttons.forEach(button => { button.disabled = true; });
+      try {
+        let applied = false;
+        if (target === "music") {
+          applied = await window.H3MusicProduction?.applyDirector?.(texts, { queue });
+        } else if (target === "game") {
+          applied = await window.H3GameDirector?.apply?.(texts, { queue });
+        } else if (target === "motion") {
+          setQueueFromTexts(texts);
+          $("prompt").value = texts[0];
+          applied = true;
+          if (queue) {
+            for (const text of texts) {
+              $("prompt").value = text;
+              if (!await submitGenerate()) { applied = false; break; }
+            }
+          }
+        } else {
+          toast(document.documentElement.lang === "tr" ? "Bu bölüm geliştirme aşamasında." : "This workspace is in development.");
+        }
+        if (applied) {
+          if (queue) setDirectorOpen(false);
+          else tToast("toast.shotListTransfer");
+        }
+      } catch (error) {
+        toast(String(error.message || error));
+      } finally {
+        endDirectorActivity(activity);
+        state.directorApplying = false;
+        buttons.forEach(button => { button.disabled = false; });
+      }
+      return;
+    }
+    if (handmadeSceneWorkflow()) {
+      if (!fillHandmadeSections(state.directorBrief)) {
+        toast(tt("dir.handmadeSectionsMissing"));
+        return;
+      }
+      if (queue) {
+        setDirectorOpen(false);
+        await submitGenerate();
+      } else {
+        tToast("toast.shotListTransfer");
+      }
+      return;
+    }
     if (!state.directorSessionId) {
       tToast("toast.directorTalkFirst");
       return;
     }
     const queueBtns = [$("btn-queue-brief"), $("btn-plan-queue")].filter(Boolean);
+    const activity = beginDirectorActivity(queue ? "queueing" : "applying");
     queueBtns.forEach((b) => {
       b.disabled = true;
     });
-    const inCinema =
-      !!state.cinemaDirector || !$("view-cinema")?.classList.contains("hidden");
+    const inCinema = target === "director";
     // Immediate UX: mirror local plan shots into Prompt / Sahne before commit returns
     const localPrompts = promptsFromBrief(state.directorBrief);
     if (localPrompts.length) {
@@ -8632,6 +8881,7 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
     } catch (e) {
       toast(String(e.message || e));
     } finally {
+      endDirectorActivity(activity);
       queueBtns.forEach((b) => {
         b.disabled = false;
       });
@@ -8653,6 +8903,15 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
   async function pollSystem() {
     try {
       const s = await fetch("/api/system").then((r) => r.json());
+      for (const [id, percent] of [
+        ["cpu", s.cpu_percent], ["ram", s.ram_percent],
+        ["gpu", s.gpu_util], ["vram", s.vram_percent],
+      ]) {
+        const meter = $(`sys-${id}-meter`);
+        if (!meter) continue;
+        meter.hidden = !Number.isFinite(percent);
+        if (!meter.hidden) meter.value = Math.min(100, Math.max(0, percent));
+      }
       $("sys-cpu").textContent = `${s.cpu_percent ?? "—"}%`;
       $("sys-ram").textContent =
         s.ram_used_gb != null
@@ -8696,13 +8955,13 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
     }
   }
 
-  function selectJob(job, { play = true, quiet = false } = {}) {
+  function selectJob(job, { play = true, quiet = false, autoplay = false } = {}) {
     state.selectedJobId = job.id;
     state.playerCleared = false;
     const meta = jobProductionMeta(job);
     setClipPrompt(job.prompt || "", meta, job.seed);
     if (play && job.output?.url) {
-      showPlayerVideo(job.output.url, job.id, job.prompt || "");
+      showPlayerVideo(job.output.url, job.id, job.prompt || "", undefined, { autoplay });
     }
     if (state.produceMode === "continue") {
       const sel = $("continue-source");
@@ -8782,13 +9041,17 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
   }
 
   function setStudioWorkspace(ws) {
-    const next = normLane(ws);
+    const next = ws === "music" || ws === "influencer" ? ws : normLane(ws);
     const changed = state.studioWorkspace !== next;
     state.studioWorkspace = next;
     document.body.classList.toggle("ws-director", next === "director");
     document.body.classList.toggle("ws-scene", next === "scene");
     document.body.classList.toggle("ws-motion", next === "motion");
     document.body.classList.toggle("ws-game", next === "game");
+    document.body.classList.toggle("ws-music", next === "music");
+    $("view-studio")?.classList.toggle("hidden", next === "music" || next === "influencer");
+    $("view-music-video")?.classList.toggle("hidden", next !== "music");
+    $("view-influencer")?.classList.toggle("hidden", next !== "influencer");
     document.dispatchEvent(new CustomEvent("h3-workspace", { detail: { workspace: next } }));
     document.querySelectorAll("#workspace-switch .chip[data-ws]").forEach((btn) => {
       const on = btn.dataset.ws === next;
@@ -8803,7 +9066,7 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
     if (next === "motion" && state.produceMode !== "v2v") setProduceMode("v2v");
     if (next === "scene" && (state.produceMode === "v2v" || state.produceMode === "cinema")) setProduceMode("t2v");
     if (changed) {
-      setProdLane(next);
+      if (next !== "influencer") setProdLane(next === "music" ? "scene" : next);
       if (next === "director") {
         void openCinemaStudio();
       } else if (!$("view-cinema")?.classList.contains("hidden")) {
@@ -8987,6 +9250,9 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
     const li = document.createElement("li");
     li.className = "job-long";
     if (sum.state === "running") li.classList.add("job-running");
+    const rowState = { done: "done", running: "running", merging: "running", queued: "queued", waitingMerge: "queued",
+      failed: "error", mergeError: "error", incomplete: "error" }[sum.state];
+    if (rowState) li.classList.add("job-state-" + rowState);
     const left = document.createElement("div");
     const title = htmlEsc(String(first.scene_title || first.motion_long_prompt || first.prompt || "").slice(0, 60));
     const stClass = { done: "st-done", running: "st-run", merging: "st-run", failed: "st-err", mergeError: "st-err", incomplete: "st-err" }[sum.state] || "";
@@ -9039,7 +9305,7 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
       play.textContent = tt("job.play");
       play.className = "btn-secondary job-action-main";
       play.onclick = () => {
-        selectJob(group.final);
+        selectJob(group.final, { autoplay: true });
         showMotionResult();
       };
       right.appendChild(play);
@@ -9299,6 +9565,7 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
       const li = document.createElement("li");
       if (j.director_parent_id) li.classList.add('job-director-child');
       if (j.status === "running") li.classList.add("job-running");
+      if (j.status) li.classList.add("job-state-" + j.status);
       const left = document.createElement("div");
       const st =
         j.status === "done" ? "st-done" : j.status === "running" ? "st-run" : j.status === "error" ? "st-err" : "";
@@ -9416,7 +9683,7 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
           b.textContent = tt("job.play");
           b.className = "btn-secondary job-action-main";
           b.onclick = () => {
-            selectJob(j);
+            selectJob(j, { autoplay: true });
             showMotionResult();
           };
           right.appendChild(b);
@@ -9840,6 +10107,16 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
           <button type="button" class="gallery-still btn-ghost" title="${tt("gallery.stillTitle")}">${tt("gallery.stillBtn")}</button>
         </div>
         <div class="meta">${j.duration != null ? jobVideoSeconds(j) + tt("sec") + " · " : ""}${j.width || "?"}×${j.height || "?"} · ${j.mode || "t2v"}${renderLabel ? " · " + renderLabel : ""}${clock ? " · " + clock : ""}</div>`;
+      const repeat = document.createElement("button");
+      repeat.type = "button";
+      repeat.className = "btn-secondary gallery-reproduce";
+      repeat.textContent = tt("clip.reproduce");
+      repeat.title = tt("clip.reproduceHelp");
+      repeat.onclick = (event) => {
+        event.stopPropagation();
+        void reproduceClip(j.id, repeat);
+      };
+      card.appendChild(repeat);
       const pickBtn = card.querySelector(".gallery-merge-pick");
       card.querySelector('.gallery-download').onclick = e => e.stopPropagation();
       if (pickBtn) {
@@ -9867,7 +10144,7 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
           openPromptView(
             j.prompt,
             jobProductionMeta(j),
-            j.seed, j.id
+            j.seed, j.id, url
           );
         };
       }
@@ -9899,9 +10176,9 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
         const live = state.jobs.find((x) => x.id === j.id && x.status === "done");
         const meta = `${j.duration != null ? jobVideoSeconds(j) + tt("sec") + " · " : ""}${j.width || "?"}×${j.height || "?"}`;
         if (live) {
-          selectJob(live);
+          selectJob(live, { autoplay: true });
         } else {
-          showPlayerVideo(url, j.id, j.prompt || "", j.download_name || "");
+          showPlayerVideo(url, j.id, j.prompt || "", j.download_name || "", { autoplay: true });
           setClipPrompt(j.prompt || "", meta, j.seed);
           toast(tf("gallery.archiveMeta", { meta }));
         }
@@ -10342,9 +10619,15 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
 
   async function submitGenerate() {
     const typed = $("prompt")?.value.trim() || "";
-    const sectionPrompt = String(window.getContinuumMainPrompt?.() || "").trim();
-    const prompt = sectionPrompt || typed;
-    // Motion Transfer runs without a prompt as a main-face swap.
+    const sectionPrompt = state.produceMode === "v2v" ? "" : String(window.getContinuumMainPrompt?.() || "").trim();
+    let prompt = sectionPrompt || typed;
+    if (handmadeSceneWorkflow()) {
+      const sections = window.getVideoWorkflowPayload?.().continuum_segment_prompts;
+      if (sections?.some(section => !section)) {
+        noteGenerate(tt("dir.handmadeSectionsMissing"));
+        return;
+      }
+    }
     if (!prompt && state.produceMode !== "v2v") {
       noteGenerate(tf("toast.writePrompt"));
       return false;
@@ -10387,19 +10670,25 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
       noteGenerate(tf("toast.v2vNeedMedia"));
       return false;
     }
-    const autoFaceSwap = isV2v && !prompt;
-    if (autoFaceSwap && !state.v2vImages.length) {
-      noteGenerate(tf("toast.v2vFaceNeedImage"));
+    const isSwap = isV2v && state.v2vKind === "swap";
+    if (isSwap && !prompt && state.v2vImages.length) {
+      prompt = "Replace the main person in <Video 1> with the character in <Picture 1>. Keep the reference character face, hair and clothing. Follow the source pose, gaze, expression and movement. Preserve the scene, camera and other people. No added dialogue, captions or cuts.";
+    }
+    const faceSwapEnabled = isV2v && !isSwap && !!$("v2v-face-swap")?.checked;
+    const isFaceSwap = faceSwapEnabled && state.v2vImages.length > 0;
+    if (isV2v && !prompt && !isFaceSwap) {
+      noteGenerate(tf(faceSwapEnabled ? "toast.v2vFaceNeedImage" : "toast.writePrompt"));
       return false;
     }
-    const isSwap = isV2v && !autoFaceSwap && state.v2vKind === "swap";
     let swapLora = null;
     if (isSwap) {
       if (!state.v2vImages.length) {
         noteGenerate(tf("toast.v2vSwapNeedImage"));
         return false;
       }
-      swapLora = readyLora("character-swap");
+      swapLora = $("v2v-swap-model")?.value === "character-swap-v15"
+        ? readyLora("character-swap-v15") || readyLora("file:h3_character_swap_v1.5.safetensors")
+        : readyLora("character-swap");
       if (!swapLora) {
         noteGenerate(tf("toast.v2vSwapLora"));
         return false;
@@ -10419,9 +10708,16 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
         ? "Acceleration settings could not be saved; retry before generating."
         : "Hızlandırma ayarı kaydedilemedi; üretmeden önce tekrar deneyin.");
       await h3AccelerationLatestSave;
+      const faceLora = isFaceSwap ? readyLora("face-swap") : null;
+      if (isFaceSwap && !faceLora) {
+        noteGenerate(tf("toast.v2vFaceLora"));
+        return false;
+      }
       const faceLockOn = !!$("face-lock-chain")?.checked && state.faceImages.length > 0;
       const body = {
-        prompt: autoFaceSwap ? V2V_FACE_SWAP_PROMPT : withStyleLock(prompt),
+        prompt: isFaceSwap
+          ? [V2V_FACE_SWAP_PROMPT, prompt].filter(Boolean).join("\n\n")
+          : withStyleLock(prompt),
         ...window.getSceneAudioPayload?.(),
         ...sceneAssetReferences?.payload(),
         duration: state.duration,
@@ -10444,7 +10740,7 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
                   : "t2v",
         continue_from_job_id: isContinue ? state.continueFrom : null,
         audio_continuity: isContinue && !!$("continue-audio-continuity")?.checked,
-        ...window.getVideoWorkflowPayload?.(),
+        ...(isV2v ? {} : window.getVideoWorkflowPayload?.()),
         purpose: state.projectPurpose || null,
         silent_audio: state.projectSilent || state.projectPurpose === "music_video",
       };
@@ -10461,6 +10757,8 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
         body.ref_images = state.v2vImages.map((x) => x.name);
         body.ref_image_size = state.refImageSize || "match";
         body.include_video_audio = !!$("v2v-include-audio")?.checked;
+        body.continuation_method = "standard";
+        body.join_method = "parts";
         if ($("v2v-continuum")?.checked) {
           if (window.isDirectorContinuumReady?.() === true) body.join_method = "continuum";
           else noteGenerate(tt("v2v.continuumOff"));
@@ -10469,14 +10767,21 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
         body.purpose = null;
         body.silent_audio = false;
       }
-      if (autoFaceSwap) {
+      if (isFaceSwap) {
         body.v2v_role = "face_swap";
-        const faceLora = readyLora("face-swap");
-        if (faceLora) addLoraToBody(body, faceLora);
+        body.prompt_rewriter_enabled = false;
+        addLoraToBody(body, faceLora);
       }
       if (isSwap) {
         body.v2v_role = "swap";
+        // A/B adapters are alternatives, never a stack of V1 + V1.5.
+        const versions = ["h3_character_swap_pro4500_1000.safetensors", "h3_character_swap_v1.5.safetensors"];
+        body.lora_name = String(body.lora_name || "").split("|").filter(name => !versions.includes(name)).join("|");
+        for (const name of versions) delete body.lora_strengths?.[name];
+        if (versions.includes((state.loraCatalog || []).find(spec => spec.id === body.lora_id)?.file)) body.lora_id = "";
         addLoraToBody(body, swapLora);
+        body.lora_strengths = {...body.lora_strengths, [swapLora.file]: 1.0};
+        if (body.lora_id === swapLora.id) body.lora_strength = 1.0;
       }
       if (isI2v) {
         if (state.firstFrameName) body.first_frame_name = state.firstFrameName;
@@ -10514,8 +10819,7 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
       const data = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(errDetail(data));
       state.pendingMotionLongId = data.motion_long_id || null;
-      // An automatic face swap keeps the box empty so the next run stays automatic.
-      if (!autoFaceSwap && data.prompt && (data.prompt_rewritten || !!$("prompt-rewriter-enabled")?.checked)) {
+      if (!isFaceSwap && data.prompt && (data.prompt_rewritten || !!$("prompt-rewriter-enabled")?.checked)) {
         $("prompt").value = data.prompt;
       }
       state.selectedJobId = data.id;
@@ -10660,7 +10964,14 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
     updateLoraHint();
   }
 
-  const V2V_FACE_SWAP_PROMPT = "Replace the face of the main person with the face from <Picture 1>.";
+  const V2V_FACE_SWAP_PROMPT = "Edit <Video 1> on its original timeline. Change only the selected person's facial identity to the face in <Picture 1>. "
+    + "Use <Picture 1> for facial identity only. All composition, appearance outside the face and motion come from <Video 1>. "
+    + "Use the person specified in the prompt, or select the main person once when no target is specified. Track that same source identity through cuts, changes in camera angle and reflections. "
+    + "Preserve every other person's original face and hair, even in close-ups. When the target is absent or cannot be identified confidently, preserve the source shot. "
+    + "Match the target's original head pose, expressions, mouth shapes and lip timing to the source dialogue. Preserve the original gestures and keep hands and objects in front of the face where they cover it in the source. "
+    + "Match the original shots and cut times. Keep the framing, camera motion, lighting, people, animals, objects and scenery as they appear in each source frame. "
+    + "Preserve the target's source hairstyle, hairline, clothing and body. Match the replacement face to the source frame's light and shadows. "
+    + "Preserve the complete source video from its first frame to its last, including source audio and synchronization, with the selected face as the sole edited region.";
 
   function readyLora(id) {
     return (state.loraCatalog || []).find((spec) => spec.id === id && spec.file && spec.ready) || null;
@@ -10693,6 +11004,19 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
       lora_strengths: Object.fromEntries((picked.length ? picked : [spec]).map(item => [item.file, loraWeight(item)])),
     };
   }
+
+  window.H3MusicProduction = {
+    styleHint: (style) => STYLE_HINT[style] || STYLE_HINT.realistic,
+    async speedLora() {
+      if (!state.loraCatalog.length) await loadLoras();
+      const spec = readyLora(DRAFT_LORA_ID);
+      if (!spec) throw Error(document.documentElement.lang === "tr"
+        ? "Taslak ve Orta için Ayarlar’dan Hybrid r48 LoRA’yı indirin."
+        : "Download the Hybrid r48 LoRA in Settings for Draft and Medium.");
+      return { lora_id: spec.id, lora_name: spec.file, lora_strength: 1,
+        lora_strengths: { [spec.file]: 1 } };
+    },
+  };
 
   function collectGenerateKnobs() {
     return {
@@ -11119,6 +11443,8 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
       const data = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(errDetail(data) || tt("settings.h3Fail"));
       await loadH3Models();
+      localStorage.removeItem("h3.hardwarePendingModel");
+      window.dispatchEvent(new Event("h3-model-selection-changed"));
       toast(reset ? tt("settings.h3ResetOk") : tt("settings.h3Saved"));
       if (status) status.textContent = reset ? tt("settings.h3ResetOk") : tt("settings.h3Saved");
     } catch (e) {
@@ -11626,6 +11952,7 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
     });
     $("v2v-hint-motion")?.classList.toggle("hidden", swap);
     $("v2v-hint-swap")?.classList.toggle("hidden", !swap);
+    $("v2v-face-swap-option")?.classList.toggle("hidden", swap);
     for (const [id, key] of [["v2v-motion-label", swap ? "v2v.swapVideo" : "v2v.motion"], ["v2v-look-label", swap ? "v2v.swapLook" : "v2v.look"]]) {
       const label = $(id);
       if (!label) continue;
@@ -11636,6 +11963,7 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
   document.querySelectorAll("#v2v-kind [data-v2v-kind]").forEach((button) => {
     button.addEventListener("click", () => setV2vKind(button.dataset.v2vKind));
   });
+  $("v2v-swap-model")?.addEventListener("change", () => setV2vKind("swap"));
   document.querySelectorAll(".file-pick.v2v-drop").forEach((zone) => {
     for (const name of ["dragenter", "dragover"]) zone.addEventListener(name, () => zone.classList.add("is-dragover"));
     for (const name of ["dragleave", "drop"]) zone.addEventListener(name, () => zone.classList.remove("is-dragover"));
@@ -12252,6 +12580,7 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
         }
         state.projectPurpose = id === "auto" ? null : id;
         state.projectSilent = id === "music_video";
+        if (id === "handmade") applyHandmadeDefaults();
         syncProjectChips();
       }
       pill.classList.remove("open");
@@ -12589,6 +12918,9 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
     void saveCinema(true);
   });
   $("btn-player-close")?.addEventListener("click", () => clearPlayer());
+  $("btn-reproduce")?.addEventListener("click", (event) => {
+    void reproduceClip(state.selectedJobId, event.currentTarget);
+  });
   $("btn-player-delete")?.addEventListener("click", () => {
     if (state.selectedJobId) void deleteGalleryItem(state.selectedJobId);
   });
@@ -13302,6 +13634,185 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
     exitGalleryMergeMode();
     $("view-gallery")?.classList.add("hidden");
   });
+  const settingsTabs = [...document.querySelectorAll("#view-settings [role=tab]")];
+  function selectSettingsTab(tab, focus = false) {
+    for (const item of settingsTabs) {
+      const selected = item === tab;
+      item.setAttribute("aria-selected", String(selected));
+      item.tabIndex = selected ? 0 : -1;
+      $(item.getAttribute("aria-controls")).hidden = !selected;
+    }
+    if (focus) tab.focus();
+  }
+  settingsTabs.forEach((tab, index) => {
+    tab.addEventListener("click", () => selectSettingsTab(tab));
+    tab.addEventListener("keydown", event => {
+      const last = settingsTabs.length - 1;
+      const target = { ArrowLeft: index ? index - 1 : last,
+        ArrowRight: index === last ? 0 : index + 1, Home: 0, End: last }[event.key];
+      if (target === undefined) return;
+      event.preventDefault();
+      selectSettingsTab(settingsTabs[target], true);
+    });
+  });
+
+  const hardwareForm = $("hardware-profile");
+  const hardwareSummary = $("hardware-summary");
+  function hardwareRecommendation() {
+    const ram = Number($("hardware-ram").value);
+    const vram = Number($("hardware-vram").value);
+    if (!$("hardware-gpu").value || !(ram > 0 && vram > 0)) return null;
+    if (vram < 12 || ram < 24) return { quality: "480", lowMemory: true };
+    if (vram < 20 || ram < 40) return { quality: "736", lowMemory: false };
+    return { quality: "768", lowMemory: false };
+  }
+
+  function showHardwareRecommendation() {
+    const profile = hardwareRecommendation();
+    hardwareSummary.textContent = profile
+      ? tf("settings.hardwareRecommendation", { quality: profile.quality }) +
+        (profile.lowMemory ? " " + tt("settings.hardwareInt4") : "")
+      : tt("settings.hardwareEnter");
+  }
+
+  hardwareForm.addEventListener("input", showHardwareRecommendation);
+  document.addEventListener("h3-lang", showHardwareRecommendation);
+  showHardwareRecommendation();
+  function selectHardwareCapacity(select, measuredGb) {
+    if (!(measuredGb > 0)) return;
+    // Drivers can report a little less than the advertised capacity.
+    const size = [...select.options].reverse().find(option =>
+      Number(option.value) > 0 && Number(option.value) <= measuredGb + 0.5);
+    select.value = size?.value || "";
+  }
+
+  $("hardware-detect").addEventListener("click", async event => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    try {
+      const response = await fetch("/api/system", { cache: "no-store" });
+      if (!response.ok) throw Error(tt("settings.hardwareDetectFail"));
+      const system = await response.json();
+      const gpu = $("hardware-gpu");
+      const name = String(system.gpu_name || "").toUpperCase().replace(/\s+/g, " ").trim();
+      const detected = [...gpu.options]
+        .map(option => option.value)
+        .filter(value => value.startsWith("RTX "))
+        .sort((a, b) => b.length - a.length)
+        .find(value => {
+          const label = value.toUpperCase();
+          return (" " + name + " ").includes(" " + label + " ");
+        });
+      if (name) gpu.value = detected || "other";
+      selectHardwareCapacity($("hardware-ram"), system.ram_total_gb);
+      selectHardwareCapacity($("hardware-vram"), system.vram_total_gb);
+      showHardwareRecommendation();
+      if (!(system.vram_total_gb > 0)) hardwareSummary.textContent = tt("settings.hardwareDetectFail");
+    } catch {
+      hardwareSummary.textContent = tt("settings.hardwareDetectFail");
+    } finally {
+      button.disabled = false;
+    }
+  });
+
+  const hardwareSetup = $("hardware-onboarding");
+  const hardwarePendingKey = "h3.hardwarePendingModel";
+  async function activateHardwareModel() {
+    const filename = localStorage.getItem(hardwarePendingKey);
+    if (!filename) return false;
+    const catalog = await fetch("/api/h3-models");
+    if (!catalog.ok) throw Error(tt("settings.h3Fail"));
+    const { options } = await catalog.json();
+    if (!options?.unet?.includes(filename)) return false;
+    const downloads = await fetch("/api/models/downloads");
+    if (!downloads.ok) throw Error(tt("settings.h3Fail"));
+    if (!(await downloads.json()).items.some(item => item.id === "shared" && item.installed)) return false;
+    if (localStorage.getItem(hardwarePendingKey) !== filename) return false;
+    const response = await fetch("/api/h3-models", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ unet: filename }),
+    });
+    const result = await response.json();
+    if (!response.ok || result.resolved?.fl2va?.unet !== filename) throw Error(tt("settings.h3Fail"));
+    if (localStorage.getItem(hardwarePendingKey) === filename) localStorage.removeItem(hardwarePendingKey);
+    void loadH3Models();
+    window.dispatchEvent(new Event("h3-model-selection-changed"));
+    return true;
+  }
+
+  let hardwareActivation;
+  function syncHardwareModel() {
+    if (hardwareActivation) return hardwareActivation;
+    hardwareActivation = activateHardwareModel().finally(() => { hardwareActivation = null; });
+    return hardwareActivation;
+  }
+  window.addEventListener("h3-model-files-changed", () => {
+    void syncHardwareModel().catch(error => { hardwareSummary.textContent = error.message; });
+  });
+
+  hardwareSetup.addEventListener("close", () => {
+    $("settings-profiles").append(hardwareForm);
+    localStorage.setItem("h3.hardwareSetupSeen", "1");
+  });
+  $("hardware-later").addEventListener("click", () => hardwareSetup.close());
+
+  hardwareForm.addEventListener("submit", async event => {
+    event.preventDefault();
+    const profile = hardwareRecommendation();
+    if (!profile) return;
+    const button = event.submitter;
+    if (button) button.disabled = true;
+    try {
+      const introspection = await fetch("/api/models/downloads");
+      if (!introspection.ok) throw Error(tt("settings.h3Fail"));
+      const downloads = await introspection.json();
+      const id = profile.lowMemory ? "fl2va-int4" : "fl2va";
+      const filename = profile.lowMemory ? "minimax_h3_fl2va_pruned_int4_convrot.safetensors"
+        : "minimax_h3_fl2va_pruned_int8_convrot.safetensors";
+      const ids = ["shared", id];
+      if (!ids.every(key => downloads.items.some(item => item.id === key))) {
+        throw Error(tt("settings.hardwareCatalogMissing"));
+      }
+      const missing = downloads.items.filter(item => ids.includes(item.id) && !item.installed);
+      const response = await fetch("/api/models/downloads/install", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ids: missing.map(item => item.id) }),
+      });
+      if (!response.ok) throw Error(tt("settings.h3Fail"));
+      localStorage.setItem(hardwarePendingKey, filename);
+      if (!missing.some(item => item.id === "shared")) await syncHardwareModel();
+      window.dispatchEvent(new Event("h3-model-files-changed"));
+      const modelNote = missing.length ? tt("settings.hardwareQueued") : tt("settings.hardwareModelReady");
+      setDuration(5);
+      setQuality(profile.quality);
+      $("steps").value = "20";
+      document.querySelectorAll("#speed-chips [data-speed]").forEach(chip => {
+        chip.classList.remove("on");
+        chip.setAttribute("aria-pressed", "false");
+      });
+      autosaveProductionSettings();
+      hardwareSummary.textContent = [tf("settings.hardwareApplied", { quality: profile.quality }), modelNote].filter(Boolean).join(" ");
+      if (hardwareSetup.open) {
+        hardwareSetup.close();
+        $("btn-settings").click();
+        selectSettingsTab($("settings-tab-weights"));
+      }
+    } catch (error) {
+      hardwareSummary.textContent = error.message;
+    } finally {
+      if (button) button.disabled = false;
+    }
+  });
+
+  async function offerHardwareSetup() {
+    if (localStorage.getItem("h3.hardwareSetupSeen") || localStorage.getItem(PRODUCTION_LS_KEY)) return;
+    const response = await fetch("/api/production");
+    if (!response.ok || (await response.json()).saved || localStorage.getItem("h3.hardwareSetupSeen")) return;
+    $("hardware-onboarding-fields").append(hardwareForm);
+    hardwareSetup.showModal();
+  }
+  void offerHardwareSetup().catch(() => {});
+  void syncHardwareModel().catch(() => {});
   void loadH3Models();
   $("btn-settings")?.addEventListener("click", () => {
     setDirectorLlmOpen(false);
@@ -13340,12 +13851,47 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
 
   const OC_SLUG = "minimax-h3-studio";
 
+  const roadmapDialog = $("view-roadmap");
+  $("btn-roadmap")?.addEventListener("click", () => {
+    roadmapDialog?.showModal();
+    window.startRoadmapMap?.();
+  });
+  roadmapDialog?.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") event.stopPropagation();
+  });
+
+  (() => {
+    const button = $("sys-toggle");
+    const panel = $("sys-drawer-panel");
+    if (!button || !panel) return;
+
+    let closeTimer;
+    function setExpanded(expanded) {
+      clearTimeout(closeTimer);
+      button.setAttribute("aria-expanded", String(expanded));
+      panel.inert = !expanded;
+      if (expanded) closeTimer = setTimeout(() => setExpanded(false), 6000);
+    }
+
+    button.addEventListener("click", () => {
+      setExpanded(button.getAttribute("aria-expanded") !== "true");
+    });
+  })();
+
   function setDonorRoll(names) {
     const bar = $("donor-ticker");
     const track = $("donor-ticker-track");
     const list = $("support-donors-list");
     const empty = $("support-donors-empty");
-    const clean = (names || []).map((n) => String(n || "").trim()).filter(Boolean);
+    const clean = [];
+    const seen = new Set();
+    for (const value of names || []) {
+      const name = String(value || "").trim();
+      const key = name.normalize("NFC").toLowerCase();
+      if (!name || seen.has(key)) continue;
+      seen.add(key);
+      clean.push(name);
+    }
     if (!clean.length) {
       document.body.classList.remove("has-donors");
       bar?.classList.add("hidden");
@@ -13495,12 +14041,7 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
       const role = m.role === "user" ? "user" : "assistant";
       const text = (m.content == null ? "" : String(m.content)).trimEnd();
       if (!text && role === "assistant") return;
-      const div = document.createElement("div");
-      div.className = `dir-msg ${role}`;
-      const who = role === "user" ? tt("dir.you") : tt("dir.who");
-      div.innerHTML = `<span class="who">${who}</span>`;
-      div.appendChild(document.createTextNode(text || tt("dir.empty")));
-      log.appendChild(div);
+      log.appendChild(createDirectorMessage(role, text));
     });
     log.scrollTop = log.scrollHeight;
   }

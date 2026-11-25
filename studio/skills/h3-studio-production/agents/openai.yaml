@@ -1,0 +1,4 @@
+interface:
+  display_name: "H3 Studio Production"
+  short_description: "Plan and operate local H3 video productions"
+  default_prompt: "Use $h3-studio-production to plan and prepare my next local H3 Studio video."

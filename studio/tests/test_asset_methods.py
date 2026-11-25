@@ -6,8 +6,8 @@ from lib import qwen_still
 class AssetMethodTests(unittest.IsolatedAsyncioTestCase):
     async def test_h3_draws_from_a_video_and_other_methods_with_h3_image(self):
         import server
-        for method, provider, target in (('h3', 'image_studio', '_queue_cinema_sheet_job'),
-                                         (None, 'minimax', '_queue_cinema_sheet_job'),
+        for method, provider, target in (('h3', 'image_studio', '_queue_cinema_qwen_sheet_job'),
+                                         (None, 'minimax', '_queue_cinema_qwen_sheet_job'),
                                          ('qwen', 'minimax', '_queue_cinema_qwen_sheet_job'),
                                          ('sheet', 'minimax', '_queue_cinema_qwen_sheet_job'),
                                          (None, 'image_studio', '_queue_cinema_qwen_sheet_job')):

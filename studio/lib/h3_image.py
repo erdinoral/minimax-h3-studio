@@ -103,16 +103,32 @@ def build_reference_views(*, kind, notes, style_line, source_image, steps=STEPS,
     """One independent image per view, each conditioned on the original; panels are never cropped."""
     views, identity = reference_view_plan(kind)
     width, height = canvas(width, height)
-    graph = build_graph(prompt="", aspect="16:9", seed=seed, clip_name=clip_name)
-    for key in ("30", "31", "50", "60", "70"):
-        graph.pop(key)
-    graph["25"] = {"class_type": "LoadImage", "inputs": {"image": source_image}}
+    if source_image:
+        graph = build_graph(prompt="", aspect="16:9", seed=seed, clip_name=clip_name)
+        for key in ("30", "31", "50", "60", "70"):
+            graph.pop(key)
+        graph["25"] = {"class_type": "LoadImage", "inputs": {"image": source_image}}
+    else:
+        # First create one identity anchor, then condition every angle on it.
+        graph = build_graph(prompt=("Single character, front full body, neutral studio background, generous margin. "
+                            "One image, no collage, no panels, no text. " + style_line + " " + notes),
+                            aspect="9:16", seed=seed, clip_name=clip_name)
+        graph.pop("70")
+        graph["25"] = {"class_type": "ImageFromBatch", "inputs": {"image": ["60", 0], "batch_index": 0, "length": 1}}
     for index, view in enumerate(views):
         prefix = f"view_{index}"
-        text = (f"Generate one new image showing the subject in <Picture 1>: {view}. "
+        portrait = "portrait" in view
+        framing = ("Tight head-and-shoulders portrait, straight-on camera at eye level. "
+                   "The face fills most of the image; frame from the top of the hair to the upper chest. "
+                   "Only the head, shoulders and upper chest are in frame. " if portrait else
+                   "Full body from the top of the head to the soles, with generous margin around the subject. ")
+        bag_clause = ("A front-worn bag remains on the front; only its strap is visible from behind. "
+                      if "bag" in notes.lower() or "\u00e7anta" in notes.lower() else "")
+        text = (f"Generate one new image showing the subject in <Picture 1>: {view}. " + framing +
                 f"Preserve the exact {identity} from <Picture 1>. "
-                "Change the camera viewpoint and framing as requested. Keep the entire subject visible in full-body views. "
-                "A single coherent image, no collage, no panels, no text. " + style_line + " Details: " + notes)
+                "Keep accessories on the same anatomical side and surface of the body as the reference. "
+                + bag_clause + "A single coherent image, no collage, no panels, no text. " + style_line + " Details: " + notes +
+                (" Camera framing: tight face close-up, head and shoulders only." if portrait else ""))
         graph[prefix + "_text"] = _conditioning(text, width, height, ["25"])
         graph[prefix + "_zero"] = {"class_type": "ConditioningZeroOut", "inputs": {"conditioning": [prefix + "_text", 0]}}
         graph[prefix + "_sample"] = {"class_type": "KSampler", "inputs": {

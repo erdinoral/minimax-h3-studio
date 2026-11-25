@@ -15,7 +15,7 @@ class NativeContinuation(unittest.TestCase):
                     duration=5, seed=42, steps=18, h3_models=DEFAULT_MODELS,
                     continuum_prompts=['The knight rises', 'The knight walks'], silent_audio=False)
 
-    def test_capture_does_not_change_sampling_or_enable_refine(self):
+    def test_capture_does_not_change_sampling(self):
         with patch('lib.comfy.apply_spectrum', side_effect=lambda g, **kw: g):
             graph = build_t2v_prompt(text='Knight', length=124)
         before = copy.deepcopy(graph)
@@ -26,7 +26,6 @@ class NativeContinuation(unittest.TestCase):
         self.assertEqual(graph['10']['inputs']['samples'], ['studio_tail', 0])
         self.assertEqual(graph['23']['inputs']['samples'], ['studio_tail', 0])
         self.assertEqual(job['continuation_state_frames'], 39)
-        self.assertNotIn('prepare_refine', job)
 
     def test_each_section_carries_native_state_and_trims_overlap(self):
         job = self.job()
@@ -60,7 +59,12 @@ class NativeContinuation(unittest.TestCase):
         with patch('lib.comfy.apply_spectrum', side_effect=lambda g, **kw: g):
             graph = native_continuation.build(job)
         self.assertTrue(graph['n0_104']['inputs']['prompt'].endswith('\n\n<Picture 1> rises'))
-        self.assertNotIn('n0_201', graph)
+        first_images = [node['inputs']['image'] for key, node in graph.items()
+                        if key.startswith('n0_') and node['class_type'] == 'LoadImage']
+        second_images = [node['inputs']['image'] for key, node in graph.items()
+                         if key.startswith('n1_') and node['class_type'] == 'LoadImage']
+        self.assertEqual(first_images, ['knight.png'])
+        self.assertEqual(second_images, ['knight.png', 'queen.png'])
         self.assertTrue(graph['n1_104']['inputs']['prompt'].endswith('\n\n<Picture 2> greets <Picture 1>'))
 
     def test_reference_sections_forbid_pasting_reference_photographs(self):

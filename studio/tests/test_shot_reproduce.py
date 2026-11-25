@@ -114,4 +114,79 @@ class SceneEndpoint(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(jobs,[])
 
 
+class ClipEndpoint(unittest.IsolatedAsyncioTestCase):
+    async def test_gallery_repeat_keeps_motion_loras_seed_and_deduplicates(self):
+        source = recorded(mode="v2v", lane="motion", v2v_role="swap", ref_videos=["source.mp4"],
+                          effective_lora_name="turbo|character",
+                          effective_lora_strength={"turbo": 1.0, "character": 0.8})
+        source["reproduction_snapshot"] = shot_reproduce.snapshot(source)
+        jobs = []
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for name in ("face.png", "opening.png", "source.mp4"):
+                (root / name).touch()
+            with patch.object(server, "_lock", asyncio.Lock()), patch.object(server, "_jobs", jobs), \
+                    patch.object(server, "_gallery", [source]), patch.object(server, "REFS", root), \
+                    patch.object(server, "COMFY_INPUT", root), patch.object(server, "REF_VIDEOS", root), \
+                    patch.object(server, "_save_jobs"), \
+                    patch.object(server.comfy, "healthy", new_callable=AsyncMock, return_value=True):
+                result = await server.reproduce_clip("old")
+                duplicate = await server.reproduce_clip("old")
+        job = result["job"]
+        self.assertEqual(len(jobs), 1)
+        self.assertTrue(duplicate["already_queued"])
+        self.assertEqual((job["lane"], job["seed"], job["v2v_role"]), ("motion", 42, "swap"))
+        self.assertEqual(job["lora_name"], "turbo|character")
+        self.assertEqual(job["lora_strength"], {"turbo": 1.0, "character": 0.8})
+        self.assertEqual(source["output"], {"url": "old.mp4"})
+
+    async def test_archived_motion_group_repeats_all_parts_with_new_links(self):
+        first = recorded(mode="v2v", lane="motion", motion_long_id="old-group", motion_long_index=1)
+        second = recorded(mode="v2v", lane="motion", motion_long_id="old-group", motion_long_index=2,
+                          continue_from="part1", motion_long_guide_frame=119)
+        first["id"], second["id"] = "part1", "part2"
+        source = {"id": "joined", "mode": "motion_long", "status": "done",
+                  "motion_reproduction_parts": [
+                      {"id": part["id"], "reproduction_snapshot": shot_reproduce.snapshot(part)}
+                      for part in (first, second)]}
+        jobs = []
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for name in ("face.png", "opening.png"):
+                (root / name).touch()
+            with patch.object(server, "_lock", asyncio.Lock()), patch.object(server, "_jobs", jobs), \
+                    patch.object(server, "_gallery", [source, first, second]), \
+                    patch.object(server, "REFS", root), patch.object(server, "COMFY_INPUT", root), \
+                    patch.object(server, "_save_jobs"), \
+                    patch.object(server.comfy, "healthy", new_callable=AsyncMock, return_value=True):
+                result = await server.reproduce_clip("joined")
+                duplicate = await server.reproduce_clip("joined")
+        self.assertEqual(result["count"], 2)
+        self.assertEqual(len(jobs), 2)
+        self.assertEqual(jobs[1]["continue_from"], jobs[0]["id"])
+        self.assertEqual(jobs[1]["motion_long_guide_frame"], 119)
+        self.assertEqual(jobs[0]["motion_long_id"], jobs[1]["motion_long_id"])
+        self.assertNotEqual(jobs[0]["motion_long_id"], "old-group")
+        self.assertTrue(duplicate["already_queued"])
+
+    async def test_missing_part_reference_does_not_queue_half_a_group(self):
+        first = recorded(mode="v2v")
+        second = recorded(mode="v2v")
+        second["id"], second["ref_images"] = "part2", ["missing.png"]
+        source = {"id": "joined", "mode": "motion_long",
+                  "motion_reproduction_parts": [first, second]}
+        jobs = []
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for name in ("face.png", "opening.png"):
+                (root / name).touch()
+            with patch.object(server, "_lock", asyncio.Lock()), patch.object(server, "_jobs", jobs), \
+                    patch.object(server, "_gallery", [source]), patch.object(server, "REFS", root), \
+                    patch.object(server, "COMFY_INPUT", root), patch.object(server, "_save_jobs"), \
+                    patch.object(server.comfy, "healthy", new_callable=AsyncMock, return_value=True):
+                with self.assertRaises(server.HTTPException):
+                    await server.reproduce_clip("joined")
+        self.assertEqual(jobs, [])
+
+
 if __name__=='__main__': unittest.main()

@@ -80,4 +80,4 @@ def reset_studio_progress(prompt_id, dynprompt):
 # Register before the WebUI progress handler at each prompt reset. No graph,
 # model wrapper, RNG, tensor or native saved-prefix signature is modified.
 execution.reset_progress_state = reset_studio_progress
-NODE_CLASS_MAPPINGS = {}
+from .checkpoint import NODE_CLASS_MAPPINGS

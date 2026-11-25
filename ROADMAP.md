@@ -2,9 +2,35 @@
 
 Living product notes. Items move from **Idea → Spec → Build → Shipped**.
 
+AI operating guidance and conversation-derived ideas are indexed in [AI Skills](studio/skills/AI-SKILLS.md). That collection distinguishes current workflows, local preferences, experiments and proposals.
+
+## Desktop application and Community / Pro plan
+
+User-approved direction (24 November 2026): distribute H3 Studio as a standalone desktop app with free and paid tiers. Detailed scope, licensing inventory, Windows packaging, model management, migration, payment provider evaluation, entitlement service, offline use, updates and release gates: [Desktop commercialization plan](docs/desktop-commercialization-plan.md). This is planned work; no paywall or payment integration is implemented by this entry. Existing published MIT versions retain their rights. Existing product priorities below remain unchanged.
+
+## Current priorities
+
+### High
+
+1. **Continuum reliability.** Verify recovery from the last confirmed segment, regeneration from a selected segment, and face, framing and audio continuity on a long project.
+2. **Director and storyboard.** Show chapter frames side by side, generate only approved shots, choose takes for continuation, and add pose, motion and costume reference cards.
+3. **Motion target selection.** Select a face or object in the source clip, preview tracking, and allow reselection after cuts.
+
+### Medium
+
+1. **Music Video.** Extend single performance clips into editable multi-scene music videos.
+2. **AI Influencer.** The preview tab is in place. Verify character identity across outfits and locations before building the full workflow.
+
+### Low
+
+1. **Editing workspace.** After the higher priorities, test Gallery import, trimming and reordering, music, MP4 export, and reopening saved edits.
+
 ---
 
 ## Now / recently shipped
+
+- [x] Prompt Library fundamentals (categories, preview cards, and local saves)
+- [ ] Prompt Library community contributions (account-free submissions, private review, and approved catalog)
 
 - [x] Chapter-scoped produce (active chapter only)
 - [x] Continue last-frame chain (`mode_locked`, parent after mid-chapter New)
@@ -13,6 +39,16 @@ Living product notes. Items move from **Idea → Spec → Build → Shipped**.
 - [x] Per-shot face/vehicle refs (don’t flood Continues with whole-cast stills)
 
 ---
+
+## Cross-workspace production upgrades
+
+1. **Camera technique library.** Show previews from H3 renders and editable prompts. Apply a technique to Scene or one Continuum card. Give Director the same catalog and save reusable camera, lens, lighting and color settings.
+2. **Director storyboard.** Extend existing still approvals with a chapter overview. Review starting frames side by side and reuse approved H3-Image or Studio stills.
+3. **Motion target selection.** Mark a face or object on a frame, preview its tracked mask and allow reselection after cuts. Composite the edited region over the source footage and verify surrounding faces, timing and background.
+4. **Gallery edits.** Covered by the low-priority editing workspace. Include trim, reframing and color match in its scope review.
+5. **Continuum review.** Show what each card inherits. Compare takes with the same inputs and one chosen setting changed. Extend the existing reference card workflow across workspaces.
+6. **Built-in local Director and Rewrite.** Planned; implementation deferred. Use one shared assistant that receives the active workspace, scene and character continuity, selected references, installed models/LoRAs, and available Studio capabilities. Connect validated application actions for settings, references, Continuum planning and production. Rewrite should plan camera, visible action and dialogue timing, then check the result against the user's intent and render constraints. Manage the local runtime and model from Studio without requiring a separately opened LLM app. Evaluate quantized Qwen3.5-4B against 9B on the same Studio scenes before choosing a default. Finish planning and unload the LLM before video generation; concurrent LLM inference during rendering and a CPU fallback are outside the initial scope.
+
 
 ## Next up
 
@@ -120,6 +156,7 @@ See "Next up" above.
 
 ## Later
 
+- [ ] **AI Influencer workspace.** Add a dedicated top-level menu inspired by Higgsfield's AI Influencer Studio. The workspace should cover character creation and reuse, photo and video formats, editable shot plans, and preview before generation. Build on the existing character references, storyboard and video tools. Start with a feasibility test that checks whether one saved character keeps the same identity across separate videos with different wardrobe and locations.
 - [ ] Character costume variants as named stills under one character card (UI flow)
 - [ ] Clearer scene-card call list (characters / locations / creatures / vehicles / refs)
 - [ ] Optional: reference role presets in the create form (pose / motion / costume)

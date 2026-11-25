@@ -36,6 +36,14 @@ class ContinuumVideoGraph(unittest.TestCase):
         self.assertNotIn("c_video_in", graph)
         self.assertNotIn("reference_video_1", graph["c_sample"]["inputs"])
 
+    def test_song_timeline_drives_sampling_and_unchanged_final_audio(self):
+        graph = self.build(base_job(continuum_driving_audio='song-55-70.wav', silent_audio=False))
+        self.assertEqual(graph['c_driving_audio']['inputs']['audio'], 'song-55-70.wav')
+        self.assertEqual(graph['c_sample']['inputs']['driving_audio'], ['c_driving_audio', 0])
+        self.assertEqual(graph['c_sample']['inputs']['audio_vae'], ['24', 0])
+        self.assertEqual(graph['c_finish']['inputs']['driving_audio'], ['c_sample', 4])
+        self.assertEqual(graph['c_sample']['inputs']['chunks'], 3)
+
 
 class MotionContinuumEndpoint(unittest.TestCase):
     def queue(self, seconds, **body):
@@ -45,6 +53,7 @@ class MotionContinuumEndpoint(unittest.TestCase):
                 patch.object(server, "REF_VIDEOS", Path(tmp)), \
                 patch.object(server, "_ref_video_path", return_value=Path(tmp) / "src.mp4"), \
                 patch.object(server.motion_long, "probe_seconds", return_value=seconds), \
+                patch.object(server.video_labels, "probe", return_value={"width": 1080, "height": 1920}), \
                 patch.object(server.motion_long, "slice_reference",
                              side_effect=lambda src, out, start, sec: slices.append((start, sec)) or out), \
                 patch.object(server.comfy, "upload_video", new_callable=AsyncMock, return_value="mcont-up.mp4"), \
@@ -61,8 +70,15 @@ class MotionContinuumEndpoint(unittest.TestCase):
                          ("v2v", "continuum", 5, 3))
         self.assertTrue(run.continuum_video_follow)
         self.assertEqual(run.ref_videos, ["mcont-up.mp4"])
+        self.assertEqual(run.aspect, "9:16")
         self.assertEqual((run.v2v_role, run.ref_images, run.lane), ("face_swap", ["me.png"], "motion"))
+        self.assertRegex(run._motion_original_audio, r"^mcont-[0-9a-f]{10}\.mp4$")
+        self.assertNotEqual(run._motion_original_audio, "src.mp4")
         self.assertEqual(slices, [(0.0, 15.0)])
+
+    def test_generated_audio_is_kept_when_original_audio_is_disabled(self):
+        _, run, _ = self.queue(15.0, include_video_audio=False)
+        self.assertIsNone(run._motion_original_audio)
 
     def test_chunk_count_rounds_to_the_nearest_five_seconds(self):
         _, run, slices = self.queue(16.0)

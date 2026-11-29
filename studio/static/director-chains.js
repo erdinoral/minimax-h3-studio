@@ -28,11 +28,19 @@
     for (const job of included.values()) visit(job);
     return result;
   }
+  function chapterKey(shot) {
+    const raw = String(shot && shot.chapter || '').trim();
+    if (raw) return raw;
+    if (typeof globalThis !== 'undefined' && typeof globalThis.t === 'function') {
+      return String(globalThis.t('film.ws.chapterDefault') || 'Chapter {n}').replace('{n}', '1');
+    }
+    return 'Chapter 1';
+  }
   function sceneParents(shots) {
     const parents = new Map();
     let parent = null, chapter = null;
     for (const shot of shots) {
-      const nextChapter = shot.chapter || 'Bölüm 1';
+      const nextChapter = chapterKey(shot);
       if (nextChapter !== chapter) parent = null;
       chapter = nextChapter;
       if (shot.mode !== 'continue') parent = shot.id;
@@ -45,7 +53,7 @@
     for (const shot of shots) {
       const previous = groups[groups.length - 1];
       if (!previous || shot.mode !== 'continue' ||
-          (shot.chapter || 'Bölüm 1') !== (previous.shots[0].chapter || 'Bölüm 1')) {
+          chapterKey(shot) !== chapterKey(previous.shots[0])) {
         groups.push({root: shot.mode === 'continue' ? null : shot.id, shots: [shot]});
       } else previous.shots.push(shot);
     }

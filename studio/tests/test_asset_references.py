@@ -81,38 +81,42 @@ class ReferencePlanTests(unittest.TestCase):
         bindings = [{'asset_id': key} for key in ('characters', 'creatures', 'locations')]
         return lib, bindings
 
-    def test_continue_balances_default_angles_and_keeps_every_asset(self):
+    def test_continue_auto_defaults_to_one_view_per_asset(self):
         lib, bindings = self.crowded_film()
         plan = asset_references.resolve('Move', bindings, lib, lambda f: True, continuation=True)
-        self.assertEqual(len(plan['ref_images']), 8)
+        # Default auto pick: one still per character/creature/location (card stills kept).
+        self.assertEqual(len(plan['ref_images']), 3)
         self.assertEqual({r['asset']['id'] for r in plan['rows']},
                          {'characters', 'creatures', 'locations'})
-        self.assertIn('characters_0.png', plan['ref_images'])
-        self.assertIn('creatures_0.png', plan['ref_images'])
         self.assertEqual(len(lib['characters'][0]['images']), 5)
 
     def test_auto_angles_over_nine_reach_shared_budget(self):
         lib, bindings = self.crowded_film()
+        # Explicit multi-angle selections still respect the hard budget.
+        for b in bindings:
+            b['files'] = [im['file'] for im in lib[b['asset_id']][0]['images']]
         lib['locations'][0]['images'].append({'file': 'road_second.png'})
-        plan = asset_references.resolve('Move', bindings, lib, lambda f: True)
-        self.assertEqual(len(plan['ref_images']), 9)
+        bindings[2]['files'] = [im['file'] for im in lib['locations'][0]['images']]
+        with self.assertRaisesRegex(ValueError, '9|8|budget|At most'):
+            asset_references.resolve('Move', bindings, lib, lambda f: True)
 
     def test_explicit_angles_and_picture_indices_are_never_truncated(self):
         lib, bindings = self.crowded_film()
         for b in bindings:
             b['files'] = [im['file'] for im in lib[b['asset_id']][0]['images']]
-        with self.assertRaisesRegex(ValueError, '8'):
+        with self.assertRaisesRegex(ValueError, '8|budget|At most'):
             asset_references.resolve('Move', bindings, lib, lambda f: True, continuation=True)
         for b in bindings:
             del b['files']
-        with self.assertRaisesRegex(ValueError, '8'):
+        # Auto path is under budget; Picture 9 is still invalid for a 3-ref list.
+        with self.assertRaisesRegex(ValueError, 'Picture'):
             asset_references.resolve('Use <Picture 9>', bindings, lib, lambda f: True, continuation=True)
 
     def test_uploaded_references_stay_first_when_auto_angles_are_reduced(self):
         lib, bindings = self.crowded_film()
         plan = asset_references.resolve('Move', bindings, lib, lambda f: True,
                                         existing=['uploaded.png'], continuation=True)
-        self.assertEqual(len(plan['ref_images']), 8)
+        self.assertEqual(len(plan['ref_images']), 4)
         self.assertEqual(plan['ref_images'][0], 'uploaded.png')
         self.assertEqual({r['asset']['id'] for r in plan['rows'] if 'asset' in r},
                          {'characters', 'creatures', 'locations'})
@@ -215,7 +219,7 @@ class SharedQueueTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(job['ref_images'],['creatures.png'])
         self.assertEqual(job['lane'],'scene')
 
-    async def test_director_chapter_with_nine_default_refs_queues_all_six_shots(self):
+    async def test_director_chapter_with_auto_refs_queues_all_six_shots(self):
         env = self.env()
         lib, selection = ReferencePlanTests().crowded_film()
         env['cinema'].load = lambda: lib
@@ -225,7 +229,8 @@ class SharedQueueTests(unittest.IsolatedAsyncioTestCase):
         jobs = (await env['batch'](body))['jobs']
         self.assertEqual(len(jobs), 6)
         for index, job in enumerate(jobs):
-            self.assertEqual(len(job['ref_images']), 8 if modes[index] == 'continue' else 9)
+            # Auto pick keeps one still per asset (not every sheet angle).
+            self.assertEqual(len(job['ref_images']), 3)
             self.assertEqual({r['asset']['id'] for r in job['reference_manifest']},
                              {'characters', 'creatures', 'locations'})
             if modes[index] == 'continue':

@@ -15,6 +15,12 @@ Read-only operations observed in H3 Studio:
 
 Read the existing queue before creating work. An installed model's filename is more reliable than a UI engine label when distinguishing variants.
 
+Resolve the live Pinokio `ready_url` for every production session; a previously
+working port can belong to an old Studio process. Before reporting a submission
+as started, verify its returned ID in the user's open Studio production list.
+After completion, verify the same ID in its Gallery. Studio holds a data-directory
+OS lock across HTTP ports so two queue owners cannot maintain divergent histories.
+
 ## Rendering
 
 `POST /api/generate` takes a JSON request. Fields observed include `prompt`, `duration`, `quality`, `aspect`, `seed`, `steps`, `sampler`, `scheduler`, `mode`, `first_frame_name`, `ref_images`, `silent_audio`, `asset_auto_match`, `asset_bindings`, `lora_name`, `lora_strengths`, `prompt_rewriter_enabled`, and `prepare_refine`.

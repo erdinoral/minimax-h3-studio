@@ -31,10 +31,24 @@
       : label('Adds your recording to the result from its beginning and replaces generated audio. Longer audio is cut to video length; shorter audio ends in silence. Does not create lip sync. For song-wide lyric planning, use Director.', 'Kaydını başından itibaren sonuç videoya ekler ve üretilen sesi değiştirir. Uzun ses video süresinde kesilir; kısa sesin sonrası sessizdir. Dudak senkronu oluşturmaz. Şarkının tümüne söz/sahne planı için Direktör kullan.');
     const theme = document.documentElement.dataset.theme || 'orange';
     const style = document.documentElement.dataset.uiStyle || 'modern';
+    const themes = [
+      ['orange', 'Orange'],
+      ['blue', 'Blue'],
+      ['graphite', 'Graphite'],
+      ['teal', 'Teal'],
+      ['forest', 'Forest'],
+    ];
+    const styles = [
+      ['modern', 'Modern'],
+      ['old-school', 'Old School'],
+      ['studio', 'Studio'],
+      ['soft', 'Soft'],
+      ['editorial', 'Editorial'],
+    ];
     $('studio-theme-settings').innerHTML = `<h3>${label('Appearance', 'Görünüm')}</h3>
       <div class="appearance-columns">
-        <div class="appearance-group"><h4>${label('Colors', 'Renkler')}</h4><div class="ios-segment theme-choices" role="group" aria-label="${label('Colors', 'Renkler')}">${[['orange','Orange'],['blue','Blue'],['graphite','Graphite']].map(([id,name]) => `<button type="button" data-theme-choice="${id}" aria-pressed="${theme===id}" class="${theme===id?'on':''}"><span class="appearance-swatch swatch-${id}" aria-hidden="true"></span><span>${name}</span></button>`).join('')}</div></div>
-        <div class="appearance-group"><h4>${label('Style', 'Stil')}</h4><div class="ios-segment style-choices" role="group" aria-label="${label('Style', 'Stil')}">${[['modern','Modern'],['old-school','Old School'],['studio','Studio']].map(([id,name]) => `<button type="button" data-style-choice="${id}" aria-pressed="${style===id}" class="${style===id?'on':''}"><span class="style-sample sample-${id}" aria-hidden="true">Aa</span><span>${name}</span></button>`).join('')}</div></div>
+        <div class="appearance-group"><h4>${label('Colors', 'Renkler')}</h4><div class="ios-segment theme-choices" role="group" aria-label="${label('Colors', 'Renkler')}">${themes.map(([id,name]) => `<button type="button" data-theme-choice="${id}" aria-pressed="${theme===id}" class="${theme===id?'on':''}"><span class="appearance-swatch swatch-${id}" aria-hidden="true"></span><span>${name}</span></button>`).join('')}</div></div>
+        <div class="appearance-group"><h4>${label('Style', 'Stil')}</h4><div class="ios-segment style-choices" role="group" aria-label="${label('Style', 'Stil')}">${styles.map(([id,name]) => `<button type="button" data-style-choice="${id}" aria-pressed="${style===id}" class="${style===id?'on':''}"><span class="style-sample sample-${id}" aria-hidden="true">Aa</span><span>${name}</span></button>`).join('')}</div></div>
       </div><p class="muted appearance-hint">${label('Choose colors and style independently. Style changes fonts, corners and controls.', 'Renk ve stili ayrı seç. Stil; yazı tipini, köşeleri ve kontrolleri değiştirir.')}</p>`;
   }
   $('scene-audio-file').addEventListener('change', clear);

@@ -33,16 +33,12 @@ def missing_models(comfy_root: Path, *, edit=False, available_models=()) -> list
 
 
 def reference_view_plan(kind):
-    """The views of a reference sheet and what each must preserve from the source image."""
-    views = (["front full-body view", "left profile full-body view", "right profile full-body view", "rear full-body view", "front face portrait"]
-             if kind in ("character", "creature") else
-             ["front view", "rear view", "right side view", "left side view"] if kind == "vehicle" else
-             ["wide establishing view", "left viewpoint", "right viewpoint", "reverse viewpoint"])
-    identity = {"character": "identity, face, hair, body proportions, clothing and accessories",
-                "creature": "anatomy, markings, colors and proportions",
-                "vehicle": "geometry, paint, wheels, proportions and mechanical details",
-                "location": "architecture, materials, objects and spatial layout"}[kind]
-    return views, identity
+    """The views of a reference sheet and what each must preserve from the source image.
+
+    Characters/creatures: front_full, back_full, face_close (3). Vehicles/locations stay at 4.
+    """
+    from lib.character_refs import reference_view_phrases
+    return reference_view_phrases(kind)
 
 
 def build_reference_views(*, kind, notes, style_line, source_image, steps, seed, width, height):

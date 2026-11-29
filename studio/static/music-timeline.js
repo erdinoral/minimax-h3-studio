@@ -89,7 +89,7 @@
   }
   function mount(root, options) {
     const model = createModel(); let selected = null, playing = false, activeUrl = '', visible = true, regenerating = false, submitting = false;
-    let editorOpen = false;
+    let editorOpen = false, followedScene = null;
     const audio = options.audio;
     const tr = () => document.documentElement.lang === 'tr';
     const text = (a, b) => tr() ? a : b;
@@ -172,7 +172,9 @@
       for (const scene of model.scenes) {
         const card = node('div', '', 'music-edit-card'); card.setAttribute('role', 'listitem');
         const take = model.selectedTake(scene); const b = node('button', '', 'music-edit-scene'); b.type = 'button';
-        b.classList.toggle('on', scene.id === selected); b.dataset.sceneId = scene.id;
+        const current = scene.id === model.at(audio.currentTime)?.id;
+        b.classList.toggle('on', current); b.dataset.sceneId = scene.id;
+        if (current) b.setAttribute('aria-current', 'true');
         b.append(node('strong', scene.name), node('small', `${clock(scene.start)} – ${clock(scene.start + scene.duration)}`));
         if (take?.url) { const v = node('video'); v.muted = true; v.preload = 'metadata'; v.src = take.url + '#t=0.1'; b.append(v); }
         b.append(node('small', take?.status === 'done' ? text('Hazır', 'Ready') : `${take?.status || ''} · ${take?.progress || 0}%`));
@@ -230,13 +232,31 @@
       position.textContent = `${clock(Math.min(audio.currentTime, model.end()))} / ${clock(model.end())}`;
       if (!visible) { preview.pause(); return; }
       if (playing && audio.currentTime >= model.end() - .01) { audio.pause(); playing = false; render(); }
-      const scene = model.at(audio.currentTime), take = scene && model.selectedTake(scene);
+      const previewTime = audio.paused && model.end() > 0 && Math.abs(audio.currentTime - model.end()) < .05
+        ? Math.max(0, model.end() - 1 / 24) : audio.currentTime;
+      const scene = model.at(previewTime), take = scene && model.selectedTake(scene);
+      for (const card of rail.querySelectorAll('.music-edit-scene')) {
+        const current = card.dataset.sceneId === scene?.id;
+        card.classList.toggle('on', current);
+        if (current) card.setAttribute('aria-current', 'true');
+        else card.removeAttribute('aria-current');
+        if (current && followedScene !== scene.id) {
+          const bounds = rail.getBoundingClientRect(), item = card.getBoundingClientRect();
+          if (bounds.width > 0 && (item.left < bounds.left || item.right > bounds.right)) {
+            rail.scrollTo({
+              left: Math.max(0, rail.scrollLeft + item.left - bounds.left - (rail.clientWidth - item.width) / 2),
+              behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
+            });
+          }
+        }
+      }
+      followedScene = scene?.id || null;
       const ready = take?.status === 'done' && take.url;
       preview.hidden = !ready; hint.hidden = Boolean(ready);
       hint.textContent = scene ? text('Bu sahnenin üretimi henüz hazır değil.', 'This scene is not ready yet.') : text('Bir sahne seç veya yeni klip üret.', 'Select a scene or generate a clip.');
       if (!ready) { preview.pause(); return; }
-      const target = (take.trimIn || 0) + audio.currentTime - scene.start;
-      if (activeUrl !== take.url) { activeUrl = take.url; preview.src = take.url; }
+      const target = (take.trimIn || 0) + previewTime - scene.start;
+      if (activeUrl !== take.url) { activeUrl = take.url; preview.preload = 'auto'; preview.src = take.url; preview.load(); }
       if (preview.readyState && Math.abs(preview.currentTime - target) > .18) preview.currentTime = target;
       preview.muted = true;
       if (!audio.paused && preview.paused) preview.play().catch(() => {});
@@ -245,6 +265,11 @@
     audio.addEventListener('timeupdate', sync); audio.addEventListener('seeked', sync);
     audio.addEventListener('play', sync); audio.addEventListener('pause', () => { playing = false; preview.pause(); render(); });
     preview.addEventListener('loadedmetadata', sync);
+    preview.addEventListener('loadeddata', sync);
+    preview.addEventListener('error', () => {
+      preview.hidden = true; hint.hidden = false;
+      hint.textContent = text('Sahne videosu yüklenemedi. Sahneyi tekrar seç veya dosyanın kullanılabilirliğini kontrol et.', 'Scene video could not load. Select the scene again or check that its file is available.');
+    });
     const api = { model, render, snapshot: () => model.snapshot(), restore(data) { model.restore(data); selected = null; activeUrl = ''; render(); sync(); },
       setSubmitting(value) { submitting = value; if (value) for (const input of editor.querySelectorAll('input, textarea, select, button')) input.disabled = true; else render(); },
       setVisible(value) { visible = value; document.getElementById('music-video-edit-stage').hidden = !value; if (!value) { preview.pause(); playing = false; } else sync(); },

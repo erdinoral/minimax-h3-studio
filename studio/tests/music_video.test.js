@@ -56,7 +56,7 @@ test('scene-only Continuum carries scene geography rather than a nonexistent per
 });
 
 test('performer clips retain identity and audio-driven singing', () => {
-  const result = prompt(true, 'normal', 'realistic', 'A singer on stage');
+  const result = prompt(true, 'normal', 'realistic', 'A singer on stage', true);
   assert.match(result.prompt, /<Picture 1>/);
   assert.match(result.prompt, /mouth movements/);
   assert.match(result.sectionPrefix, /same performer/);
@@ -64,8 +64,8 @@ test('performer clips retain identity and audio-driven singing', () => {
 
 test('player progress reflects real job state, including completion and failure', () => {
   const nodes = {};
-  const $ = id => nodes[id] ||= { style: {}, dataset: {}, setAttribute(name, value) { this[name] = value; } };
-  const progress = readFunction('function showStageProgress', 'function translate', { $, strings: () => ({ queued: 'Queued', rendering: 'Rendering' }) });
+  const $ = id => nodes[id] ||= { style: {}, dataset: {}, parentElement: {}, setAttribute(name, value) { this[name] = value; } };
+  const progress = readFunction('function showStageProgress', 'function translate', { $, window: {}, strings: () => ({ queued: 'Queued', rendering: 'Rendering' }) });
   progress({ status: 'running', progress: 42, progress_label: 'Sampling 4/8' });
   assert.equal($('progress-fill').style.width, '42%');
   assert.equal($('progress-track')['aria-valuenow'], '42');
@@ -75,5 +75,10 @@ test('player progress reflects real job state, including completion and failure'
   progress({ status: 'error', error: 'Out of memory' });
   assert.equal($('progress-label').textContent, 'Out of memory');
   progress(null);
-  assert.equal($('progress').hidden, true);
+  assert.equal($('progress').hidden, false);
+  assert.equal($('progress-track').parentElement.hidden, true);
+  assert.equal($('progress-label').textContent, 'Ready');
+  assert.equal($('progress-fill').style.width, '0%');
+  progress({ status: 'running', progress: 10 });
+  assert.equal($('progress-track').parentElement.hidden, false);
 });

@@ -11,17 +11,40 @@
     continuum_context:context, continuum_continuity:continuity, continuum_extendable:extendable, continuum_chunks:layout==='segments'?segments.length:chunks,
     ...(activeMethod()==='continuum' && layout==='segments'?{continuum_segment_prompts:segments.map(p=>p.trim())}:{})});
   window.getContinuumMainPrompt = () => activeMethod()==='continuum' && layout==='segments' ? segments[0]?.trim() : null;
-  window.openContinuumSections = (prompts = null) => {
+  window.openContinuumSections = (prompts = null, sharedContext = null) => {
     if (prompts && (!prompts.length || prompts.length > 16)) return false;
     if (prompts) {
       segments = prompts.slice();
     } else if (segments.length === 1 && !segments[0].trim()) {
       segments = Array.from({ length: 6 }, (_, index) => index === 0 ? ($('prompt')?.value || '') : '');
     }
+    if (typeof sharedContext === 'string') context = sharedContext;
     method = 'continuum';
     layout = 'segments';
     render();
     return true;
+  };
+  /** Open one Continuum-sized part (≤16). Returns {ok, partIndex, partCount} or false. */
+  window.openContinuumPart = (transfer) => {
+    if (!transfer || typeof transfer !== 'object') return false;
+    const parts = Array.isArray(transfer.parts) && transfer.parts.length
+      ? transfer.parts
+      : [{
+          part_index: 1,
+          part_count: 1,
+          continuum_segment_prompts: transfer.continuum_segment_prompts || [],
+        }];
+    const wanted = Math.max(1, Math.min(parts.length, Number(transfer.active_part_index) || 1));
+    const part = parts[wanted - 1];
+    const prompts = part?.continuum_segment_prompts || [];
+    if (!prompts.length || prompts.length > 16) return false;
+    const ok = window.openContinuumSections(prompts, transfer.continuum_context || '');
+    if (!ok) return false;
+    return { ok: true, partIndex: wanted, partCount: parts.length, dropped: !!transfer.dropped_stages };
+  };
+  window.setContinuumSharedContext = (value) => {
+    context = String(value || '');
+    if ($('continuum-context')) $('continuum-context').value = context;
   };
   window.getDirectorContinuumBackend = () => "continuum";
   window.isDirectorContinuumReady = () => caps.continuum_ready === true;

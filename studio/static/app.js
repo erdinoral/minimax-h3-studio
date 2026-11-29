@@ -96,11 +96,12 @@
   let pendingSpeedSpectrumApply = Promise.resolve(true);
   let pendingDraftLoraApply = Promise.resolve(true);
   let draftLoraRequest = 0;
-  // Hybrid r48 runs on both FL2VA and Ref2VA graphs, so no server-side swap is needed.
-  const DRAFT_LORA_ID = "lightx2v-hybrid-r48";
-  const DRAFT_LORA_FILE = "lightx2v_hybrid-4to8step-Turbo_r48.safetensors";
-  const DRAFT_LORA_STEPS = 8;
-  const OLD_DRAFT_LORA_IDS = ["erosmax-beta1-fl2v-4step", "lightx2v-fl2v-4step-v12"];
+  // Pika Flex FL2VA is the draft adapter; Ref2VA jobs swap to the companion file on the server.
+  const DRAFT_LORA_ID = "pika-flex-fl2va";
+  const DRAFT_LORA_FILE = "pika_h3_flex_fl2va_comfy_bf16.safetensors";
+  const DRAFT_LORA_STEPS = 6;
+  const DRAFT_LORA_COMPANION_ID = "pika-flex-ref2va";
+  const OLD_DRAFT_LORA_IDS = ["erosmax-beta1-fl2v-4step", "lightx2v-fl2v-4step-v12", "lightx2v-hybrid-r48"];
   const SPEED_LORA_PROFILES = ["draft", "quick"];
 
   function prepareDraftLora(kind) {
@@ -110,7 +111,7 @@
       // A speed adapter belongs to its preset, not the next quality profile.
       syncLoraSelection(selectedLoraIds().filter(id => {
         const item = state.loraCatalog.find(row => row.id === id);
-        return id !== DRAFT_LORA_ID && !OLD_DRAFT_LORA_IDS.includes(id) &&
+        return id !== DRAFT_LORA_ID && id !== DRAFT_LORA_COMPANION_ID && !OLD_DRAFT_LORA_IDS.includes(id) &&
           item?.file !== DRAFT_LORA_FILE && !item?.preset && item?.category !== "speed";
       }), false);
       return;
@@ -120,20 +121,32 @@
     pendingDraftLoraApply = (async () => {
       if (!state.loraCatalog.length) await loadLoras();
       const spec = state.loraCatalog.find(item => item.id === DRAFT_LORA_ID || item.file === DRAFT_LORA_FILE);
-      if (!spec) throw Error("Taslak LoRA bulunamadı. Studio'yu güncelleyip yeniden deneyin.");
-      const ready = await downloadCatalogLora(spec, false);
+      const en = typeof window === "undefined" || window.h3Lang?.() !== "tr";
+      if (!spec) throw Error(en
+        ? "Draft LoRA not found. Update Studio and try again."
+        : "Taslak LoRA bulunamadı. Studio'yu güncelleyip yeniden deneyin.");
+      const companion = state.loraCatalog.find(item => item.id === DRAFT_LORA_COMPANION_ID);
+      const [ready] = await Promise.all([
+        downloadCatalogLora(spec, false),
+        companion ? downloadCatalogLora(companion, false).catch(() => null) : Promise.resolve(null),
+      ]);
       if (request !== draftLoraRequest) return true;
-      if (!ready?.ready) throw Error("Taslak LoRA indirilemedi.");
+      if (!ready?.ready) throw Error(en
+        ? "Could not download the Draft LoRA."
+        : "Taslak LoRA indirilemedi.");
       const ids = selectedLoraIds().filter(id => {
         const item = state.loraCatalog.find(row => row.id === id);
-        return item && item.file !== DRAFT_LORA_FILE && !item.preset && item.category !== "speed";
+        return item && item.file !== DRAFT_LORA_FILE && id !== DRAFT_LORA_COMPANION_ID &&
+          !item.preset && item.category !== "speed";
       });
       // Keep character/style adapters; replace other acceleration adapters.
-      if (ids.length >= 5) throw Error("Taslak LoRA için bir LoRA seçim yerini boşaltın.");
+      if (ids.length >= 5) throw Error(en
+        ? "Free one LoRA slot for the Draft LoRA."
+        : "Taslak LoRA için bir LoRA seçim yerini boşaltın.");
       syncLoraSelection([...ids, ready.id], false);
       for (const key of ["sampler", "scheduler"]) {
         const select = $(key);
-        const value = ready[key] || (key === "sampler" ? "er_sde" : "simple");
+        const value = ready[key] || (key === "sampler" ? "lcm" : "simple");
         if (select) {
           if (![...select.options].some(opt => opt.value === value)) {
             const option = document.createElement("option");
@@ -148,7 +161,12 @@
   }
 
   async function waitForDraftLora() {
-    if (!await pendingDraftLoraApply) throw Error("Taslak LoRA hazır değil; Taslak seçimini tekrar deneyin.");
+    if (!await pendingDraftLoraApply) {
+      const en = typeof window === "undefined" || window.h3Lang?.() !== "tr";
+      throw Error(en
+        ? "Draft LoRA is not ready; try selecting Draft again."
+        : "Taslak LoRA hazır değil; Taslak seçimini tekrar deneyin.");
+    }
   }
 
   function saveH3AccelerationSettings(changes) {
@@ -714,11 +732,11 @@
   const CINEMA_SETUP_OPTIONS = {
     look: [
       ["auto", "Auto"],
-      ["feature", "Sinematik"],
-      ["handheld", "Handheld doc"],
-      ["documentary", "Belgesel"],
-      ["commercial", "Reklam"],
-      ["music_video", "Klip"],
+      ["feature", "Feature"],
+      ["handheld", "Handheld"],
+      ["documentary", "Documentary"],
+      ["commercial", "Commercial"],
+      ["music_video", "Music video"],
       ["anamorphic", "Anamorphic"],
       ["found_footage", "Found footage"],
       ["noir", "Noir"],
@@ -1129,6 +1147,39 @@
     fill.style.width = `${n}%`;
     pctEl.textContent = `${Math.round(n)}%`;
     lab.textContent = label || "";
+  }
+
+  // Both workspaces display the same production state and invoke the same
+  // controls. Mirror presentation only; keep one owner for queue actions.
+  const musicProgress = document.getElementById('music-video-progress');
+  const sceneProduction = document.getElementById('prod-info');
+  if (musicProgress && sceneProduction) {
+    const mirror = document.createElement('div');
+    mirror.id = 'music-video-production-info';
+    mirror.className = sceneProduction.className;
+    musicProgress.hidden = true;
+    musicProgress.after(mirror);
+    let mirrorPending = false;
+    const syncProduction = () => {
+      mirrorPending = false;
+      const content = sceneProduction.cloneNode(true);
+      for (const element of content.querySelectorAll('[id]')) {
+        const sourceId = element.id;
+        element.id = 'music-production-' + sourceId;
+        if (element.tagName === 'BUTTON') element.dataset.productionSource = sourceId;
+      }
+      mirror.replaceChildren(...content.childNodes);
+    };
+    mirror.addEventListener('click', event => {
+      const button = event.target.closest('button[data-production-source]');
+      if (!button || button.disabled) return;
+      const original = document.getElementById(button.dataset.productionSource);
+      if (original && !original.disabled && !original.classList.contains('hidden')) original.click();
+    });
+    new MutationObserver(() => {
+      if (!mirrorPending) { mirrorPending = true; queueMicrotask(syncProduction); }
+    }).observe(sceneProduction, { subtree: true, childList: true, characterData: true, attributes: true });
+    syncProduction();
   }
 
   function hideProgressNow() {
@@ -3327,7 +3378,7 @@
   }
 
   function cinemaChapterDisplayName(name) {
-    const match = /^(?:Bölüm|Chapter) (\d+)$/.exec(name);
+    const match = /^(?:Bölüm|Chapter|Sahne) (\d+)$/.exec(name);
     return match ? tf("film.ws.chapterDefault", {n:match[1]}) : name;
   }
 
@@ -3874,7 +3925,7 @@
   const sceneAssetReferences = null;
   let filmWorkspace = null;
   let planReview = null;
-  let filmSaveStatus = "Kaydedildi";
+  let filmSaveStatus = "saved";
   let filmNavList = [];
   function renderFilmWorkspace() {
     if (!planReview && window.createPlanReview) {
@@ -3892,19 +3943,19 @@
         get: ensureCinema,
         jobs: () => state.jobs || [],
         toast,
-        saveStatus: () => filmSaveStatus === "Kaydedildi" ? tt("film.ws.saved") : filmSaveStatus,
+        saveStatus: () => (filmSaveStatus === "saved" || filmSaveStatus === "Kaydedildi") ? tt("film.ws.saved") : filmSaveStatus,
         films: () => filmNavList,
         switchFilm: async (id) => {
           if (!id || id === ensureCinema().film_id) return;
           await cinemaFilmAction("switch", id);
           await fillCinemaFilms();
-          toast(tt("cinema.filmSwitched") || "Film değiştirildi");
+          toast(tt("cinema.filmSwitched") || "Film switched");
         },
         openLibrary: () => {
-          toast(tt("cinema.libSoon") || "Varlık kütüphanesi bu sürümde ayrı panelde.");
+          toast(tt("cinema.libSoon") || "Asset library opens in a separate panel in this build.");
         },
         saveAllToLibrary: async () => {
-          toast(tt("cinema.libSoon") || "Kütüphane aktarımı henüz bağlı değil.");
+          toast(tt("cinema.libSoon") || "Library transfer is not wired yet.");
         },
         save: async () => {
           renderCinemaShots();
@@ -3920,7 +3971,7 @@
         filter: (chapter) => {
           document.querySelectorAll("#cinema-shots .cinema-shot").forEach((el) => {
             const s = cinemaShotById(el.dataset.id);
-            el.hidden = !!s && (s.chapter || "Bölüm 1") !== chapter;
+            el.hidden = !!s && cinemaChapterOf(s) !== chapter;
           });
         },
         produce: async (selected) => {
@@ -4217,13 +4268,13 @@
     if ($("cinema-creature-summary")) {
       $("cinema-creature-summary").innerHTML = cinemaFoldSummaryHtml(
         creatures,
-        tt("cinema.noCreatures") || "Varlık yok"
+        tt("cinema.noCreatures") || "No creatures"
       );
     }
     if ($("cinema-vehicle-summary")) {
       $("cinema-vehicle-summary").innerHTML = cinemaFoldSummaryHtml(
         vehicles,
-        tt("cinema.noVehicles") || "Araç yok"
+        tt("cinema.noVehicles") || "No vehicles"
       );
     }
     if ($("cinema-loc-summary")) {
@@ -4275,7 +4326,7 @@
       const r = await fetch(path, { method: "DELETE" });
       const data = await r.json().catch(() => ({}));
       // 404 = already gone on disk; still lock the filtered local list via PUT
-      if (!r.ok && r.status !== 404) throw new Error(errDetail(data) || "silinemedi");
+      if (!r.ok && r.status !== 404) throw new Error(errDetail(data) || (window.h3Lang?.() !== "tr" ? "Could not delete" : "silinemedi"));
       // Persist filtered cards so a late saveCinema/PATCH cannot resurrect them
       await saveCinema(true);
       if ((cinemaAssetVersions.get(assetKey) || 0) > 0) {
@@ -4684,8 +4735,8 @@ function renderCinemaSheetRefPreview(kind) {
     }
     if (nameEl) {
       nameEl.textContent = item
-        ? item.filename || item.name || tt("pick.ready") || "Hazır"
-        : tt("pick.none") || "Seçilmedi";
+        ? item.filename || item.name || tt("pick.ready") || "Ready"
+        : tt("pick.none") || "None selected";
       nameEl.classList.toggle("has-file", !!item);
     }
     clearBtn?.classList.toggle("hidden", !item);
@@ -7860,8 +7911,12 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
       if (state.projectPurpose === "handmade") {
         ensureCinema().setup.purpose = "handmade";
         applyHandmadeDefaults();
+        window.H3BuildPlanner?.syncVisibility?.();
       } else if (ensureCinema().setup.purpose === "handmade") {
         ensureCinema().setup.purpose = state.projectPurpose || "auto";
+        window.H3BuildPlanner?.syncVisibility?.();
+      } else {
+        window.H3BuildPlanner?.syncVisibility?.();
       }
       syncProjectChips();
       const label = purposeLabel(state.projectPurpose) || "—";
@@ -9213,6 +9268,7 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
       canResume: false, canMerge: false, canStop: busy, canDelete: !busy && merge !== "running",
     };
     if (group.final) return { ...out, state: "done", done: total, pct: 100, canStop: false };
+    window.H3ProductionBar = productionBar;
     if (running) {
       const partPct = Math.max(0, Math.min(100, Number(running.progress) || 0));
       return { ...out, state: "running", index: Number(running.motion_long_index) || done + 1, partPct,
@@ -10861,8 +10917,8 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
       button.classList.toggle("on", selected);
       button.setAttribute("aria-pressed", String(selected));
     });
-    const profile = {draft: {duration: 5, quality: "480", steps: 8},
-      quick: {duration: 5, quality: "736", steps: 8},
+    const profile = {draft: {duration: 5, quality: "480", steps: 6},
+      quick: {duration: 5, quality: "736", steps: 6},
       quality: {quality: "1088", steps: 18}}[kind];
     if (!profile) return;
     if (profile.duration) setDuration(profile.duration);
@@ -11011,10 +11067,11 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
       if (!state.loraCatalog.length) await loadLoras();
       const spec = readyLora(DRAFT_LORA_ID);
       if (!spec) throw Error(document.documentElement.lang === "tr"
-        ? "Taslak ve Orta için Ayarlar’dan Hybrid r48 LoRA’yı indirin."
-        : "Download the Hybrid r48 LoRA in Settings for Draft and Medium.");
+        ? "Taslak ve Orta için Ayarlar’dan Pika H3 Flex LoRA’yı indirin."
+        : "Download the Pika H3 Flex LoRA in Settings for Draft and Medium.");
       return { lora_id: spec.id, lora_name: spec.file, lora_strength: 1,
-        lora_strengths: { [spec.file]: 1 } };
+        lora_strengths: { [spec.file]: 1 }, steps: DRAFT_LORA_STEPS,
+        sampler: spec.sampler || "lcm", scheduler: spec.scheduler || "simple" };
     },
   };
 
@@ -12057,8 +12114,8 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
         )
           .then(async (r) => {
             const data = await r.json().catch(() => ({}));
-            if (!r.ok) throw new Error(data.detail || "silinemedi");
-            toast(tt("cinema.libDeleted") || "Silindi");
+            if (!r.ok) throw new Error(data.detail || (window.h3Lang?.() !== "tr" ? "Could not delete" : "silinemedi"));
+            toast(tt("cinema.libDeleted") || (window.h3Lang?.() !== "tr" ? "Deleted" : "Silindi"));
             await loadCinemaLibrary();
           })
           .catch((err) => toast(String(err.message || err)));
@@ -12412,6 +12469,8 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
     await applyCinemaJsonResult(data);
     closeCinemaJsonModal();
   }
+  window.applyCinemaJsonResult = applyCinemaJsonResult;
+  window.importCinemaJsonPayload = importCinemaJsonPayload;
 
   $("btn-cinema-json")?.addEventListener("click", () => openCinemaJsonModal(cinemaActiveChapter()));
   $("btn-cinema-json-close")?.addEventListener("click", () => closeCinemaJsonModal());
@@ -13878,7 +13937,7 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
     });
   })();
 
-  function setDonorRoll(names) {
+  function setDonorRoll(names, update = null) {
     const bar = $("donor-ticker");
     const track = $("donor-ticker-track");
     const list = $("support-donors-list");
@@ -13892,7 +13951,14 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
       seen.add(key);
       clean.push(name);
     }
-    if (!clean.length) {
+    const notice = update?.update_available
+      ? (window.h3Lang?.() === "tr"
+        ? (update.label_tr || "Güncelleme var")
+        : (update.label_en || "Update available"))
+      : "";
+    const scrollNames = notice ? [...clean, notice] : clean;
+    document.dispatchEvent(new CustomEvent("h3-donors", { detail: { names: clean, update } }));
+    if (!scrollNames.length) {
       document.body.classList.remove("has-donors");
       bar?.classList.add("hidden");
       if (bar) bar.hidden = true;
@@ -13905,12 +13971,15 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
       empty?.classList.remove("hidden");
       return;
     }
-    document.dispatchEvent(new CustomEvent("h3-donors", { detail: { names: clean } }));
     if (bar) {
       bar.classList.remove("hidden");
       bar.hidden = false;
     }
-    const chips = clean.map((n) => `<span>${htmlEsc(n)}</span>`).join("");
+    document.body.classList.add("has-donors");
+    const chips = scrollNames.map((n) => {
+      const isUpdate = notice && n === notice;
+      return `<span${isUpdate ? ' class="donor-update-notice"' : ""}>${htmlEsc(n)}</span>`;
+    }).join("");
     if (track) track.innerHTML = chips + chips;
     if (list) {
       list.textContent = clean.join(" · ");
@@ -13922,10 +13991,12 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
 
   async function loadDonorRoll() {
     let names = [];
+    let update = null;
     try {
       const data = await fetch("/api/donors").then((r) => (r.ok ? r.json() : null));
       if (data) {
         names = Array.isArray(data.names) ? data.names : [];
+        update = data.update || null;
       }
     } catch {
       /* old Studio process — try public Open Collective */
@@ -13947,7 +14018,7 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
         names = [];
       }
     }
-    setDonorRoll(["Diamond204a", "Corey", "Jürgen", ...names]);
+    setDonorRoll(["Diamond204a", "Corey", "Jürgen", ...names], update);
   }
 
   $("btn-donor-ticker")?.addEventListener("click", () => $("btn-support")?.click());

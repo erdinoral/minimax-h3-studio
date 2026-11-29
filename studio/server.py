@@ -140,6 +140,7 @@ from lib import cinema_planner
 from lib import asset_references
 from lib import director_identity
 from lib import donors as donor_roll
+from lib import studio_update
 
 ROOT = Path(__file__).resolve().parent
 DATA = ROOT / "data"
@@ -374,76 +375,32 @@ LOCK_FILE = DATA / "studio.lock"
 _lock_fh = None
 
 
-_lock_sock = None
 
 
 def _release_single_instance() -> None:
-    global _lock_fh, _lock_sock
-    try:
-        if _lock_sock:
-            _lock_sock.close()
-            _lock_sock = None
-    except Exception:
-        pass
-    try:
-        if _lock_fh:
-            _lock_fh.close()
-            _lock_fh = None
-        if LOCK_FILE.exists():
-            try:
-                if LOCK_FILE.read_text(encoding="utf-8").strip() == str(os.getpid()):
-                    LOCK_FILE.unlink(missing_ok=True)
-            except Exception:
-                pass
-    except Exception:
-        pass
+    global _lock_fh
+    if _lock_fh is not None:
+        _lock_fh.close()
+        _lock_fh = None
 
 
 def _acquire_single_instance() -> None:
-    """Bind a lock socket so only one queue loop can own jobs.json."""
-    global _lock_fh, _lock_sock
-    import socket
+    """Own the data directory across all HTTP ports, before loading queues."""
+    global _lock_fh
+    from lib.single_instance import acquire
 
     DATA.mkdir(parents=True, exist_ok=True)
-    # Dedicated lock port derived from Studio port (does not conflict with uvicorn)
-    lock_port = 20000 + (int(PORT) % 20000)
-
-    atexit.register(_release_single_instance)
-
-    # Drop stale lock file from a crashed previous process
-    if LOCK_FILE.exists():
-        try:
-            old = LOCK_FILE.read_text(encoding="utf-8").strip()
-            alive = False
-            if old.isdigit():
-                alive = psutil.pid_exists(int(old))
-            if not alive:
-                LOCK_FILE.unlink(missing_ok=True)
-        except Exception:
-            pass
-
-    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
-        # Exclusive bind — second Studio on same PORT exits immediately
-        sock.bind(("127.0.0.1", lock_port))
-        sock.listen(1)
-        _lock_sock = sock
+        _lock_fh = acquire(DATA / "studio.instance.lock")
     except OSError:
-        sock.close()
-        print(
-            f"H3 Studio is already running (lock :{lock_port} / port {PORT}). "
-            "Exiting this second instance — two queues used to break continue chains.",
-            flush=True,
-        )
-        sys.exit(0)
-
-    try:
-        _lock_fh = open(LOCK_FILE, "w", encoding="utf-8")
-        _lock_fh.write(str(os.getpid()))
-        _lock_fh.flush()
-    except Exception:
-        pass
-    print(f"Studio single-instance lock: pid={os.getpid()} lock_port={lock_port}", flush=True)
+        raise RuntimeError(
+            f"H3 Studio already owns {DATA}. Use the running Studio; "
+            "a second port must not load or overwrite the same queue/gallery."
+        ) from None
+    atexit.register(_release_single_instance)
+    # Keep the diagnostic PID separate from the persistent OS lock file.
+    LOCK_FILE.write_text(str(os.getpid()), encoding="utf-8")
+    print(f"Studio single-instance lock: pid={os.getpid()} data={DATA}", flush=True)
 
 # Base sizes at ~1080p short-edge reference; quality scales short edge.
 # H3 requires width/height multiples of 32 (see workflow Resolution Selector).
@@ -665,8 +622,10 @@ def _lora_src_for_shot(body: Any, bound: Optional[dict[str, Any]], mode: str):
                          ("erosmax-beta1-fl2v-4step", "ref2va"): "lightx2v-ref2v-4step",
                          ("lightx2v-turbo", "ref2va"): "lightx2v-ref2v-4step",
                          ("lightx2v-fl2v-8step", "ref2va"): "ref2v-turbo-8step",
+                         ("pika-flex-fl2va", "ref2va"): "pika-flex-ref2va",
                          ("lightx2v-ref2v-4step", "fl2va"): "lightx2v-fl2v-4step-v12",
-                         ("ref2v-turbo-8step", "fl2va"): "lightx2v-fl2v-8step"}.get((spec.get("id"), graph))
+                         ("ref2v-turbo-8step", "fl2va"): "lightx2v-fl2v-8step",
+                         ("pika-flex-ref2va", "fl2va"): "pika-flex-fl2va"}.get((spec.get("id"), graph))
             if companion:
                 adapted = find_spec(lora_id=companion)
                 if not adapted or not spec_ready(adapted):
@@ -820,6 +779,8 @@ notifier = NotifyService(NOTIFY_SETTINGS_FILE)
 _jobs: list[dict] = []
 from lib.review_api import create_router as create_review_router
 app.include_router(create_review_router(llm, lambda: _jobs))
+from lib.build_planner_api import create_router as create_build_planner_router
+app.include_router(create_build_planner_router(llm, jobs=lambda: _jobs))
 from lib.music_workspace import create_router as create_music_workspace_router
 app.include_router(create_music_workspace_router(DATA))
 from lib.music_edit import create_router as create_music_edit_router
@@ -1199,7 +1160,7 @@ def _archive_job_to_gallery(job: dict) -> None:
         "aspect": job.get("aspect"),
         "quality": job.get("quality"),
         **{key:job.get(key) for key in ("h3_models", "steps", "sampler", "scheduler", "lora_name", "lora_strength", "lora_strengths", "effective_lora_name", "effective_lora_strength", "effective_spectrum", "character_manifest")},
-        **{k:job.get(k) for k in ("continuum_run","continuum_prompts","continuum_chunk_seconds","first_frame_name","ref_images","continuum_base_graph","continuum_model_link","continuum_sigma_link","continuum_context","continuum_continuity","continuum_ref_assignments","continuum_reference_size","continuum_resume","continuity_method","native_context_chunks","continuum_ref_video")},
+        **{k:job.get(k) for k in ("continuum_run","continuum_prompts","continuum_chunk_seconds","first_frame_name","ref_images","continuum_base_graph","continuum_model_link","continuum_sigma_link","continuum_context","continuum_continuity","continuum_ref_assignments","continuum_reference_size","continuum_resume","continuity_method","native_context_chunks","continuum_ref_video","reference_selection","selection_reasons","reference_budget")},
         **{k:job.get(k) for k in ('continuation_state_key','continuation_state_frames',
                                   'continuation_source_key','continuation_context_frames')},
         "batch_index": job.get("batch_index"),
@@ -2291,7 +2252,18 @@ async def shutdown():
 @app.get("/api/donors")
 async def get_donors():
     """Public thank-you roll. Empty names → UI hides the ticker."""
-    return await donor_roll.list_donors()
+    roll = await donor_roll.list_donors()
+    try:
+        roll["update"] = await studio_update.status()
+    except Exception:
+        roll["update"] = None
+    return roll
+
+
+@app.get("/api/studio-update")
+async def get_studio_update(force: bool = False):
+    """Compare local update number with the published main-branch manifest."""
+    return await studio_update.status(force=bool(force))
 
 
 class H3AccelerationBody(BaseModel):
@@ -2340,6 +2312,7 @@ async def health():
     _ensure_queue_loop()
     ok = await comfy.healthy()
     q_alive = _queue_task is not None and not _queue_task.done()
+    update = studio_update.local_manifest()
     return {
         "studio": True,
         "comfy": ok,
@@ -2348,6 +2321,7 @@ async def health():
         "queue_busy": _running,
         "continuum_song_audio": True,
         "logs_dir": str(LOGS),
+        "update_number": int(update.get("number") or 0),
     }
 
 
@@ -2772,13 +2746,13 @@ async def _free_comfy_if_idle(*, reason: str) -> None:
         slog.warn("comfy vram empty skip", err=e, reason=reason)
 
 
-def _asset_plan(text, bindings, lib, existing=(), continuation=False, film_id=None):
+def _asset_plan(text, bindings, lib, existing=(), continuation=False, film_id=None, shot=None):
     if film_id and str(lib.get("film_id") or "") != film_id:
         raise HTTPException(409, "The asset selection belongs to another film; refresh the references")
     try:
         return asset_references.resolve(text, bindings, lib,
             lambda f: (REFS / f).is_file() or (COMFY_INPUT / f).is_file(),
-            existing, continuation)
+            existing, continuation, shot=shot)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
 
@@ -2799,19 +2773,32 @@ class AssetReferencePreviewBody(BaseModel):
     ref_images: list[str] = Field(default_factory=list)
     continuation: bool = False
     first_frame_name: Optional[str] = None
+    structured: Optional[dict[str, Any]] = None
+    shot: Optional[dict[str, Any]] = None
 
 
 @app.post("/api/asset-references/preview")
 async def asset_reference_preview(body: AssetReferencePreviewBody):
+    shot = dict(body.shot or {})
+    if body.structured and isinstance(body.structured, dict):
+        shot["structured"] = body.structured
+    if body.prompt and not shot.get("text"):
+        shot["text"] = body.prompt
     plan = _asset_plan(body.prompt, body.asset_bindings, cinema.load(), body.ref_images,
-        continuation=body.continuation or bool(body.first_frame_name), film_id=body.asset_film_id)
+        continuation=body.continuation or bool(body.first_frame_name), film_id=body.asset_film_id,
+        shot=shot or None)
     offset = 1 if body.continuation or body.first_frame_name else 0
     return {"references": [{"picture": i + 1 + offset, "file": row["file"],
         "asset": (row.get("asset") or {}).get("name", "User reference"),
-        "kind": (row.get("asset") or {}).get("kind", "general")}
+        "kind": (row.get("asset") or {}).get("kind", "general"),
+        "view_role": row.get("view_role") or row.get("resolved_view_role"),
+        "reference_role": row.get("reference_role")}
         for i, row in enumerate(plan["rows"])],
         "prompt": asset_references.prompt(body.prompt, plan["rows"], start_index=offset),
-        "first_frame_reserved": bool(offset)}
+        "first_frame_reserved": bool(offset),
+        "budget": plan.get("budget"),
+        "reference_selection": plan.get("reference_selection"),
+        "selection_reasons": plan.get("selection_reasons") or []}
 
 
 @app.post("/api/generate")
@@ -3140,9 +3127,86 @@ async def generate(body: GenerateBody):
                 elif key == 'width': w=value
                 else: h=value
             first_frame=None if native_parent else parent.get('first_frame_name')
-            ref_images=parent.get('ref_images') or []
-            if parent.get('continuum_ref_assignments'):
-                continuum_data['continuum_ref_assignments'] = {name:list(numbers)+list(range(len(previous)+1,len(prompts)+1)) for name,numbers in parent['continuum_ref_assignments'].items()}
+            ref_images=list(parent.get('ref_images') or [])
+            # Rebuild per-chunk refs: keep prior chunk assignments, plan only the new sections.
+            old_assign = parent.get('continuum_ref_assignments') or {
+                name: list(range(1, len(previous) + 1)) for name in ref_images
+            }
+            section_bound = []
+            for chunk_i in range(1, len(previous) + 1):
+                section_bound.append({
+                    "ref_images": [name for name in ref_images if chunk_i in (old_assign.get(name) or [])]
+                })
+            for seg in new_prompts:
+                try:
+                    seg_plan = _asset_plan(
+                        seg, _scene_asset_bindings(body), cinema.load(), [],
+                        film_id=body.asset_film_id, shot={"text": seg},
+                    )
+                except HTTPException:
+                    seg_plan = {"ref_images": list(ref_images)}
+                section_bound.append(seg_plan)
+            try:
+                take_refs, ref_assignments = continuum.reference_plan(section_bound)
+            except ValueError as error:
+                raise HTTPException(400, str(error)) from error
+            ref_images = take_refs
+            continuum_data['continuum_ref_assignments'] = ref_assignments
+            continuum_data['reference_selection'] = {
+                "per_chunk": [
+                    {"chunk": i + 1, "ref_images": list(b.get("ref_images") or [])}
+                    for i, b in enumerate(section_bound)
+                ],
+                "take_refs": take_refs,
+            }
+            rows_by_file = {
+                r["file"]: r
+                for b in section_bound if isinstance(b, dict)
+                for r in (b.get("rows") or [])
+                if r.get("file")
+            }
+            continuum_data['reference_manifest'] = [
+                rows_by_file.get(f, {"file": f}) for f in take_refs
+            ] or continuum_data.get('reference_manifest')
+        elif not follow_video:
+            # New Continuum take: plan each section independently (do not broadcast all angles).
+            section_bound = []
+            for seg in new_prompts:
+                section_bound.append(_asset_plan(
+                    seg, _scene_asset_bindings(body), cinema.load(), body.ref_images or [],
+                    film_id=body.asset_film_id, shot={"text": seg},
+                ))
+            try:
+                take_refs, ref_assignments = continuum.reference_plan(section_bound)
+            except ValueError as error:
+                raise HTTPException(400, str(error)) from error
+            ref_images = take_refs
+            continuum_data['continuum_ref_assignments'] = ref_assignments
+            continuum_data['reference_selection'] = {
+                "per_chunk": [
+                    {
+                        "chunk": i + 1,
+                        "ref_images": list(b.get("ref_images") or []),
+                        "reasons": b.get("selection_reasons") or [],
+                    }
+                    for i, b in enumerate(section_bound)
+                ],
+                "take_refs": take_refs,
+            }
+            rows_by_file = {
+                r["file"]: r
+                for b in section_bound
+                for r in (b.get("rows") or [])
+                if r.get("file")
+            }
+            continuum_data['reference_manifest'] = [rows_by_file.get(f, {"file": f}) for f in take_refs] or None
+            if reference_plan is not None:
+                reference_plan = {
+                    **reference_plan,
+                    "ref_images": take_refs,
+                    "rows": continuum_data['reference_manifest'] or reference_plan.get("rows") or [],
+                    "reference_selection": continuum_data['reference_selection'],
+                }
         mode='continuum'
     job = {
         "id": str(uuid.uuid4()),
@@ -3162,9 +3226,16 @@ async def generate(body: GenerateBody):
         "first_frame_name": first_frame,
         "last_frame_name": last_frame,
         "ref_images": ref_images,
-        "reference_manifest": reference_plan["rows"] if reference_plan and (
-            (body.v2v_role or "").strip().lower() != "face_swap" or reference_plan["hits"]
-        ) else None,
+        "reference_manifest": continuum_data.get("reference_manifest") or (
+            reference_plan["rows"] if reference_plan and (
+                (body.v2v_role or "").strip().lower() != "face_swap" or reference_plan["hits"]
+            ) else None
+        ),
+        "reference_selection": continuum_data.get("reference_selection") or (
+            (reference_plan or {}).get("reference_selection") if reference_plan else None
+        ),
+        "selection_reasons": (reference_plan or {}).get("selection_reasons") if reference_plan else None,
+        "reference_budget": (reference_plan or {}).get("budget") if reference_plan else None,
         "ref_videos": ref_videos,
         "scene_audio_file": body.scene_audio_file,
         "music_video": body.music_video.model_dump() if body.music_video else None,
@@ -5331,6 +5402,19 @@ async def _queue_cinema_seamless(
                 'continuum_prompts':texts, 'continuum_chunk_seconds':body.duration,
                 'continuum_ref_assignments':ref_assignments,
                 'reference_manifest':take_manifest,
+                'reference_selection':{
+                    'per_chunk':[
+                        {
+                            'chunk': i + 1,
+                            'shot_id': (chunk_parsed[i] or {}).get('id'),
+                            'ref_images': list((bound_hits[i] or {}).get('ref_images') or []),
+                            'reasons': (bound_hits[i] or {}).get('selection_reasons') or [],
+                        }
+                        for i in range(len(chunk_parsed))
+                    ],
+                    'take_refs': take_refs,
+                    'assignments': ref_assignments,
+                },
                 'continuum_reference_size':getattr(body, 'continuum_reference_size', 'Match Output'),
                 'h3_models':h3_models.resolve('ref2va' if take_refs else 'fl2va')} if use_continuum else {}),
             "batch_index": take_i,
@@ -5394,28 +5478,41 @@ async def _queue_cinema_seamless(
 
 async def _queue_director_chains(*, body, parsed, prompts, lib, audio, cinema_batch,
                                  silent, purpose, reference_plans, parent_job_ids):
-    """Normal New roots, then Continuum children; never rerender the root."""
-    groups = continuum.director_chain_groups(parsed, prompts)
+    """Queue Director Continuum groups as native grouped runs.
+
+    A root t2v scene plus its following continue scenes must behave like Scene
+    Continuum: one native run, one final grouped output, unless the 16-section
+    cap forces a split. The old path queued the root separately and then queued
+    only the child continue scenes as Continuum, which produced 5 + 10 second
+    outputs for a 3 x 5 second Director chain instead of one 15 second run.
+    """
+    groups = continuum.director_takes(
+        parsed,
+        prompts,
+        pack=body.continuum_max_chunks,
+        grouping=getattr(body, 'continuum_grouping', 'cuts'),
+    )
     capabilities = await workflow_capabilities()
-    # Bound decoded host-memory use as well as sampler VRAM. Each child saves
-    # its native tail, so splitting does not fall back to a lone last frame.
+    # Bound decoded host-memory use as well as sampler VRAM.
     pack = min(body.continuum_max_chunks, 1 if int(normalize_quality(body.quality)) >= 736 else 2) if capabilities.get('native_tail_ready') else body.continuum_max_chunks
-    if groups and groups[0]['kind'] == 'continue' and not (parent_job_ids and parent_job_ids[0]):
+    if groups and groups[0][0] and groups[0][0][0].get('mode') == 'continue' and not (parent_job_ids and parent_job_ids[0]):
         raise HTTPException(400, 'Continue needs its previous scene clip')
-    if any(g['kind'] == 'continue' for g in groups):
+    if any(group_shots and group_shots[0].get('mode') == 'continue' for group_shots, _ in groups):
         initial_parent = _clip_record(parent_job_ids[0]) if parent_job_ids and parent_job_ids[0] else None
         if not capabilities.get('native_tail_ready') and (
-                any(g['kind'] == 'new' for g in groups) or (initial_parent or {}).get('continuation_state_key')):
+                any(group_shots and group_shots[0].get('mode') != 'continue' for group_shots, _ in groups)
+                or (initial_parent or {}).get('continuation_state_key')):
             raise HTTPException(409, 'The native continuation bridge is not loaded. Run the optional Film Tools install and restart Studio/ComfyUI.')
         if not 4 <= body.duration <= 15:
             raise HTTPException(400, 'Continuum requires 4–15 second sections')
         if not capabilities['continuum_ready']:
             raise HTTPException(409, 'Continuum is not loaded')
-        for group in groups:
-            if group['kind'] != 'continue':
+        for group_shots, _ in groups:
+            if not group_shots or group_shots[0].get('mode') != 'continue':
                 continue
-            plans = reference_plans[group['offset']:group['offset'] + len(group['shots'])]
-            if any(s.get('first_frame_name') for s in group['shots']):
+            start_index = next((i for i, shot in enumerate(parsed) if shot.get('id') == group_shots[0].get('id')), -1)
+            plans = reference_plans[start_index:start_index + len(group_shots)] if start_index >= 0 else []
+            if any(s.get('first_frame_name') for s in group_shots):
                 raise HTTPException(400, 'Continue uses its parent clip; put separate starting images on New scenes')
             # Fail before queuing any root, rather than leave a partial chain.
             for start in range(0, len(plans), pack):
@@ -5424,52 +5521,48 @@ async def _queue_director_chains(*, body, parsed, prompts, lib, audio, cinema_ba
                 except ValueError as exc:
                     raise HTTPException(400, str(exc)) from exc
     jobs = []
-    previous = None
-    root_id = None
     scene_order = {s.get('id'): i + 1 for i, s in enumerate(lib.get('shots') or [])}
-    for group in groups:
-        offset = group['offset']
-        scenes, texts = group['shots'], group['prompts']
-        if group['kind'] == 'new':
-            queued = await batch(BatchBody(
-                prompts=texts, modes=['t2v'], shot_bindings=[scenes[0].get('bindings')],
-                first_frame_names=[scenes[0].get('first_frame_name') or None],
-                link_continue=False, append_to_chain=False, face_lock=True,
-                duration=body.duration, aspect=body.aspect, quality=body.quality,
-                steps=body.steps, seed=body.seed, sampler=body.sampler, scheduler=body.scheduler,
-                silent_audio=silent, purpose=purpose, lora_id=body.lora_id,
-                lora_name=body.lora_name, lora_strength=body.lora_strength,
-                lora_strengths=body.lora_strengths, sage_attention=_sage_mode(body),
-                post_pass=body.post_pass, cinema_batch=cinema_batch,
-                score_id=audio.get('score_id') or None, lane='director'))
-            root = queued['jobs'][0]
-            root_id = root['id']
-            root.update(director_root_id=root_id, director_parent_id=None, director_chain_role='new',
-                        save_continuation_tail=bool(capabilities.get('native_tail_ready') and body.duration >= 4),
-                        shot_id=scenes[0].get('id'),
-                        scene_title=str((scenes[0].get('structured') or {}).get('title') or scenes[0].get('title') or ''),
-                        shot_index=scene_order.get(scenes[0].get('id'), offset + 1), film_id=lib.get('film_id'))
-        else:
-            parent_id = previous['id'] if previous else ((parent_job_ids or [None])[offset])
-            if not parent_id:
-                raise HTTPException(400, 'Continue needs its previous scene clip')
-            parent = previous or _clip_record(parent_id) or {}
-            root_id = root_id or parent.get('director_root_id') or parent_id
-            # Each contiguous continuation is one native prompt sequence. Splits
-            # at the chunk cap use the preceding result's last-frame handoff.
-            child_body = body.model_copy(update={'continuum_grouping': 'chapter', 'seamless_backend': 'continuum',
-                                                  'continuum_max_chunks': pack})
-            queued = await _queue_cinema_seamless(
-                body=child_body, parsed=scenes, prompts=texts, lib=lib, audio=audio,
-                cinema_batch=cinema_batch, silent=silent, purpose=purpose,
-                reference_plans=reference_plans[offset:offset + len(scenes)],
-                parent_job_ids=[parent_id] + [None] * (len(scenes) - 1))
-            for child in queued['jobs']:
-                child.update(director_root_id=root_id, director_parent_id=root_id,
-                             director_chain_role='continue')
-                child['shot_index'] = scene_order.get(child.get('shot_id'), child['shot_index'] + offset)
-        jobs.extend(queued['jobs'])
-        previous = jobs[-1]
+    for scenes, texts in groups:
+        if not scenes:
+            continue
+        offset = next((i for i, shot in enumerate(parsed) if shot.get('id') == scenes[0].get('id')), 0)
+        first_mode = str((scenes[0] or {}).get('mode') or 't2v')
+        if any(str(s.get('mode') or '') == 'continue' and s.get('first_frame_name') for s in scenes):
+            raise HTTPException(400, 'Continue uses its parent clip; put separate starting images on New scenes')
+        group_parent = (parent_job_ids or [None])[offset] if first_mode == 'continue' else None
+        if first_mode == 'continue' and not group_parent:
+            raise HTTPException(400, 'Continue needs its previous scene clip')
+        parent = _clip_record(group_parent) if group_parent else None
+        root_id = (
+            (parent.get('director_root_id') or group_parent) if parent else None
+        )
+        queued = await _queue_cinema_seamless(
+            body=body.model_copy(update={'seamless_backend': 'continuum', 'continuum_max_chunks': pack}),
+            parsed=scenes,
+            prompts=texts,
+            lib=lib,
+            audio=audio,
+            cinema_batch=cinema_batch,
+            silent=silent,
+            purpose=purpose,
+            reference_plans=reference_plans[offset:offset + len(scenes)],
+            parent_job_ids=[group_parent] + [None] * (len(scenes) - 1),
+        )
+        group_jobs = queued['jobs']
+        if not group_jobs:
+            continue
+        if root_id is None:
+            root_id = group_jobs[0]['id']
+        for idx, job in enumerate(group_jobs):
+            job.update(
+                director_root_id=root_id,
+                director_parent_id=(None if idx == 0 and first_mode != 'continue' else root_id),
+                director_chain_role=('new' if idx == 0 and first_mode != 'continue' else 'continue'),
+                save_continuation_tail=bool(capabilities.get('native_tail_ready') and body.duration >= 4),
+                film_id=lib.get('film_id'),
+            )
+            job['shot_index'] = scene_order.get(job.get('shot_id'), job.get('shot_index') or (offset + 1))
+        jobs.extend(group_jobs)
     for index, job in enumerate(jobs, 1):
         job.update(batch_index=index, batch_total=len(jobs))
     _save_jobs()
@@ -5705,6 +5798,7 @@ class CinemaSheetBody(BaseModel):
 
 
 async def _attach_look_sheet_views(job: dict, kind: str, aid: str) -> None:
+    from lib import character_refs
     _, key = cinema.asset_kind_key(kind)
     lib = cinema.load()
     if job.get("film_id") and str(job["film_id"]) != str(lib.get("film_id") or ""):
@@ -5727,6 +5821,7 @@ async def _attach_look_sheet_views(job: dict, kind: str, aid: str) -> None:
         await comfy.download_view(meta["filename"], meta.get("subfolder") or "", meta.get("type") or "output", dest)
         filename = await comfy.upload_image(dest, dest.name)
         uploaded.append({"file": filename, "url": f"/api/refs/{filename}"})
+    uploaded = character_refs.tag_generated_views(uploaded, kind)
     overview = job.get("sheet_overview_outputs") or []
     if overview:
         meta = overview[0]
@@ -5734,7 +5829,7 @@ async def _attach_look_sheet_views(job: dict, kind: str, aid: str) -> None:
         await comfy.download_view(meta["filename"], meta.get("subfolder") or "", meta.get("type") or "output", dest)
         found["sheet_overview"] = dest.name
         job["sheet_overview_url"] = f"/api/refs/{dest.name}"
-    found["images"] = uploaded if auto_only else uploaded + old
+    found["images"] = uploaded if auto_only else (uploaded + old)
     # Update only an existing card; a deleted card must never be resurrected.
     if not cinema.update_asset(kind, aid, found):
         raise ValueError("Look Sheets asset was deleted")
@@ -6428,6 +6523,13 @@ async def _generate_cinema_image_studio_sheet(
     for path in paths:
         comfy_name = await comfy.upload_image(path, path.name)
         uploaded.append({"file": comfy_name, "url": f"/api/refs/{path.name}"})
+    from lib import character_refs
+    if kind in ("character", "creature"):
+        uploaded = character_refs.tag_generated_views(
+            uploaded,
+            kind,
+            order=None if separate_views else character_refs.TRIPTYCH_ROLES,
+        )
     if sheet_source not in paths:
         _unlink_retry(sheet_source)
     if job and job.get("film_id") and str(job["film_id"]) != str(cinema.load().get("film_id") or ""):
@@ -6443,10 +6545,12 @@ async def _generate_cinema_image_studio_sheet(
     )
     if source_name and not auto_only and len(old_images) + len(uploaded) > cinema.MAX_ASSET_IMAGES:
         raise HTTPException(409, "Not enough image slots to attach reference views")
+    # Keep prior user stills; new sheet replaces only when the card was auto-generated.
+    merged = uploaded if auto_only else (uploaded + old_images)[:cinema.MAX_ASSET_IMAGES]
     asset = cinema.upsert_asset(kind, {
         **(previous or {}), **({"id": asset_id} if asset_id else {}),
         "name": name, "notes": notes,
-        "images": uploaded if auto_only else (uploaded + old_images)[:cinema.MAX_ASSET_IMAGES],
+        "images": merged,
         **({"source_ref": ref_image} if ref_image else {}),
     })
     return {"asset": asset, "kind": kind, "prompt": prompt, "image_provider": "image_studio", "prompt_id": prompt_id}
@@ -6794,6 +6898,25 @@ def _cinema_previous_clip(shots: list[dict], shot_id: str) -> Optional[str]:
     return str(candidates[-1]["id"]) if candidates else None
 
 
+def _build_plan_job_records() -> list:
+    """Live + gallery jobs for build-planner continue gates."""
+    live_ids = {str(j.get("id") or "") for j in _jobs}
+    return [*_jobs, *(g for g in _gallery if str(g.get("id") or "") not in live_ids)]
+
+
+def _enforce_build_plan_continue_gate(shots: list, shot_index: int, *, ui_lang: str = "en") -> None:
+    """Block produce paths for plan-linked shots until prior stage is done + accepted."""
+    from lib import build_planner as bp
+    gate = bp.evaluate_continue_gate(
+        shots=shots,
+        shot_index=shot_index,
+        jobs=_build_plan_job_records(),
+    )
+    if gate.get("ok") or gate.get("skipped"):
+        return
+    raise HTTPException(409, bp.gate_http_detail(gate, lang=ui_lang))
+
+
 @app.post("/api/cinema/produce-one")
 async def cinema_produce_one(body: CinemaSingleProduceBody):
     """Queue one stored Director shot without replacing the film's shot list."""
@@ -6809,6 +6932,8 @@ async def cinema_produce_one(body: CinemaSingleProduceBody):
         raise HTTPException(400, str(exc)) from exc
     if not str(shot.get("text") or "").strip():
         raise HTTPException(400, "Fill in the scene text first")
+    # Build-planner-linked shots cannot bypass prior-stage acceptance via produce-one.
+    _enforce_build_plan_continue_gate(shots, index)
     if body.image_provider == "image_studio":
         setup = lib.get("setup") or {}
         style = setup.get("style") if setup.get("style") not in (None, "", "auto") else None
@@ -6844,7 +6969,7 @@ async def cinema_produce_one(body: CinemaSingleProduceBody):
         return await _queue_director_chains(
             body=chain_body, parsed=[shot], prompts=[prompt], lib=lib, audio=audio,
             cinema_batch=batch_id, silent=silent, purpose=body.purpose or 'short_film',
-            reference_plans=[_asset_plan(prompt, shot.get('bindings'), lib)],
+            reference_plans=[_asset_plan(prompt, shot.get('bindings'), lib, shot=shot)],
             parent_job_ids=[parent_id])
     queued = await batch(BatchBody(
         prompts=[prompt], modes=[mode], continue_from_job_id=parent_id,
@@ -7323,6 +7448,11 @@ async def cinema_produce(body: CinemaProduceBody):
     modes = [s["mode"] for s in to_queue]
     parent_job_ids = []
     full_shots = lib.get("shots") or []
+    # Build-planner continue gate: cannot skip via batch produce.
+    for shot in to_queue:
+        idx = next((n for n, s in enumerate(full_shots) if s.get("id") == shot.get("id")), -1)
+        if idx >= 0:
+            _enforce_build_plan_continue_gate(full_shots, idx)
     for i, shot in enumerate(to_queue):
         parent_id = None
         if shot.get("mode") == "continue":
@@ -7344,7 +7474,7 @@ async def cinema_produce(body: CinemaProduceBody):
                 cast_refs.append(f)
     cast_refs = cast_refs[:9]
     still_lock = bool(cast_refs)
-    identity_plans = [_asset_plan(p, shot.get("bindings"), lib)
+    identity_plans = [_asset_plan(p, shot.get("bindings"), lib, shot=shot)
                       for p, shot in zip(prompts, to_queue)]
     if any((shot.get("first_frame_name") and not (want_seamless and body.seamless_backend == "continuum" and shot.get("mode") == "t2v")) or (plan["ref_images"] and body.seamless_backend != "continuum")
            for shot, plan in zip(to_queue, identity_plans)):

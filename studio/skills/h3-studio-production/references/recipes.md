@@ -14,6 +14,16 @@ Audio follows visible contact: clay placement, wet friction, tool scrape, wheel 
 
 The user's separate ASMR skill proposed a 15-second multi-shot default and a mid-process hero image. Later briefs explicitly requested raw-clay placement and twelve five-second sections. Those later project choices override that old template for that production. Do not impose its menu or mandatory intake on a user who has already given a concrete request.
 
+### Mandatory raw-to-finished process coverage (user correction, 2026-11-29)
+
+For this category, unless the user explicitly requests one stage only, show the selected starting raw material becoming the finished product through EVERY critical craft stage. Before prompts, verify the real process and map every critical stage to a visible operation. Specify each section as input state → hand/tool/contact → one action → observable resulting state → inherited next state → sound. A progressing sequence is still a failure if stages are missing. Repeated rotating, sanding, wiping or alternate angles cannot substitute for omitted preparation, transfer, attachment, cooling or finishing.
+
+The opening image must show the true starting material, not a half-made or finished item. A finished concept is a design reference only. Cuts may omit repetitions of an already demonstrated operation, never the operation that first creates a new feature. Show separate parts, their approach/contact and their actual attachment; show both ends of a two-ended joint. For real waiting periods, show placement, an explicit elapsed-time cut and consistent retrieval. If time is insufficient, resolve scope/duration rather than compressing several critical operations into one short shot or silently skipping them.
+
+Only one artisan's left and right hands, with explicit roles and physical supports. Shared Continuum context contains static invariants only, no future tools/actions or future finished geometry. A short test with spontaneous finished material, bad contact, extra hands or state jumps FAILS: revise and pass a new short test BEFORE a long render. Editing the prompt alone does not validate the fix. Review the actual end state before starting the next part; MP4/duration checks are technical completion, not visual/process/audio approval. Do not propagate a visibly failed part automatically. These rules do not authorize additional renders or cancellation by themselves.
+
+The fuller category contract is maintained at `C:/Users/ERDIN/Desktop/tezgah-asmr/tezgah-asmr/references/process-contract.md`.
+
 ## Bushcraft / shelter construction
 
 Maintain shelter geometry, worker, clothing, tools, weather and terrain across the build. Each beat should show a physically plausible construction step and what changed. Preparing the site, structure, enclosure and use of the finished shelter are distinct states. A snow cave is excavated in snow; do not drift into an unrelated wooden cabin.

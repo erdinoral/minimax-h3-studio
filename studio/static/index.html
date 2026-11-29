@@ -8,18 +8,18 @@
     (function () {
       try {
         var theme = localStorage.getItem("h3-theme");
-        document.documentElement.dataset.theme = ["blue", "orange", "graphite"].includes(theme) ? theme : "orange";
+        document.documentElement.dataset.theme = ["blue", "orange", "graphite", "teal", "forest"].includes(theme) ? theme : "orange";
         var uiStyle = localStorage.getItem("h3-ui-style");
-        document.documentElement.dataset.uiStyle = ["modern", "old-school", "studio"].includes(uiStyle) ? uiStyle : "modern";
+        document.documentElement.dataset.uiStyle = ["modern", "old-school", "studio", "soft", "editorial"].includes(uiStyle) ? uiStyle : "modern";
         var v = localStorage.getItem("h3-chrome-fit");
         if (v !== "0" && v !== "false") document.documentElement.classList.add("chrome-fit");
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="/static/app.css?v=clip-reproduce1" />
+  <link rel="stylesheet" href="/static/app.css?v=theme-fonts2" />
   <link rel="stylesheet" href="/static/chrome-fit.css?v=cinema112" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;700&family=Instrument+Serif:ital@0;1&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;700&family=Instrument+Serif:ital@0;1&family=Nunito:wght@400;600;700&family=Source+Serif+4:ital,wght@0,400;0,600;1,400&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/static/film-workspace.css?v=queue-dialog303" />
   <link rel="stylesheet" href="/static/music-video.css?v=mv-edit32" />
   <link rel="stylesheet" href="/static/prompt-library.css?v=4" />
@@ -403,8 +403,8 @@
         <label><span id="ayar-steps-label">Adım</span> <input type="number" id="steps" value="20" min="1" max="50" /></label>
         <label id="ayar-speed-label">Hız</label>
         <div class="chips wrap" id="speed-chips" role="group" aria-label="Hız" data-i18n-aria-label="ui.speed-chips.aria-label">
-          <button type="button" class="chip" id="btn-fast-preset" data-speed="draft" title="5sn · 480p · 8 adım · Hybrid LoRA · tüm hızlandırmalar" data-i18n-title="ui.btn-fast-preset.title">Taslak</button>
-          <button type="button" class="chip" id="btn-speed-quick" data-speed="quick" title="5sn · 736p · 8 adım · Hybrid LoRA · tüm hızlandırmalar" data-i18n-title="ui.btn-speed-quick.title">Orta</button>
+          <button type="button" class="chip" id="btn-fast-preset" data-speed="draft" title="5sn · 480p · 6 adım · Pika Flex · tüm hızlandırmalar" data-i18n-title="ui.btn-fast-preset.title">Taslak</button>
+          <button type="button" class="chip" id="btn-speed-quick" data-speed="quick" title="5sn · 736p · 6 adım · Pika Flex · tüm hızlandırmalar" data-i18n-title="ui.btn-speed-quick.title">Orta</button>
           <button type="button" class="chip" id="btn-speed-quality" data-speed="quality" data-i18n="ayar.qualityPreset" title="1088p · 18 adım · LoRA yok · tüm hızlandırmalar" data-i18n-title="ui.btn-speed-quality.title">Kalite</button>
         </div>
         </div>
@@ -668,6 +668,28 @@
         <button type="button" class="btn-ghost" id="btn-prompt-rewrite" title="LLM ile prompt düzenle (üretmeden)" data-i18n-title="ui.btn-prompt-rewrite.title">Rewrite</button>
         <button type="button" class="cta" id="btn-generate">Üret</button>
       </div>
+      <details class="build-planner-panel" id="build-planner-panel-scene" hidden>
+        <summary data-i18n="buildPlan.title">Adım Adım Yapım Planlayıcı</summary>
+        <p class="muted" data-i18n="buildPlan.hint">Ham malzemeden bitmiş ürüne aşamalar. Plan hazırlamak üretim başlatmaz.</p>
+        <label><span data-i18n="buildPlan.idea">Zanaat fikri</span>
+          <textarea data-bp-idea rows="2" maxlength="4000" placeholder="Örn. Ham camdan sürahi, iki dakika" data-i18n-placeholder="buildPlan.ideaPh"></textarea>
+        </label>
+        <label><span data-i18n="buildPlan.total">Hedef süre (sn)</span>
+          <input data-bp-total type="number" min="30" max="600" value="120" />
+        </label>
+        <div class="row-btns">
+          <button type="button" class="btn-secondary" data-bp-prepare data-i18n="buildPlan.prepare">Planı hazırla</button>
+          <button type="button" class="btn-ghost" data-bp-audit data-i18n="buildPlan.audit">Denetle</button>
+          <button type="button" class="btn-ghost" data-bp-save data-i18n="buildPlan.save">Kaydet</button>
+          <button type="button" class="btn-ghost" data-bp-add data-i18n="buildPlan.add">Aşama ekle</button>
+        </div>
+        <div data-bp-meta class="build-planner-meta"></div>
+        <div data-bp-stages class="build-planner-stages"></div>
+        <div class="row-btns">
+          <button type="button" class="btn-secondary" data-bp-scene data-i18n="buildPlan.applyScene">Continuum’a aktar</button>
+        </div>
+        <p class="muted" data-bp-status role="status" aria-live="polite"></p>
+      </details>
       <p class="muted gen-hint" id="gen-hint">Mod: Yeni video · Sıraya ekle = kuyruğa ekle</p>
       <div class="game-results" id="game-results">
         <div class="gs-results-head">
@@ -723,6 +745,7 @@
           <select id="sampler">
             <option value="res_multistep">res_multistep</option>
             <option value="er_sde">er_sde</option>
+            <option value="lcm">lcm</option>
             <option value="sa_solver">sa_solver</option>
           </select>
         </label>
@@ -1101,7 +1124,7 @@
           <span class="file-pick-name" id="music-video-song-name" data-music-text="none">Seçilmedi</span>
         </label></div>
         <div class="studio-upload-card studio-upload-field"><label class="file-pick">
-          <input id="music-video-character" class="file-pick-input" type="file" accept="image/png,image/jpeg,image/webp" />
+          <input id="music-video-character" class="file-pick-input" type="file" multiple accept="image/png,image/jpeg,image/webp" />
           <span class="file-pick-btn" data-music-text="character">Karakter görseli (isteğe bağlı)</span>
           <span class="file-pick-name" id="music-video-character-name" data-music-text="none">Seçilmedi</span>
         </label></div>
@@ -1559,6 +1582,28 @@
           <div class="cinema-col-head">
             <button type="button" class="cta" id="btn-cinema-plan">AI Yönetmen</button>
           </div>
+          <details class="build-planner-panel" id="build-planner-panel-director" hidden>
+            <summary data-i18n="buildPlan.title">Adım Adım Yapım Planlayıcı</summary>
+            <p class="muted" data-i18n="buildPlan.hint">Ham malzemeden bitmiş ürüne aşamalar. Plan hazırlamak üretim başlatmaz.</p>
+            <label><span data-i18n="buildPlan.idea">Zanaat fikri</span>
+              <textarea data-bp-idea rows="2" maxlength="4000" placeholder="Örn. Ham camdan sürahi, iki dakika" data-i18n-placeholder="buildPlan.ideaPh"></textarea>
+            </label>
+            <label><span data-i18n="buildPlan.total">Hedef süre (sn)</span>
+              <input data-bp-total type="number" min="30" max="600" value="120" />
+            </label>
+            <div class="row-btns">
+              <button type="button" class="btn-secondary" data-bp-prepare data-i18n="buildPlan.prepare">Planı hazırla</button>
+              <button type="button" class="btn-ghost" data-bp-audit data-i18n="buildPlan.audit">Denetle</button>
+              <button type="button" class="btn-ghost" data-bp-save data-i18n="buildPlan.save">Kaydet</button>
+              <button type="button" class="btn-ghost" data-bp-add data-i18n="buildPlan.add">Aşama ekle</button>
+            </div>
+            <div data-bp-meta class="build-planner-meta"></div>
+            <div data-bp-stages class="build-planner-stages"></div>
+            <div class="row-btns">
+              <button type="button" class="btn-secondary" data-bp-director data-i18n="buildPlan.applyDirector">Filme aktar</button>
+            </div>
+            <p class="muted" data-bp-status role="status" aria-live="polite"></p>
+          </details>
           <details class="cinema-preview-fold"><summary data-i18n="review.title">Sahne denetimi</summary><div id="cinema-plan-review" aria-live="polite"></div></details>
           <div id="cinema-shots" class="cinema-shots"></div>
           <p class="muted" id="cinema-hint">JSON’da kaç take varsa o kadar iş. 8 shot = 1 take (5sn → 40sn).</p>
@@ -1990,31 +2035,32 @@
   </div>
 
   <script src="/static/i18n.js?v=clip-reproduce1" charset="utf-8"></script>
-  <script src="/static/film-workspace.js?v=cinema182L" charset="utf-8"></script>
+  <script src="/static/film-workspace.js?v=ref-roles1" charset="utf-8"></script>
   <script src="/static/plan-review.js?v=1" charset="utf-8"></script>
   <script src="/static/media-trim.js?v=1" charset="utf-8"></script>
   <script src="/static/lora-guidance.js?v=6" charset="utf-8"></script>
-  <script src="/static/asset-references.js?v=4" charset="utf-8"></script>
+  <script src="/static/asset-references.js?v=ref-roles1" charset="utf-8"></script>
   <script src="/static/director-chains.js?v=sequences294-1" charset="utf-8"></script>
   <script src="/static/vram-guard.js?v=2" charset="utf-8"></script>
   <script src="/static/prompt-library.js?v=4" charset="utf-8"></script>
   <script src="/static/roadmap-map.js?v=3" charset="utf-8"></script>
-  <script src="/static/app.js?v=clip-reproduce1" charset="utf-8"></script>
-  <script src="/static/music-timeline.js?v=4" charset="utf-8"></script>
+  <script src="/static/app.js?v=update-notice1" charset="utf-8"></script>
+  <script src="/static/music-timeline.js?v=5" charset="utf-8"></script>
   <script src="/static/music-video.js?v=mv-edit31" charset="utf-8"></script>
   <script src="/static/lora-access.js?v=film1" charset="utf-8"></script>
   <script src="/static/model-storage.js?v=hardware3" charset="utf-8"></script>
   <script src="/static/model-downloads.js?v=3" charset="utf-8"></script>
   <script src="/static/studio-guide.js?v=8" charset="utf-8"></script>
-  <script src="/static/workflow-access.js?v=guide259L" charset="utf-8"></script>
+  <script src="/static/workflow-access.js?v=theme-variety1" charset="utf-8"></script>
 <script src="/static/h3-enhancements.js?v=4"></script>
-  <script src="/static/video-workflows.js?v=16"></script>
+  <script src="/static/video-workflows.js?v=17"></script>
+  <script src="/static/build-planner.js?v=1"></script>
   <script src="/static/video-labels.js?v=1"></script>
   <script src="/static/motion-sketch.js?v=6"></script>
   <script src="/static/motion-robot.js?v=9"></script>
   <script src="/static/game-sprites.js?v=director9-7"></script>
   <script src="/static/scene-selectors.js?v=9"></script>
   <script src="/static/scene-settings.js?v=3"></script>
-  <script src="/static/sponsor-banner.js?v=6"></script>
+  <script src="/static/sponsor-banner.js?v=7"></script>
 </body>
 </html>

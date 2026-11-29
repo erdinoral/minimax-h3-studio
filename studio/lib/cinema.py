@@ -813,6 +813,9 @@ _STRUCTURED_KEYS = (
     "camera_amplitude",
     "camera_speed",
     "camera_target",
+    "shot_scale",
+    "facing",
+    "visible_characters",
     "transition",
     "beats",
     "backdrop",
@@ -904,10 +907,14 @@ def compose_h3_prompt(structured: Any, look_id: str = "") -> str:
         normalized = lambda value: ' '.join(str(value).split()).rstrip('.!?').casefold()
         if normalized(beats) != normalized(s.get('action') or ''):
             parts.append(f"Chronological action beats: {beats}" + ("" if beats.endswith((".", "!", "?")) else "."))
-    if s.get("camera_framing"):
-        parts.append(f"Framing: {s['camera_framing']}.")
-    if s.get("camera_angle"):
-        parts.append(f"Viewpoint: {s['camera_angle']}.")
+    framing = s.get("camera_framing") or s.get("shot_scale")
+    if framing:
+        parts.append(f"Framing: {framing}.")
+    angle = s.get("camera_angle") or s.get("facing")
+    if angle:
+        parts.append(f"Viewpoint: {angle}.")
+    if s.get("visible_characters"):
+        parts.append(f"Visible characters: {s['visible_characters']}.")
     if s.get("camera_movement"):
         motion = {
             "static": "The camera holds a static shot", "push in": "The camera pushes in",
@@ -1121,6 +1128,11 @@ def _clean_shot(item: Any, index: int = 0, look_id: str = "") -> dict[str, Any]:
     # Keep review/explicit-reference state portable through every save/load.
     from .film_project import clean_shot as clean_film_shot
     out.update(clean_film_shot(item))
+    try:
+        from .build_planner import copy_build_fields
+        copy_build_fields(item, out)
+    except Exception:
+        pass
     if item.get("audit_intent"):
         out["audit_intent"] = str(item["audit_intent"])[:4000]
     return out
@@ -1357,6 +1369,14 @@ def save(data: dict[str, Any], *, preserve_stills: bool = True,
         prev_pend = prev.get("pending_produce")
         if isinstance(prev_pend, dict):
             out["pending_produce"] = prev_pend
+    # Handmade build planner draft — never queues renders by itself.
+    if "build_plan" in data:
+        plan = data.get("build_plan")
+        out["build_plan"] = plan if isinstance(plan, dict) else None
+    else:
+        prev_plan = prev.get("build_plan")
+        if isinstance(prev_plan, dict):
+            out["build_plan"] = prev_plan
     CINEMA_FILE.parent.mkdir(parents=True, exist_ok=True)
     CINEMA_FILE.write_text(json.dumps(out, indent=2, ensure_ascii=False), encoding="utf-8")
     _archive_film(out)
@@ -1534,16 +1554,24 @@ def _clean_images(item: dict[str, Any], name: str) -> list[dict[str, str]]:
         if file in seen:
             continue
         seen.add(file)
-        out.append(
-            {
-                "name": f"{slug}{len(out) + 1}",
-                "file": file,
-                "url": row.get("url") or f"/api/refs/{file}",
-            }
-        )
+        item = {
+            "name": str(row.get("name") or f"{slug}{len(out) + 1}"),
+            "file": file,
+            "url": row.get("url") or f"/api/refs/{file}",
+        }
+        for key in ("view_role", "sheet_role", "reference_role", "role"):
+            if row.get(key):
+                item[key] = str(row[key])
+        out.append(item)
         if len(out) >= MAX_ASSET_IMAGES:
             break
-    return out
+    try:
+        from lib.character_refs import ensure_view_roles
+        # Tag legacy stills; never drop images.
+        tagged = ensure_view_roles(out)
+        return tagged[:MAX_ASSET_IMAGES]
+    except Exception:
+        return out
 
 
 def _clean_asset(item: Any, kind: str) -> dict[str, Any]:
@@ -3056,6 +3084,11 @@ def _section_from_shot(shot: Any) -> dict[str, Any]:
         text = str(shot.get("text") or shot.get("h3Prompt") or shot.get("prompt") or "").strip()
         if text:
             row["text"] = text
+    try:
+        from .build_planner import copy_build_fields
+        copy_build_fields(shot, row)
+    except Exception:
+        pass
     return row
 
 
@@ -3237,6 +3270,11 @@ def _shot_from_section(item: Any, index: int, look_id: str = "") -> dict[str, An
     chapter = str(item.get("chapter") or "").strip()
     if chapter:
         payload["chapter"] = chapter
+    try:
+        from .build_planner import copy_build_fields
+        copy_build_fields(item, payload)
+    except Exception:
+        pass
     return _clean_shot(payload, index, look_id=look_id)
 
 

@@ -25,7 +25,8 @@ SECTION_FIELDS = (
     "title", "location", "character", "action", "dialogue", "dialogue_lang",
     "camera", "visual_style", "audio", "music", "important", "reference_subjects",
     "reference_environment", "opening_frame", "ending_frame", "camera_framing",
-    "camera_movement", "camera_angle", "camera_amplitude", "camera_speed", "camera_target", "transition", "beats",
+    "camera_movement", "camera_angle", "camera_amplitude", "camera_speed", "camera_target",
+    "shot_scale", "facing", "visible_characters", "transition", "beats",
 )
 
 
@@ -42,6 +43,9 @@ def planning_messages(current, template, story, count, clip, ui_lang, guidance="
         "Use the author fields in the provided template, including reference, opening/ending frame and camera fields. "
         "Do not return just a prose outline, shot titles, or a single prompt field. "
         "Each action needs specific visible body/prop/light details; camera needs framing and movement. "
+        "Set camera_framing or shot_scale (close-up / medium / full body / wide), camera_angle or facing "
+        "(front / rear / three-quarter / profile), and visible_characters as the comma-separated cast "
+        "actually in frame for that section so reference images can be chosen per shot. "
         "Plan one chronological story, not independent variations of the same scene. "
         "Each section advances one achievable action within its clip duration. Never replay the story introduction "
         "or restart completed actions in a later section. Keep geography, direction of travel, props and injuries consistent. "

@@ -8,15 +8,16 @@ window.createFilmWorkspace = function (api) {
   const groups = [['characters', 'characters'], ['creatures', 'creatures'], ['vehicles', 'vehicles'], ['locations', 'locations']];
   const w = key => window.t(`film.ws.${key}`);
   const wn = (key, n) => w(key).replace('{n}', String(n));
+  const defaultChapter = () => wn('chapterDefault', 1);
   const chapterDisplay = name => {
-    const match = /^Bölüm (\d+)$/.exec(name) || /^Sahne (\d+)$/.exec(name);
-    return match && window.h3Lang?.() !== 'tr' ? wn('chapterDefault', match[1]) : name;
+    const match = /^(?:Bölüm|Chapter|Sahne) (\d+)$/.exec(name);
+    return match ? wn('chapterDefault', match[1]) : name;
   };
   const clone = x => JSON.parse(JSON.stringify(x));
   const assets = () => groups.flatMap(([key]) => (api.get()[key] || []).map(a => ({...a, kind:key.slice(0,-1)})));
   const snapshot = a => { const snap=clone(a); const parent=assets().find(x=>x.id===a.identity_id && x.id!==a.id); if(parent)snap.identity_reference=clone(parent); return snap; };
   const shot = () => api.get().shots.find(s => s.id === active);
-  const chapterOf = s => s.chapter || 'Bölüm 1';
+  const chapterOf = s => String(s.chapter || '').trim() || defaultChapter();
   const busy = s => (api.jobs() || []).some(j => j.shot_id === s.id && (!j.film_id || j.film_id === api.get().film_id) && ['queued','running','processing','uploading'].includes(j.status));
   const reviewLabel = s => s.review === 'approved' ? w('approved') : busy(s) ? w('producing') : s.review === 'review' || s.review === 'producing' ? w('review') : w('draft');
   function checkpoint() { history.push(clone(api.get().shots)); if (history.length > 30) history.shift(); }
@@ -63,7 +64,7 @@ window.createFilmWorkspace = function (api) {
     if (filmId !== film.film_id) { filmId=film.film_id; chapter=''; sceneFilter=''; active=''; history.length=0; }
     const films = typeof api.films === 'function' ? (api.films() || []) : [];
     const chapters = [...new Set((film.shots || []).map(chapterOf))];
-    if (!chapters.includes(chapter)) chapter=chapters[0] || 'Bölüm 1';
+    if (!chapters.includes(chapter)) chapter=chapters[0] || defaultChapter();
     const inChapter=(film.shots || []).filter(s => chapterOf(s)===chapter);
     const scenes=[...new Set(inChapter.map(s=>s.scene).filter(Boolean))];
     if(sceneFilter && !scenes.includes(sceneFilter))sceneFilter='';
@@ -98,7 +99,15 @@ window.createFilmWorkspace = function (api) {
       ${!Array.isArray(s.bindings) ? `<p class="film-warning">${esc(w('legacyBindings'))}</p><button data-film="explicit">${esc(w('pickReferences'))}</button>` : ''}
       ${groups.map(([key,label])=>`<fieldset><legend>${esc(w(label))}</legend>${(film[key]||[]).map(a=>{
         const b=s.bindings?.find(b=>b.asset_id===a.id), snap=b?.snapshot||a, ims=snap.images||[];
-        return `<div class="film-asset"><label><input type="checkbox" data-asset="${esc(a.id)}" ${b?'checked':''} ${!Array.isArray(s.bindings)?'disabled':''}>${esc(a.name)}${a.appearance&&a.appearance!=='Ana görünüm'?` · ${esc(a.appearance)}`:''}</label>${b?`<div class="film-ref-images">${snap.identity_reference?.images?.[0]?`<label><img src="${esc(snap.identity_reference.images[0].url||'/api/refs/'+encodeURIComponent(snap.identity_reference.images[0].file))}" alt="${esc(w('mainFace'))}"><small>${esc(w('mainFace'))}</small></label>`:''}${ims.map(im=>`<label><img src="${esc(im.url||'/api/refs/'+encodeURIComponent(im.file))}" alt="${esc(im.name||a.name)}"><input type="checkbox" data-ref="${esc(im.file)}" data-owner="${esc(a.id)}" ${!b.files||b.files.includes(im.file)?'checked':''}><small>${esc(window.assetReferenceLabel?.(im)||im.name||im.file)}</small></label>`).join('')}</div>${!ims.length?`<p class="film-warning">${esc(w('missingReference'))}</p>`:''}<small>${esc(w(b.snapshot?'referenceLocked':'referencePending'))}</small><button data-refresh="${esc(a.id)}">${esc(w('refreshReferences'))}</button>`:''}</div>`;
+        const pref=b?.view_pref||(Array.isArray(b?.files)&&b.files.length?'manual':'auto');
+        const prefSelect=(key==='characters'||key==='creatures')?`<label class="film-ref-pref">${esc(w('refSelect'))}<select data-view-pref="${esc(a.id)}">
+          <option value="auto" ${pref==='auto'?'selected':''}>${esc(w('refAuto'))}</option>
+          <option value="face_close" ${pref==='face_close'?'selected':''}>${esc(w('refFace'))}</option>
+          <option value="front_full" ${pref==='front_full'?'selected':''}>${esc(w('refFront'))}</option>
+          <option value="back_full" ${pref==='back_full'?'selected':''}>${esc(w('refBack'))}</option>
+        </select>${b?.resolved_view_role||b?.selection_reason?`<small class="muted">${esc(b.resolved_view_role||'')} · ${esc(b.selection_reason||'')}</small>`:''}</label>`:'';
+        const autoPick=b&&pref!=='manual'&&(!b.files||b.files.length<=1);
+        return `<div class="film-asset"><label><input type="checkbox" data-asset="${esc(a.id)}" ${b?'checked':''} ${!Array.isArray(s.bindings)?'disabled':''}>${esc(a.name)}${a.appearance&&a.appearance!=='Ana görünüm'?` · ${esc(a.appearance)}`:''}</label>${b?`${prefSelect}<div class="film-ref-images">${snap.identity_reference?.images?.[0]?`<label><img src="${esc(snap.identity_reference.images[0].url||'/api/refs/'+encodeURIComponent(snap.identity_reference.images[0].file))}" alt="${esc(w('mainFace'))}"><small>${esc(w('mainFace'))}</small></label>`:''}${ims.map(im=>`<label><img src="${esc(im.url||'/api/refs/'+encodeURIComponent(im.file))}" alt="${esc(im.name||a.name)}"><input type="checkbox" data-ref="${esc(im.file)}" data-owner="${esc(a.id)}" ${autoPick?((b.files||[])[0]===im.file?'checked':''):(!b.files||b.files.includes(im.file)?'checked':'')}><small>${esc(window.assetReferenceLabel?.(im)||im.name||im.file)}${im.view_role?` · ${esc(im.view_role)}`:''}</small></label>`).join('')}</div>${!ims.length?`<p class="film-warning">${esc(w('missingReference'))}</p>`:''}<small>${esc(w(b.snapshot?'referenceLocked':'referencePending'))}</small><button data-refresh="${esc(a.id)}">${esc(w('refreshReferences'))}</button>`:''}</div>`;
       }).join('') || `<p>${esc(w('noCards'))} <button type="button" data-film="library">${esc(w('library'))}</button> ${esc(w('addToFilm'))}</p>`}</fieldset>`).join('')}
       <p class="film-warning">${esc(w('cardsHint'))}</p>` : `<p>${esc(w('pickShot'))}</p>`}</aside></div>`;
     const next=host.querySelector('video'); if(next && video?.getAttribute('src')===next.getAttribute('src')) {next.addEventListener('loadedmetadata',()=>{next.currentTime=time;if(playing) void next.play().catch(()=>{});},{once:true});}
@@ -132,11 +141,15 @@ window.createFilmWorkspace = function (api) {
     if(el.dataset.asset){
       const a=assets().find(a=>a.id===el.dataset.asset);
       s.bindings=s.bindings||[];
-      if(el.checked){s.bindings=s.bindings.filter(b=>{const other=assets().find(x=>x.id===b.asset_id);return (other?.identity_id||other?.id)!==(a.identity_id||a.id);});s.bindings.push({asset_id:a.id,...(a.images?.length?{snapshot:snapshot(a),files:a.images.map(im=>im.file)}:{})});}
+      if(el.checked){s.bindings=s.bindings.filter(b=>{const other=assets().find(x=>x.id===b.asset_id);return (other?.identity_id||other?.id)!==(a.identity_id||a.id);});s.bindings.push({asset_id:a.id,view_pref:'auto',...(a.images?.length?{snapshot:snapshot(a)}:{})});}
       else s.bindings=s.bindings.filter(b=>b.asset_id!==a.id);
       invalidate(s);
     }
-    if(el.dataset.ref){const b=s.bindings.find(b=>b.asset_id===el.dataset.owner);b.files=b.files||b.snapshot.images.map(im=>im.file);b.files=el.checked?[...new Set([...b.files,el.dataset.ref])]:b.files.filter(f=>f!==el.dataset.ref);invalidate(s);}
+    if(el.dataset.viewPref){
+      const b=s.bindings.find(b=>b.asset_id===el.dataset.viewPref);
+      if(b){b.view_pref=el.value; if(el.value==='auto'){ delete b.files; } else { delete b.files; } b.selection_reason=undefined; b.resolved_view_role=undefined; invalidate(s);}
+    }
+    if(el.dataset.ref){const b=s.bindings.find(b=>b.asset_id===el.dataset.owner);b.files=b.files||(b.snapshot?.images||[]).map(im=>im.file);b.files=el.checked?[...new Set([...b.files,el.dataset.ref])]:b.files.filter(f=>f!==el.dataset.ref);b.view_pref='manual';invalidate(s);}
     await save();
   }
   async function click(e){
@@ -187,7 +200,7 @@ window.createFilmWorkspace = function (api) {
     }
     if(action==='clear-frame'){checkpoint();s.first_frame_name='';invalidate(s);await save();}
     if(action==='explicit'){checkpoint();s.bindings=[];invalidate(s);await save();}
-    if(el.dataset.refresh){checkpoint();const b=s.bindings.find(b=>b.asset_id===el.dataset.refresh),a=assets().find(a=>a.id===el.dataset.refresh);if(a){b.snapshot=snapshot(a);b.files=(a.images||[]).map(im=>im.file);invalidate(s);await save();}}
+    if(el.dataset.refresh){checkpoint();const b=s.bindings.find(b=>b.asset_id===el.dataset.refresh),a=assets().find(a=>a.id===el.dataset.refresh);if(a){b.snapshot=snapshot(a);if(b.view_pref==='manual'){b.files=(a.images||[]).map(im=>im.file);}else{delete b.files;b.view_pref=b.view_pref||'auto';}invalidate(s);await save();}}
     if(action==='approve'){const jobs=api.jobs().filter(j=>j.shot_id===s.id&&j.status==='done');const j=jobs.find(j=>j.id===s.selected_job)||jobs.at(-1);if(j){checkpoint();if(api.approve){const approved=await api.approve(s,j);Object.assign(shot(),approved);render();}else{s.selected_job=j.id;s.approved_signature=j.shot_signature||'';s.review='approved';await save();}}}
   }
   document.addEventListener('change',e=>{if(e.target.closest('#film-workspace'))void change(e).catch(err=>api.toast(err.message));});

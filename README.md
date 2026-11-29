@@ -6,7 +6,7 @@ Optional H3 tools: [LightVAE decoder, ColorAnchor, Spectrum and Meridian prerequ
 
 Director can process each chapter as one ordered Continuum sequence. Each scene keeps its own prompt; only the sequence's first starting image is used. Sampling can pause at a progress checkpoint and resume the same render, while model memory remains allocated. Video details also provide a minimal diagnostic report. See [9.3.2 release notes](docs/releases/v9.3.2.md).
 
-The experimental H3 Hybrid video engine and its reference-only 30-second duration have been removed. Video engine now offers MiniMax H3 and H3 Singularity. The Hybrid r48 speed LoRA used by the Draft and Medium presets is unchanged.
+The experimental H3 Hybrid video engine and its reference-only 30-second duration have been removed. Video engine now offers MiniMax H3 and H3 Singularity. Draft and Medium presets use the official Pika H3 Flex speed LoRA (6 steps · lcm).
 
 ### Director: New Video and Continuum children
 

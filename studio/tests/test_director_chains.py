@@ -15,18 +15,17 @@ class DirectorChains(unittest.IsolatedAsyncioTestCase):
                  '_cinema_previous_clip', '_cinema_shot_already_produced'}
         nodes = [n for n in tree.body if getattr(n, 'name', '') in names]
         calls = []
-        async def batch(body):
-            calls.append(('normal', body))
-            return {'jobs': [dict(id='new-' + str(len(calls)), mode='ref', status='queued')]}
         async def seamless(**kw):
             calls.append(('continuum', kw))
-            return {'jobs': [dict(id='cont-' + str(len(calls)), mode='continuum', status='queued',
+            job_id = 'cont-' + str(len(calls))
+            return {'jobs': [dict(id=job_id, mode='continuum', status='queued',
                                   continue_from=kw['parent_job_ids'][0], shot_id=kw['parsed'][0]['id'],
-                                  shot_index=1, continuum_scene_ids=[s['id'] for s in kw['parsed']])]}
+                                  shot_index=1, continuum_scene_ids=[s['id'] for s in kw['parsed']],
+                                  planned_duration=kw['body'].duration * len(kw['parsed']))]}
         async def capabilities(): return {'continuum_ready': True, 'native_tail_ready': True}
         ns = dict(BaseModel=BaseModel, Field=Field, field_validator=field_validator,
                   Any=Any, Optional=Optional, Literal=Literal, HTTPException=HTTPException,
-                  continuum=continuum, batch=batch, _queue_cinema_seamless=seamless,
+                  continuum=continuum, _queue_cinema_seamless=seamless,
                   workflow_capabilities=capabilities, _sage_mode=lambda b: 'disabled',
                   _clip_record=lambda id: {'id': id, 'director_root_id': 'old-root'},
                   _save_jobs=lambda: None, _jobs=[], _gallery=[])
@@ -47,19 +46,22 @@ class DirectorChains(unittest.IsolatedAsyncioTestCase):
     async def test_new_is_normal_and_only_following_continues_use_continuum(self):
         shots = [dict(id=str(i), mode=m, text='Action') for i, m in enumerate(['t2v', 'continue', 'continue', 't2v', 'continue'])]
         ns, calls, result = await self.queue(shots)
-        self.assertEqual([c[0] for c in calls], ['normal', 'continuum', 'normal', 'continuum'])
-        root, child, other, second = result['jobs']
-        self.assertEqual(child['continue_from'], root['id'])
-        self.assertEqual(child['director_parent_id'], root['id'])
-        self.assertEqual(second['director_parent_id'], other['id'])
-        self.assertEqual(calls[1][1]['prompts'], ['1', '2'])
-        self.assertEqual(calls[0][1].steps, 18)
+        self.assertEqual([c[0] for c in calls], ['continuum', 'continuum'])
+        root, other = result['jobs']
+        self.assertEqual(root['continuum_scene_ids'], ['0', '1', '2'])
+        self.assertEqual(root['director_root_id'], root['id'])
+        self.assertIsNone(root['director_parent_id'])
+        self.assertEqual(other['continuum_scene_ids'], ['3', '4'])
+        self.assertEqual(other['director_root_id'], other['id'])
+        self.assertIsNone(other['director_parent_id'])
+        self.assertEqual(calls[0][1]['prompts'], ['0', '1', '2'])
+        self.assertEqual(calls[0][1]['body'].steps, 18)
         self.assertTrue(root['save_continuation_tail'])
-        self.assertEqual(calls[1][1]['body'].continuum_max_chunks, 2)
-        self.assertEqual([j['batch_index'] for j in result['jobs']], [1, 2, 3, 4])
+        self.assertEqual(calls[0][1]['body'].continuum_max_chunks, 2)
+        self.assertEqual([j['batch_index'] for j in result['jobs']], [1, 2])
         ns['_jobs'] = result['jobs']
         self.assertTrue(ns['_cinema_shot_already_produced'](shots[2]))
-        self.assertEqual(ns['_cinema_previous_clip'](shots, '3'), child['id'])
+        self.assertEqual(ns['_cinema_previous_clip'](shots, '3'), root['id'])
         with self.assertRaises(HTTPException) as rejected:
             ns['_cinema_previous_clip'](shots, '2')
         self.assertEqual(rejected.exception.status_code, 409)
@@ -70,6 +72,30 @@ class DirectorChains(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(child['continue_from'], 'previous')
         self.assertEqual(child['director_parent_id'], 'old-root')
         self.assertEqual(len(calls), 1)
+
+    async def test_three_sections_become_one_native_job(self):
+        shots = [
+            dict(id='a', mode='t2v', text='A'),
+            dict(id='b', mode='continue', text='B'),
+            dict(id='c', mode='continue', text='C'),
+        ]
+        _, calls, result = await self.queue(shots)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][1]['prompts'], ['a', 'b', 'c'])
+        self.assertEqual(len(result['jobs']), 1)
+        self.assertEqual(result['jobs'][0]['continuum_scene_ids'], ['a', 'b', 'c'])
+        self.assertEqual(result['jobs'][0]['planned_duration'], 15)
+
+    async def test_two_sections_become_one_ten_second_native_job(self):
+        shots = [
+            dict(id='a', mode='t2v', text='A'),
+            dict(id='b', mode='continue', text='B'),
+        ]
+        _, calls, result = await self.queue(shots)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(result['jobs']), 1)
+        self.assertEqual(result['jobs'][0]['continuum_scene_ids'], ['a', 'b'])
+        self.assertEqual(result['jobs'][0]['planned_duration'], 10)
 
     async def test_invalid_continuation_is_rejected_before_any_root_is_queued(self):
         ns, calls = self.environment()

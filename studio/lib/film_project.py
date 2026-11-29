@@ -14,6 +14,21 @@ def clean_shot(raw):
     out["review"] = raw.get("review") if raw.get("review") in ("draft", "producing", "review", "approved") else "draft"
     if "bindings" in raw:
         out["bindings"] = [copy.deepcopy(b) for b in raw.get("bindings", []) if isinstance(b, dict)]
+    # Preserve Adım Adım Yapım Planlayıcı linkage through every cinema save/load.
+    try:
+        from .build_planner import copy_build_fields
+        copy_build_fields(raw if isinstance(raw, dict) else {}, out)
+    except Exception:
+        for key in (
+            "build_stage_id", "planned_start_state", "planned_end_state",
+            "actual_end_state", "build_part_index", "build_part_count",
+        ):
+            if raw.get(key) not in (None, ""):
+                out[key] = raw.get(key)
+        if "actual_end_accepted" in raw:
+            out["actual_end_accepted"] = bool(raw.get("actual_end_accepted"))
+        if raw.get("actual_end_accepted_at") not in (None, ""):
+            out["actual_end_accepted_at"] = raw.get("actual_end_accepted_at")
     return out
 
 
@@ -24,14 +39,18 @@ def signature(shot):
 
 def resolve(shot, lib, exists, *, check_limit=True):
     """Resolve ONLY explicit selections; snapshots keep historical refs stable."""
+    from lib import character_refs
     assets = {str(a.get("id")): {**a, "kind": k[:-1]} for k in KINDS for a in lib.get(k, [])}
     refs, rows, hits, errors = [], [], [], []
     identities = set()
     owners = {}
-    for binding in shot.get("bindings", []):
-        if not isinstance(binding, dict):
-            errors.append("Invalid asset selection")
-            continue
+    reasons = []
+    # Shot-aware auto / role prefs narrow bindings before collecting files.
+    raw_bindings = [b for b in shot.get("bindings", []) if isinstance(b, dict)]
+    narrowed = character_refs.apply_shot_selections(
+        raw_bindings, lib, shot, str(shot.get("text") or "")
+    ) or raw_bindings
+    for binding in narrowed:
         aid = str(binding.get("asset_id") or "")
         asset = assets.get(aid)
         if not asset:
@@ -45,6 +64,8 @@ def resolve(shot, lib, exists, *, check_limit=True):
             errors.append("Two looks of the same identity are selected: " + asset.get("name", aid))
         identities.add(identity)
         images = asset.get("images") or ([{"file": asset["image"]}] if asset.get("image") else [])
+        if asset.get("kind") in ("character", "creature"):
+            images = character_refs.ensure_view_roles(images)
         files = binding.get("files")
         if files is not None and (not isinstance(files, list) or any(not isinstance(f, str) for f in files)):
             errors.append(asset.get("name", aid) + ": invalid image selection")
@@ -65,6 +86,15 @@ def resolve(shot, lib, exists, *, check_limit=True):
                 images = [{**portrait[0], "reference_role": "face only; identity reference sheet — not the filmed frame; ignore clothing; never show collage panels"},
                           *[{**im, "reference_role": "wardrobe and body appearance only; appearance reference — not the filmed frame; use the separate identity face; never paste sheet layout"} for im in images]]
         hits.append(asset)
+        if binding.get("selection_reason") or binding.get("resolved_view_role"):
+            reasons.append({
+                "asset_id": aid,
+                "asset": asset.get("name"),
+                "files": [im.get("file") for im in images],
+                "view_pref": binding.get("view_pref"),
+                "resolved_view_role": binding.get("resolved_view_role"),
+                "reason": binding.get("selection_reason"),
+            })
         for im in images:
             file = str(im.get("file") or "")
             if not exists(file):
@@ -75,8 +105,11 @@ def resolve(shot, lib, exists, *, check_limit=True):
             if file and file not in refs:
                 refs.append(file)
                 rows.append({**im, "asset": asset})
-    if check_limit and len(refs) > 9:
-        errors.append("At most 9 references can be used in this shot; select fewer.")
+    budget = character_refs.budget_status(
+        len(refs), first_frame=bool(str(shot.get("first_frame_name") or ""))
+    )
+    if check_limit and not budget["ok"]:
+        errors.append(budget["message"] or "At most 9 references can be used in this shot; select fewer.")
     first = str(shot.get("first_frame_name") or "")
     if first and not exists(first):
         errors.append("The approved start frame was not found; upload it again.")
@@ -84,6 +117,9 @@ def resolve(shot, lib, exists, *, check_limit=True):
         errors.append("At most 8 asset references can be used together with a start frame.")
     return {"ref_images": refs, "rows": rows, "hits": hits, "errors": errors,
             "first_frame_name": first,
+            "selection_reasons": reasons,
+            "reference_selection": character_refs.selection_manifest(rows, reasons=reasons),
+            "budget": budget,
             **{"has_" + k[:-1]: any(a.get("kind") == k[:-1] for a in hits) for k in KINDS}}
 
 

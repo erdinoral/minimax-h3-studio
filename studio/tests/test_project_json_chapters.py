@@ -54,6 +54,26 @@ class ProjectJsonChapters(unittest.TestCase):
             {"title": "Sahne 2", "sections": [_section("Act II", "t2v", "B")]}]}, new_film=True)
         self.assertEqual([s["chapter"] for s in result["cinema"]["shots"]], ["Act I", "Act II"])
 
+    def test_round_trip_keeps_director_continuum_groups(self):
+        payload = {"takes": [
+            {"title": "Take 1", "chapter": "Part 1", "sections": [
+                _section("Part 1", "t2v", "A"), _section("Part 1", "continue", "B"), _section("Part 1", "continue", "C")
+            ]},
+            {"title": "Take 2", "chapter": "Part 2", "sections": [
+                _section("Part 2", "t2v", "D"), _section("Part 2", "continue", "E")
+            ]},
+        ]}
+        imported = cinema.import_project_json(payload, new_film=True)["cinema"]
+        exported = cinema.export_project_json()
+        reopened = cinema.import_project_json(exported, new_film=True)["cinema"]
+        for film in (imported, reopened):
+            shots = film["shots"]
+            prompts = [s["text"] for s in shots]
+            takes = continuum.director_takes(shots, prompts, grouping='cuts')
+            self.assertEqual([len(s) for s, _ in takes], [3, 2])
+            self.assertEqual([s[0]["mode"] for s, _ in takes], ["t2v", "t2v"])
+            self.assertEqual([s[1]["mode"] for s, _ in takes], ["continue", "continue"])
+
     def test_merge_into_empty_tail_card_keeps_json_chapter(self):
         cinema.save({"shots": [{"id": "blank", "chapter": "Bölüm 1", "text": "", "mode": "t2v"}],
                      "chapters": ["Bölüm 1"]})

@@ -25,6 +25,8 @@ module.exports = {
       "download/lora-erosmax.js",
       "download/lora-turbo6.js",
       "download/lora-turbov4.js",
+      "download/lora-pika-flex.js",
+      "download/lora-licon-vbvr.js",
       "download/lora-realism.js",
       "download/lora-cinematic.js",
       "download/lora-better-motion.js",
@@ -56,6 +58,8 @@ module.exports = {
       loraErosmax: info.exists("app/models/loras/minimax_h3_fl2v_turbo_4step_v1.0_768p_10ErosMax_beta1_pruned_compat_v001_T8.safetensors"),
       loraTurbo6: info.exists("app/models/loras/minimax_h3_turbo_6step_ema_fl2va_pruned.safetensors"),
       loraTurboV4: info.exists("app/models/loras/minimax_h3_turbo_v4_step600_ema.safetensors"),
+      loraPikaFlex: info.exists("app/models/loras/pika_h3_flex_fl2va_comfy_bf16.safetensors") && info.exists("app/models/loras/pika_h3_flex_ref2va_comfy_bf16.safetensors"),
+      loraLiconVbvr: info.exists("app/models/loras/H3-Licon-VBVR-I2V-V2.safetensors") || info.exists("app/models/loras/H3-Licon-VBVR-I2V.safetensors"),
       loraRealism: info.exists("app/models/loras/h3-realism-people-t2v-i2v-r2v.safetensors"),
       loraCinematic: info.exists("app/models/loras/minimax_h3_cinematic_look_v01.safetensors"),
       loraBetterMotion: info.exists("app/models/loras/mvmt_h3_lora_v1_500.safetensors"),
@@ -205,6 +209,22 @@ module.exports = {
           icon: "fa-solid fa-download",
           text: "H3 Turbo v4 EMA LoRA (~0.7GB)",
           href: "download/lora-turbov4.js",
+          mode: "refresh"
+        })
+      }
+      if (!has.loraPikaFlex) {
+        downloads.push({
+          icon: "fa-solid fa-download",
+          text: "Pika H3 Flex LoRA — 6-step FL2VA + Ref2VA (~3.9GB)",
+          href: "download/lora-pika-flex.js",
+          mode: "refresh"
+        })
+      }
+      if (!has.loraLiconVbvr) {
+        downloads.push({
+          icon: "fa-solid fa-download",
+          text: "Licon VBVR V2 LoRA — I2V consistency (~142MB)",
+          href: "download/lora-licon-vbvr.js",
           mode: "refresh"
         })
       }

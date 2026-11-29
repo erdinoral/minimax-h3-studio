@@ -10,7 +10,7 @@ Recent ready URLs were Studio `http://127.0.0.1:42003` and ComfyUI `http://127.0
 
 ## Presets and limits
 
-When the user says Taslak, use the actual complete draft preset, including its speed LoRA. Recorded video drafts used eight steps, LightX2V Hybrid r48 at 1.0 and roughly 480p, with dimensions depending on source aspect. Read the current preset implementation/catalog rather than reducing only the step count. Confirm effective Spectrum/Sparse/Sage settings; configured is not the same as runtime verified.
+When the user says Taslak, use the actual complete draft preset, including its speed LoRA. Current drafts use six steps, Pika H3 Flex at 1.0 with the `lcm` sampler, and roughly 480p, with dimensions depending on source aspect. Read the current preset implementation/catalog rather than reducing only the step count. Confirm effective Spectrum/Sparse/Sage settings; configured is not the same as runtime verified.
 
 For quality video, use the requested quality profile and remove the draft speed adapter when that profile requires it. Content/style adapters are independent choices. Do not claim that every use above eight steps necessarily pixelates: a distilled adapter is tuned for a sampling recipe, and changing steps, scheduler or stacking adapters can change quality. Diagnose with controlled tests, not a universal step rule.
 

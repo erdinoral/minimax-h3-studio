@@ -6,9 +6,9 @@
       : "A visual music video sequence. Preserve scene geography, lighting and screen direction. No on-screen performer.";
     const prompt = [
       hasPerformer ? "<Picture 1> is the performer and defines their identity, hair and clothing." : sectionPrefix,
-      singing && mode === "continuum" ? "The driving audio is the exact song interval for this scene. The performer sings its vocal syllables and pauses in sync with the advancing audio timeline. Do not restart the song in later sections. No speech or subtitles." : mode === "normal" ? (hasPerformer ? "<Audio 1> is the exact song excerpt the performer is singing." : "<Audio 1> is the soundtrack reference for the scene's mood and rhythm.") : "Visual music video sequence. No speech, text or subtitles.",
-      hasPerformer && mode === "normal" ? "One continuous shot. Match the mouth movements to the sung syllables and pauses in <Audio 1> from the first frame." : context,
-      "No spoken dialogue or subtitles.", styleHint,
+      singing && mode === "continuum" ? "The driving audio is the exact song interval for this scene. The performer sings its vocal syllables and pauses in sync with the advancing audio timeline. Do not restart the song in later sections. No speech or subtitles." : mode === "normal" ? (hasPerformer && singing ? "<Audio 1> is the exact song excerpt the performer is singing." : "<Audio 1> is the soundtrack reference for the scene's mood and rhythm.") : "Visual music video sequence. No speech, text or subtitles.",
+      hasPerformer && singing && mode === "normal" ? "One continuous shot. Match the mouth movements to the sung syllables and pauses in <Audio 1> from the first frame." : context,
+      !singing && hasPerformer ? "Keep lips gently closed and the jaw relaxed throughout. Quiet natural breathing through the nose, occasional blinking. No singing, lip-sync, speech or rhythmic mouth movements." : "No spoken dialogue or subtitles.", styleHint,
       direction ? `Scene direction: ${direction}` : hasPerformer ? "A cinematic live performance on a dark stage with soft colored light." : "Cinematic scenery with atmospheric lighting and subtle environmental movement.",
     ].join(" ");
     return { prompt, sectionPrefix, context };
@@ -227,6 +227,7 @@
   let busy = false;
   let sourceUrl;
   let characterUrl;
+  let characterFiles = [];
   let lastJob;
   let resultJob;
   let musicJobs = [];
@@ -334,13 +335,22 @@
   function showStageProgress(job) {
     const box = $("progress");
     if (!box) return;
-    box.hidden = !job;
-    if (!job) return;
-    const percent = job.status === "done" ? 100 : Math.min(99, Math.max(0, Math.round(Number(job.progress) || 0)));
+    box.hidden = false;
+    $("progress-track").parentElement.hidden = !job;
+    if (!job) {
+      $("progress-fill").style.width = '0%';
+      $("progress-pct").textContent = '0%';
+      $("progress-track").setAttribute('aria-valuenow', '0');
+      $("progress-label").textContent = window.h3Lang?.() === 'tr' ? 'Hazır' : 'Ready';
+      box.dataset.status = 'idle';
+      return;
+    }
+    const bar = job.status === 'running' && window.H3ProductionBar ? window.H3ProductionBar(job) : null;
+    const percent = job.status === "done" ? 100 : Math.min(100, Math.max(0, Math.round(Number(bar?.pct ?? job.progress) || 0)));
     $("progress-fill").style.width = `${percent}%`;
     $("progress-pct").textContent = `${percent}%`;
     $("progress-track").setAttribute("aria-valuenow", String(percent));
-    $("progress-label").textContent = job.error || job.progress_label || (job.status === "queued" ? strings().queued : strings().rendering);
+    $("progress-label").textContent = job.error || bar?.label || job.progress_label || (job.status === "queued" ? strings().queued : strings().rendering);
     box.dataset.status = job.status;
   }
 
@@ -504,6 +514,12 @@
   });
   $("character").addEventListener("change", () => {
     if (characterUrl) URL.revokeObjectURL(characterUrl);
+    if (!restoringWorkspace) {
+      const additions = [...$("character").files];
+      for (const file of additions) if (!characterFiles.some(f => f.name === file.name && f.size === file.size && f.lastModified === file.lastModified)) characterFiles.push(file);
+      characterFiles = characterFiles.slice(0, 8);
+      const transfer = new DataTransfer(); characterFiles.forEach(f => transfer.items.add(f)); $("character").files = transfer.files;
+    } else characterFiles = [...$("character").files];
     const file = $("character").files[0];
     characterUrl = file ? URL.createObjectURL(file) : undefined;
     const preview = $("character-preview");
@@ -619,7 +635,6 @@
   }
 
   function finish(key, detail) {
-    busy = false;
     showStatus(key, detail);
     if (key === "failed" || key === "cancelled") showStageProgress({ status: key, progress: 0, error: detail || strings()[key] });
     refreshStage();
@@ -627,8 +642,10 @@
   }
 
   async function watch(job, failures = 0) {
+    if (lastJob?.id !== job.id) return;
     try {
       const result = await request(`/api/jobs/${encodeURIComponent(job.id)}`);
+      if (lastJob?.id !== job.id) return;
       updateMusicQueueJob(result);
       if (result.status === "done" && result.output?.url) {
         resultJob = { ...job, output_url: result.output.url };
@@ -657,6 +674,13 @@
     }
   }
 
+  async function musicPresetLora() {
+    if (preset === 'draft') return window.H3MusicProduction.speedLora();
+    await request('/api/h3-acceleration', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ spectrum_enabled: true, sparse_enabled: true, sage_enabled: true }) });
+    return { lora_name: '', lora_strengths: {} };
+  }
+
   async function generatePerformance(event) {
     event?.preventDefault();
     if (busy || rewriting || !hasAudio() || !form.reportValidity()) return;
@@ -682,30 +706,33 @@
     showStatus("uploading");
     editTimeline?.setSubmitting(true);
     try {
-      const lora = preset === "high" ? { lora_name: "", lora_strengths: {} } : await window.H3MusicProduction.speedLora();
+      const lora = await musicPresetLora();
       const singing = $("sing").checked;
       if (singing && productionMode === 'continuum' && !continuumSongAudio) throw Error('Şarkı desteği için kuyruk bittikten sonra Studio yeniden başlatılmalı.');
       const guidedAudio = productionMode === "normal" || singing;
       const audio = await upload("/api/refs/upload-audio", song,
         guidedAudio ? { start: offset, end: offset + duration } : {});
-      const image = character ? await upload("/api/refs/upload", character) : null;
+      const images = [];
+      for (const file of $("character").files) images.push(await upload("/api/refs/upload", file));
+      const image = images[0] || null;
       const styleHint = window.H3MusicProduction.styleHint(style);
       const visual = musicVisualPrompt(Boolean(image), productionMode, styleHint, direction, singing);
-      const prompt = visual.prompt;
+      const bindings = images.slice(1).map((_, i) => `<Picture ${i + 2}> defines a separate character ${i + 2}; preserve their own face and clothing, do not blend identities.`).join(' ');
+      const prompt = bindings + ' ' + visual.prompt;
       const musicMetadata = {
         song_name: song.name, start_sec: offset, duration_sec: duration,
         audio_file: audio.filename, audio_offset: guidedAudio ? 0 : offset,
       };
       const payload = {
-          mode: image || productionMode === "normal" ? "ref" : "t2v", ref_images: image ? [image.name] : [],
+          mode: image || productionMode === "normal" ? "ref" : "t2v", ref_images: images.map(image => image.name),
           ...(productionMode === "normal"
             ? { scene_audio_file: audio.filename, scene_audio_mode: "reference" }
             : { continuation_method: "continuum", continuum_chunks: sectionCount(),
                 continuum_segment_prompts: promptLayout === "single" ? Array(sectionCount()).fill(prompt)
                   : [prompt, ...[...sections.querySelectorAll("textarea")].map(node =>
-                    visual.sectionPrefix + styleHint + ". " + node.value.trim())],
+                    bindings + " " + visual.sectionPrefix + (!singing ? "Keep lips gently closed, jaw relaxed. No singing, speech or lip-sync. " : "") + styleHint + ". " + node.value.trim())],
                 continuum_context: $("context").value.trim() || visual.context,
-                continuum_continuity: $("continuity").value, continuum_extendable: $("extendable").checked }),
+                continuum_continuity: $("continuity").value, continuum_extendable: preset === "draft" && $("extendable").checked }),
           ...(singing ? { scene_audio_file: audio.filename, scene_audio_mode: "reference" } : {}),
           prompt, duration: chunkDuration, quality: $("quality").value, aspect,
           steps: Number($("steps").value), seed: Number($("seed").value),
@@ -722,9 +749,12 @@
       updateMusicQueueJob({ ...job, music_video: musicMetadata });
       try { sessionStorage.setItem("h3.musicVideoJob", JSON.stringify(lastJob)); } catch {}
       scheduleWorkspaceSave();
-      await watch(lastJob);
+      busy = false;
+      updateForm();
+      void watch(lastJob);
       return true;
     } catch (error) {
+      busy = false;
       editTimeline?.setSubmitting(false);
       finish("failed", error.message);
       return false;
@@ -732,6 +762,7 @@
   }
   form.addEventListener("submit", generatePerformance);
   $("remove-character").addEventListener("click", () => {
+    characterFiles = [];
     $("character").value = "";
     $("character").dispatchEvent(new Event("change", { bubbles: true }));
   });
@@ -802,6 +833,7 @@
     return {
       edit_timeline: { tracks: { ...timelineBanks, [timelineSongKey]: editTimeline?.snapshot() } },
       version: 2, project_id: projectId, project_name: $("project-name").value,
+      characters: await Promise.all([...$("character").files].map(projectAsset)),
       song, character, position: source.currentTime || 0,
       settings: { preset, aspect, style, chunk_duration: chunkDuration, production_mode: productionMode, singing: $("sing").checked,
         prompt_layout: promptLayout, quality: $("quality").value, steps: $("steps").value, seed: $("seed").value,
@@ -828,7 +860,17 @@
     try {
       const state = await captureWorkspace();
       if (restoringWorkspace || version !== workspaceVersion) return;
-      await persistWorkspace("draft", state, state.project_name || state.song?.filename || "Music video");
+      if (state.song || state.character || state.direction || projectId) {
+        const created = !projectId;
+        const id = projectId || crypto.randomUUID().replaceAll('-', '').slice(0, 12);
+        const name = $("project-name").value.trim() || await nextFilmName();
+        if (restoringWorkspace || version !== workspaceVersion) return;
+        state.project_id = id; state.project_name = name;
+        await persistWorkspace(id, state, name);
+        projectId = id; $("project-name").value = name;
+        if (created) await loadProjectList();
+      }
+      await persistWorkspace("draft", state, state.project_name || "Yeni kayıt");
       if (version === workspaceVersion) $("project-status").textContent = strings().projectAutosaved;
     } catch (error) {
       $("project-status").textContent = error.message;
@@ -901,7 +943,13 @@
       markChoice($("styles"), "[data-style]", style, "style");
       markChoice($("aspects"), "[data-aspect]", aspect, "aspect");
       timelineBanks = state.edit_timeline?.tracks || {};
-      await Promise.all([restoreProjectAsset(state.song, $("song")), restoreProjectAsset(state.character, $("character"))]);
+      await restoreProjectAsset(state.song, $("song"));
+      const transfer = new DataTransfer();
+      for (const asset of (state.characters || (state.character ? [state.character] : []))) {
+        const input = document.createElement('input'); input.type = 'file';
+        await restoreProjectAsset(asset, input); if (input.files[0]) transfer.items.add(input.files[0]);
+      }
+      $("character").files = transfer.files;
       if (state.song) {
         await new Promise(resolve => {
           const finish = () => {
@@ -965,7 +1013,7 @@
         const job = await request(`/api/jobs/${encodeURIComponent(lastJob.id)}`);
         updateMusicQueueJob(job);
         if (["queued", "running"].includes(job.status)) {
-          busy = true;
+          busy = false;
           updateForm();
           void watch(lastJob);
         }
@@ -983,7 +1031,7 @@
       if (draft) await restoreWorkspace(draft);
       else {
         try { lastJob = JSON.parse(sessionStorage.getItem("h3.musicVideoJob") || "null"); } catch {}
-        if (lastJob?.id && lastJob.audio) { busy = true; void watch(lastJob); }
+        if (lastJob?.id && lastJob.audio) { void watch(lastJob); }
       }
       $("project-status").textContent = draft ? strings().projectAutosaved : "";
     } catch (error) { $("project-status").textContent = error.message; }
@@ -999,9 +1047,35 @@
   source.addEventListener("seeked", scheduleWorkspaceSave);
   video.addEventListener("pause", scheduleWorkspaceSave);
   video.addEventListener("seeked", scheduleWorkspaceSave);
+  async function nextFilmName() {
+    const data = await request('/api/music-workspace/projects');
+    const names = new Set(data.projects.map(p => p.name));
+    let number = 1; while (names.has(`Film ${number}`)) number++;
+    return `Film ${number}`;
+  }
   $("project-select").addEventListener("change", async () => {
     const id = $("project-select").value;
-    if (!id) { projectId = ""; scheduleWorkspaceSave(); return; }
+    if (!id) {
+      restoringWorkspace = true; ++workspaceVersion; clearTimeout(draftTimer); updateForm();
+      try {
+        await saveChain;
+        const previous = await captureWorkspace();
+        if (previous.song || previous.character || previous.direction || projectId) {
+          const previousId = projectId || crypto.randomUUID().replaceAll('-', '').slice(0, 12);
+          const name = $("project-name").value.trim() || await nextFilmName();
+          previous.project_id = previousId; previous.project_name = name;
+          await persistWorkspace(previousId, previous, name);
+        }
+        const state = { version: 2, project_id: '', project_name: '', settings: {},
+          song: null, character: null, edit_timeline: { tracks: {} }, lyrics: '', direction: '', sections: [],
+          timeline_view: 'edit', stage_view: 'workspace', last_job: null, result: null };
+        await restoreWorkspace({ id: 'draft', name: '', state });
+        await persistWorkspace('draft', state, 'Yeni kayıt');
+        await loadProjectList();
+      } catch (error) { $("project-status").textContent = error.message; }
+      finally { restoringWorkspace = false; updateForm(); }
+      return;
+    }
     restoringWorkspace = true;
     ++workspaceVersion;
     clearTimeout(draftTimer);
@@ -1027,7 +1101,7 @@
       await saveChain;
       const state = await captureWorkspace();
       const id = projectId || crypto.randomUUID().replaceAll("-", "").slice(0, 12);
-      const name = $("project-name").value.trim() || state.song?.filename || "Music video";
+      const name = $("project-name").value.trim() || await nextFilmName();
       state.project_id = id;
       state.project_name = name;
       await persistWorkspace(id, state, name);
@@ -1074,8 +1148,7 @@
 
   function renderMusicQueue() {
     editTimeline?.update(musicJobs);
-    const active = musicJobs.find(job => job.status === "running") || musicJobs.find(job => job.status === "queued")
-      || musicJobs.find(job => job.id === lastJob?.id);
+    const active = musicJobs.find(job => job.status === "running") || musicJobs.find(job => job.status === "queued");
     showStageProgress(active);
     const holder = $("queue-list");
     if (!holder) return;
@@ -1187,7 +1260,7 @@
     $("play").parentElement.setAttribute("aria-label", tr ? "Şarkı oynatıcısı" : "Song player");
     $("mode-hint").textContent = hasAudio() && nextStart() + duration > source.duration + .001
       ? copy.remainingAudio : `${tr ? "Sonraki sahne" : "Next scene"}: ${timestamp(nextStart())} – ${timestamp(nextStart() + duration)}. ` + ($("sing").checked ? (tr ? 'Bu aralıktaki şarkı sesi üretimi yönlendirir. Dudak senkronu deneysel; sonucu kontrol et.' : 'This song interval drives generation. Lip sync is experimental; review the result.') : productionMode === "normal" ? copy.normalHint : copy.continuumHint);
-    $("preset-summary").textContent = `${$("quality").value}p · ${$("steps").value} ${copy.steps.toLowerCase()}${preset !== "high" ? " · Hybrid r48 LoRA" : ""}`;
+    $("preset-summary").textContent = `${$("quality").value}p · ${$("steps").value} ${copy.steps.toLowerCase()}${preset === "draft" ? " · Pika Flex" : " · LoRA yok"}`;
     const perSection = productionMode === "continuum" && promptLayout === "sections";
     $("continuum-settings").hidden = productionMode !== "continuum";
     $("continuum-state").textContent = productionMode === "continuum" ? "ON" : "OFF";
@@ -1224,7 +1297,8 @@
   for (const button of presetOptions) button.addEventListener("click", () => {
     preset = button.dataset.preset;
     $("quality").value = ({ draft: "480", medium: "736", high: "1088" })[preset];
-    $("steps").value = preset === "high" ? "18" : "8";
+    $("steps").value = ({ draft: "6", medium: "14", high: "20" })[preset];
+    if (preset !== "draft") $("extendable").checked = false;
     updateForm();
   });
   for (const button of $("aspects").querySelectorAll("[data-aspect]")) {
@@ -1693,12 +1767,13 @@
       busy = true; updateForm();
       try {
         const audio = await upload("/api/refs/upload-audio", song, guidedAudio ? { start: scene.start, end: scene.start + renderDuration } : {});
-        const lora = preset === 'high' ? { lora_name: '', lora_strengths: {} } : await window.H3MusicProduction.speedLora();
+        const lora = await musicPresetLora();
         Object.assign(payload, {
           quality: $("quality").value, steps: Number($("steps").value), aspect,
           seed: Number($("seed").value), sampler: 'res_multistep', scheduler: 'simple',
           ...lora,
         });
+        if (preset !== "draft" && isContinuum) payload.continuum_extendable = false;
         // Older saved requests must not override the newly selected preset.
         delete payload.lora_id;
         delete payload.lora_strength;
@@ -1720,8 +1795,9 @@
         editTimeline.register(job, { prompt: payload.prompt, request: payload, replacePrevious: true }, scene.id);
         lastJob = { id: job.id, audio: audio.url, offset: scene.start, audioOffset: guidedAudio ? 0 : scene.start };
         musicJobRecords[job.id] = { ...lastJob, song_name: song.name, duration_sec: renderDuration };
-        updateMusicQueueJob(job); scheduleWorkspaceSave(); void watch(lastJob);
-      } catch (error) { finish("failed", error.message); throw error; }
+        updateMusicQueueJob(job); scheduleWorkspaceSave();
+        busy = false; updateForm(); void watch(lastJob);
+      } catch (error) { busy = false; finish("failed", error.message); throw error; }
     },
     async export(clips) {
       const song = await projectAsset($("song").files[0]); if (!song) throw Error("Choose a song first.");
@@ -1732,10 +1808,18 @@
   const songCard = $("song").closest('.studio-upload-card');
   const songRemove = document.createElement('button'); songRemove.type = 'button'; songRemove.className = 'music-song-remove'; songRemove.textContent = '×'; songRemove.setAttribute('aria-label', 'Şarkıyı kaldır'); songCard.append(songRemove);
   songRemove.addEventListener('click', () => { $("song").value = ''; $("song").dispatchEvent(new Event('change')); });
-  const assetThumb = document.createElement('img'); assetThumb.className = 'music-asset-thumb'; assetThumb.alt = 'Yüklenen görsel'; $("character").closest('.studio-upload-card').append(assetThumb);
+  const assetThumb = document.createElement('div'); assetThumb.className = 'music-character-gallery'; $("character").closest('.studio-upload-card').append(assetThumb);
   function refreshUploads() {
     const loaded = Boolean($("song").files.length); songCard.classList.toggle('has-song', loaded); songRemove.hidden = !loaded;
-    assetThumb.hidden = !characterUrl; if (characterUrl) assetThumb.src = characterUrl;
+    for (const img of assetThumb.querySelectorAll('img')) URL.revokeObjectURL(img.src);
+    assetThumb.replaceChildren();
+    [...$("character").files].forEach((file, index) => {
+      const card = document.createElement('div'); const img = document.createElement('img'); img.className = 'music-asset-thumb'; img.src = URL.createObjectURL(file); img.alt = `Picture ${index + 1}: ${file.name}`;
+      const label = document.createElement('small'); label.textContent = `Picture ${index + 1} · ${file.name}`;
+      const remove = document.createElement('button'); remove.type = 'button'; remove.textContent = '×'; remove.setAttribute('aria-label', `Remove Picture ${index + 1}`);
+      remove.onclick = () => { characterFiles.splice(index, 1); const transfer = new DataTransfer(); characterFiles.forEach(f => transfer.items.add(f)); $("character").files = transfer.files; $("character").dispatchEvent(new Event('change', {bubbles:true})); };
+      card.append(img, label, remove); assetThumb.append(card);
+    });
   }
   new MutationObserver(refreshUploads).observe($("song-name"), {childList:true,subtree:true});
   $("song").addEventListener('change', refreshUploads); $("character").addEventListener('change', refreshUploads); refreshUploads();

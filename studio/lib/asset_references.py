@@ -1,7 +1,7 @@
 """One ordered reference plan shared by Scene and Director."""
 from pathlib import Path
 import re
-from . import cinema, film_project
+from . import character_refs, cinema, film_project
 
 
 def _fit_automatic_views(rows, automatic_ids, fixed_files, limit):
@@ -15,7 +15,7 @@ def _fit_automatic_views(rows, automatic_ids, fixed_files, limit):
         groups = {}
         for row in selected:
             asset_id = (row.get("asset") or {}).get("id")
-            key = (asset_id, row.get("reference_role", ""))
+            key = (asset_id, row.get("view_role") or row.get("reference_role", ""))
             groups.setdefault(key, []).append(row)
         candidates = [group for (aid, _), group in groups.items()
                       if aid in automatic_ids and len(group) > 1
@@ -28,32 +28,64 @@ def _fit_automatic_views(rows, automatic_ids, fixed_files, limit):
         if not removable:
             removable = [r for r in group if r["file"] not in fixed_files]
         ordinary = [r for r in removable if not re.search(
-            r"portrait|face|front", r["file"] + " " + str(r.get("name", "")), re.I)]
+            r"portrait|face|front|face_close|front_full",
+            r["file"] + " " + str(r.get("name", "")) + " " + str(r.get("view_role", "")),
+            re.I,
+        )]
         selected.remove((ordinary or removable)[-1])
     return selected
 
 
-def resolve(text, bindings, lib, exists, existing=(), continuation=False):
+def resolve(text, bindings, lib, exists, existing=(), continuation=False, shot=None):
     existing = tuple(existing)
     automatic_ids = set()
     fixed_files = set(existing)
+    selection_reasons = []
+    reference_selection = None
+    budget = None
     if bindings is not None:
-        result = film_project.resolve({"bindings": bindings}, lib, exists, check_limit=False)
+        # Apply shot-aware auto/role narrowing before film_project.resolve
+        narrowed = character_refs.apply_shot_selections(bindings, lib, shot, text) or bindings
+        result = film_project.resolve(
+            {**(shot or {}), "bindings": narrowed, "text": text or (shot or {}).get("text") or ""},
+            lib, exists, check_limit=False,
+        )
         if result["errors"]:
             raise ValueError("; ".join(result["errors"]))
         hits, rows = result["hits"], result["rows"]
-        automatic_ids = {b.get("asset_id") for b in bindings if b.get("files") is None}
-        fixed_files.update(f for b in bindings for f in (b.get("files") or []))
+        selection_reasons = result.get("selection_reasons") or []
+        reference_selection = result.get("reference_selection")
+        budget = result.get("budget")
+        automatic_ids = {
+            b.get("asset_id") for b in narrowed
+            if b.get("files") is None or str(b.get("view_pref") or "") in (*character_refs.VIEW_PREFS, "")
+        }
+        # Only treat multi-file manual picks as fixed (do not protect auto-narrowed singles from budget fit).
+        for b in narrowed:
+            files = b.get("files") or []
+            pref = str(b.get("view_pref") or "")
+            if files and pref not in character_refs.VIEW_PREFS and b.get("selection_reason") == "manual_files":
+                fixed_files.update(files)
+            elif files and pref not in character_refs.VIEW_PREFS and len(files) > 1:
+                fixed_files.update(files)
     else:
         hits = cinema.match_prompt(text, lib)
-        rows = [{**im, "asset": asset} for asset in hits
-                for im in cinema.mentioned_images(text, asset)]
-        missing = [a.get("name", "Asset") for a in hits if not cinema.mentioned_images(text, a)]
+        rows = []
+        for asset in hits:
+            chosen = character_refs.select_mentioned_images(text, asset, shot)
+            if not chosen:
+                # Fall back to legacy mention helper for non-character edge cases
+                chosen = cinema.mentioned_images(text, asset)
+            for im in chosen:
+                rows.append({**im, "asset": asset})
+        missing = [a.get("name", "Asset") for a in hits if not (
+            character_refs.select_mentioned_images(text, a, shot) or cinema.mentioned_images(text, a)
+        )]
         if missing:
             raise ValueError("Reference image is missing: " + ", ".join(missing))
         for asset in hits:
             if any(cinema._hit_token(text, im.get("name") or "") for im in asset.get("images", [])):
-                fixed_files.update(im["file"] for im in cinema.mentioned_images(text, asset))
+                fixed_files.update(im["file"] for im in (character_refs.select_mentioned_images(text, asset, shot) or cinema.mentioned_images(text, asset)))
             else:
                 automatic_ids.add(asset.get("id"))
     ordered = []
@@ -75,12 +107,18 @@ def resolve(text, bindings, lib, exists, existing=(), continuation=False):
     limit = 8 if continuation else 9
     if len(ordered) > limit and not re.search(r"<Picture\s+\d+>", text, re.I):
         ordered = _fit_automatic_views(ordered, automatic_ids, fixed_files, limit)
+    budget = budget or character_refs.budget_status(len(ordered), continuation=continuation)
     if len(ordered) > limit:
-        raise ValueError(f"At most {limit} references can be used in this shot; select fewer.")
+        raise ValueError(budget.get("message") or f"At most {limit} references can be used in this shot; select fewer.")
     if any(int(n) < 1 or int(n) > len(ordered) for n in re.findall(r"<Picture\s+(\d+)>", text, re.I)):
         raise ValueError("A Picture number in the prompt is not in the selected reference list")
+    if reference_selection is None:
+        reference_selection = character_refs.selection_manifest(ordered, reasons=selection_reasons)
     return {"prompt": text, "rows": ordered, "ref_images": [r["file"] for r in ordered],
             "hits": hits, "lora_id": "", "lora_strength": None,
+            "selection_reasons": selection_reasons,
+            "reference_selection": reference_selection,
+            "budget": {**budget, "count": len(ordered)},
             **{"has_" + k[:-1]: any(a.get("kind") == k[:-1] for a in hits) for k in film_project.KINDS}}
 
 

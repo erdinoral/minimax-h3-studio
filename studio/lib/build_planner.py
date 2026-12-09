@@ -48,7 +48,7 @@ TEMPLATES: dict[str, dict[str, Any]] = {
         "sources": [
             "Corning Museum of Glass — small cup with two handles process (gather, transfer, mouth, handles, anneal)",
             "Corning Museum of Glass — pitcher object reference for spout and handle attachment",
-            "studio/skills/.../process-contract.md (handmade raw-to-finished)",
+            "studio/skills/h3-studio-production/references/craft-process.md (handmade raw-to-finished)",
         ],
         "critical_stages": [
             {"id": "prep", "title": "Prepare raw glass", "keywords": ("cullet", "raw glass", "ham cam", "prepare")},

@@ -2,6 +2,12 @@
 
 Optional H3 tools: [LightVAE decoder, ColorAnchor, Spectrum and Meridian prerequisites](studio/docs/OPTIONAL_H3_EXTRAS.md).
 
+## Update #2
+
+Character cards send the separate face still with the body view and lock that face. A famous or generic version of the name does not replace the person in the picture. Motion **Character / Object** can scan the source and lock one character, the same way Face Swap locks one face. The music workspace keeps playing after the song ends, without audio, and MP4 export includes every scene; the tail after the song is silent. Gallery clips can be upscaled. The music workspace also has drag reordering, a confirmed remove button, and fullscreen playback.
+
+Update through Pinokio. Restart Studio when the queue is empty, then reload the browser. Existing projects and outputs stay.
+
 ## 9.3.2 — Chapter sequences and render pause
 
 Director can process each chapter as one ordered Continuum sequence. Each scene keeps its own prompt; only the sequence's first starting image is used. Sampling can pause at a progress checkpoint and resume the same render, while model memory remains allocated. Video details also provide a minimal diagnostic report. See [9.3.2 release notes](docs/releases/v9.3.2.md).

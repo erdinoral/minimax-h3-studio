@@ -29,6 +29,8 @@
     continueImages: [],
     faceImages: [],
     v2vVideos: [], // { name, url }
+    faceLock: null,
+    characterLock: null,
     v2vImages: [],
     v2vKind: "motion", // "motion" | "swap"
     storyboardImages: [],
@@ -1315,6 +1317,7 @@
       });
     if (typeof keepLoraApplied === "function") keepLoraApplied();
     if (typeof syncProjectChips === "function") syncProjectChips();
+    if (typeof syncV2vDuration === "function") syncV2vDuration();
   }
 
   // Official H3 sizes (ResolutionSelector, multiple of 32). Six practical MP tiers.
@@ -1439,8 +1442,7 @@
     if (typeof keepLoraApplied === "function") keepLoraApplied();
   }
 
-  // Motion Transfer has no duration choice: the output is as long as the reference video.
-  // A drawing has no reference video, so the sketch source keeps the normal duration chips.
+  // Motion stays in 5 s parts. A single 15 s pass shuts Comfy down on this GPU.
   function syncV2vDuration() {
     syncMotionRefPreview();
     const v2v = state.produceMode === "v2v" && window.h3MotionSource?.() !== "sketch";
@@ -1452,14 +1454,14 @@
     if (!v2v) return;
     const sec = Number(state.v2vVideos[0]?.seconds) || 0;
     if (!sec) {
-      note.textContent = tt("v2v.durationAuto");
+      note.textContent = tt("v2v.durationSeam");
       return;
     }
-    // Mirrors the server plan: 5 s parts, a tail under 1 s joins the previous part.
-    const frames = Math.round(Math.min(sec, 30) * 24);
+    const frames = Math.round(Math.min(sec, 60) * 24);
     let parts = Math.ceil(frames / 120);
     if (parts > 1 && frames - (parts - 1) * 120 < 24) parts -= 1;
-    note.textContent = tf("v2v.durationFromVideo", { sec: Math.min(sec, 30).toFixed(1), n: String(parts) });
+    const out = (parts * 124 / 24).toFixed(2);
+    note.textContent = tf("v2v.durationSeamFromVideo", { sec: Math.min(sec, 60).toFixed(1), out, n: String(parts) });
   }
   document.addEventListener("h3-motion-source", () => syncV2vDuration());
 
@@ -1788,9 +1790,11 @@
     const onListChange = (list) => {
       onFilePickListEmpty(gridId, list);
       syncV2vDuration();
+      if (gridId === "v2v-video-thumbs") { void scanFaceLock(); void scanCharacterLock(); }
     };
     renderNamedThumbs(targetList, gridId, (i) => `Video ${i + 1}`, onListChange);
     syncV2vDuration();
+    if (gridId === "v2v-video-thumbs") { void scanFaceLock(); void scanCharacterLock(); }
     tToast("toast.videosReady", { n: String(targetList.length) });
   }
 
@@ -1806,9 +1810,11 @@
     const onListChange = (list) => {
       onFilePickListEmpty("v2v-video-thumbs", list);
       syncV2vDuration();
+      void scanFaceLock(); void scanCharacterLock();
     };
     renderNamedThumbs(state.v2vVideos, "v2v-video-thumbs", () => "Robot", onListChange);
     syncV2vDuration();
+    void scanFaceLock(); void scanCharacterLock();
     toast(tf("motion.takeReady", { sec: (Number(data.seconds) || 0).toFixed(1) }));
   };
 
@@ -3191,7 +3197,7 @@
     if (s.camera_framing) parts.push("Framing: " + s.camera_framing + ".");
     if (s.camera_angle) parts.push("Viewpoint: " + s.camera_angle + ".");
     if (s.camera_movement) {
-      const motion = s.camera_movement === "static" ? "The camera holds a static shot" : "The camera " + ({"push in":"pushes in","pull out":"pulls out","zoom in":"zooms in","zoom out":"zooms out","pan left":"pans left","pan right":"pans right","tilt up":"tilts up","tilt down":"tilts down","truck left":"trucks left","truck right":"trucks right","pedestal up":"pedestals up","pedestal down":"pedestals down","arc":"arcs","tracking":"tracks"}[s.camera_movement] || s.camera_movement);
+      const motion = s.camera_movement === "static" ? "The camera holds a static shot" : "The camera " + ({"push in":"pushes in","pull out":"pulls out","zoom in":"zooms in","zoom out":"zooms out","pan left":"pans left","pan right":"pans right","tilt up":"tilts up","tilt down":"tilts down","truck left":"trucks left","truck right":"trucks right","pedestal up":"pedestals up","pedestal down":"pedestals down","arc":"arcs","tracking":"tracks","handheld":"moves with a slight handheld shake"}[s.camera_movement] || s.camera_movement);
       parts.push(motion + (s.camera_amplitude ? " with " + s.camera_amplitude + " amplitude" : "") + (s.camera_speed ? " at " + s.camera_speed + " speed" : "") + (s.camera_target ? " toward " + s.camera_target : "") + ".");
     }
     if (s.camera) parts.push("Camera: " + s.camera);
@@ -3980,6 +3986,58 @@
           } else {
             await produceCinema({ chapter: cinemaActiveChapter() });
           }
+        },
+        produceTakes: async (shot, count) => {
+          const n = count === 3 ? 3 : 2;
+          const base = Math.floor(Math.random() * 1000000000);
+          for (let i = 0; i < n; i++) {
+            const ok = await produceCinemaOne(shot.id, null, {
+              seed: (base + i * 10007) % 2147483646,
+              quiet: true,
+              throwOnError: true,
+            });
+            if (ok === false) throw new Error(tt("film.ws.takesFailed"));
+          }
+          toast(tf("film.ws.takesQueued", { n: String(n) }));
+        },
+        concatChapter: async () => {
+          const cine = ensureCinema();
+          const chapter = cinemaActiveChapter();
+          const shots = (cine.shots || []).filter((s) => cinemaChapterOf(s) === chapter && String(s.text || "").trim());
+          if (shots.length < 2) throw new Error(tt("film.ws.concatNeed"));
+          let gallery = state.galleryItems || [];
+          if (!gallery.length) {
+            try {
+              const data = await fetch("/api/gallery").then((r) => r.json());
+              gallery = data.items || [];
+            } catch {
+              gallery = [];
+            }
+          }
+          const ids = [];
+          for (let i = 0; i < shots.length; i++) {
+            const shot = shots[i];
+            const seen = new Set();
+            const done = [];
+            for (const job of [...(state.jobs || []), ...gallery]) {
+              if (!job || !job.id || seen.has(job.id) || job.shot_id !== shot.id) continue;
+              if (job.status && job.status !== "done") continue;
+              seen.add(job.id);
+              done.push(job);
+            }
+            const chosen = done.find((job) => job.id === shot.selected_job) || done[0];
+            if (!chosen) throw new Error(tf("film.ws.concatMissing", { n: String(i + 1) }));
+            ids.push(chosen.id);
+          }
+          const r = await fetch("/api/cinema/concat", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ job_ids: ids, color_match: true, level_audio: true }),
+          });
+          const data = await r.json().catch(() => ({}));
+          if (!r.ok) throw new Error(errDetail(data));
+          toast(tt("film.ws.concatOk"));
+          if (data.final_url) window.open(data.final_url, "_blank");
         },
         approve: async () => {
           throw new Error(tt("ui.reviewUnavailable"));
@@ -5962,11 +6020,14 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
     }
   }
 
-  async function produceCinemaOne(shotId, button) {
+  async function produceCinemaOne(shotId, button, opts) {
     const shot = cinemaShotById(shotId);
+    const options = opts && typeof opts === "object" ? opts : {};
     if (!shot || !(shot.text || "").trim()) {
-      toast(tt("cinema.addShotFirst"));
-      return;
+      const err = new Error(tt("cinema.addShotFirst"));
+      if (options.throwOnError) throw err;
+      toast(err.message);
+      return false;
     }
     if (button) button.disabled = true;
     startImageStudioQueuePoll();
@@ -5977,7 +6038,7 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
       const cine = ensureCinema();
       const audio = cinemaAudio();
       const quality = normalizeQuality(cine.quality || state.quality || "736");
-      const seedValue = Number($("cinema-seed")?.value);
+      const seedValue = Number.isFinite(options.seed) ? options.seed : Number($("cinema-seed")?.value);
       const payload = {
         shot_id: shotId,
         duration: Number(shot.durationSec || shot.duration || $("cinema-duration")?.value) || cine.duration || 5,
@@ -5996,12 +6057,15 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
       });
       const data = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(errDetail(data));
-      toast(tt("cinema.singleQueued"));
+      if (!options.quiet) toast(tt("cinema.singleQueued"));
       setProdLane("director");
       await refreshJobs();
       renderCinemaShots();
+      return true;
     } catch (e) {
+      if (options.throwOnError) throw e;
       toast(String(e.message || e));
+      return false;
     } finally {
       stopImageStudioQueuePoll();
       if (button?.isConnected) button.disabled = false;
@@ -9268,7 +9332,6 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
       canResume: false, canMerge: false, canStop: busy, canDelete: !busy && merge !== "running",
     };
     if (group.final) return { ...out, state: "done", done: total, pct: 100, canStop: false };
-    window.H3ProductionBar = productionBar;
     if (running) {
       const partPct = Math.max(0, Math.min(100, Number(running.progress) || 0));
       return { ...out, state: "running", index: Number(running.motion_long_index) || done + 1, partPct,
@@ -9576,7 +9639,6 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
     if (state.queueDragging) return;
     renderSketchReview();
     const ul = $("job-list");
-    ul.innerHTML = "";
     // Active = eski üretim sırası (FIFO). Finished = yeniler üstte (40 cap), durumdan bağımsız.
     const byRecent = (a, b) => (Number(b.created_at) || 0) - (Number(a.created_at) || 0);
     const filmId = String(ensureCinema().film_id || "");
@@ -9595,6 +9657,26 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
     const jobs = state.prodLane === 'director'
       ? globalThis.H3DirectorChains.orderJobs(active.concat(finished), laneJobs)
       : active.concat(finished);
+    const jobListKeys = jobs.map((j) => [
+      j.id, j.status, j.mode, j.queue_position || "", j.batch_index || "", j.batch_total || "",
+      j.scene_title || "", j.low_step_warning ? 1 : 0, String(j.error || "").slice(0, 60),
+      j.output?.url || "", j.motion_long_id || "", j.director_parent_id || "", j.sheet_attached ? 1 : 0,
+    ].join("\u001f")).join("\n") + "\n" + state.prodLane + "\n" + (document.documentElement.lang || "");
+    const patchJobs = state.prodLane !== "motion" && jobListKeys === state.jobListKeys && ul.querySelector("li[data-job-id]");
+    const keepJobScroll = ul.scrollTop;
+    if (patchJobs) {
+      for (const j of jobs) {
+        if (j.status !== "running") continue;
+        const row = ul.querySelector(`li[data-job-id="${CSS.escape(j.id)}"]`);
+        const prog = row?.querySelector(".job-prog");
+        if (prog) prog.textContent = `${j.progress || 0}%`;
+        const fill = row?.querySelector(".job-inline-progress > span");
+        if (fill) fill.style.width = `${Math.max(0, Math.min(100, Number(j.progress) || 0))}%`;
+      }
+    } else {
+      state.jobListKeys = jobListKeys;
+      ul.innerHTML = "";
+    }
     const head = document.querySelector(".job-queue-head");
     if (head) {
       const qn = active.filter((j) => j.status === "queued").length;
@@ -9609,7 +9691,7 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
     const activeOrder = new Map(active.map((j, i) => [j.id, i + 1]));
     const longGroups = state.prodLane === "motion" ? motionLongGroups(laneJobs) : new Map();
     const shownLong = new Set();
-    for (const j of jobs) {
+    if (!patchJobs) for (const j of jobs) {
       const longGroup = longGroups.get(j.motion_long_id);
       if (longGroup) {
         if (!shownLong.has(longGroup.id)) {
@@ -9813,10 +9895,12 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
         }
         if (order.textContent) right.appendChild(order);
       }
+      li.dataset.jobId = j.id;
       li.appendChild(left);
       li.appendChild(right);
       ul.appendChild(li);
     }
+    if (!patchJobs) ul.scrollTop = keepJobScroll;
     const running = active.find((j) => j.status === "running")
       || state.jobs.find((j) => j.status === "running");
     const queuedJobs = active.filter((j) => j.status === "queued");
@@ -9863,6 +9947,7 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
         label: bits.join(" · "),
       };
     }
+    window.H3ProductionBar = productionBar;
 
     if (running) {
       // Active work — cancel any pending hide and show live %
@@ -10078,19 +10163,53 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
     } catch (error) { toast(String(error.message || error)); }
   }
 
+  const galleryPosters = new Map();
+  let galleryRenderToken = 0;
+  function rememberGalleryPoster(id, video) {
+    if (!id || galleryPosters.has(id) || !(video.videoWidth > 0)) return;
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.min(320, video.videoWidth);
+    canvas.height = Math.max(1, Math.round(canvas.width * video.videoHeight / video.videoWidth));
+    canvas.getContext("2d").drawImage(video, 0, 0, canvas.width, canvas.height);
+    try { galleryPosters.set(id, canvas.toDataURL("image/jpeg", 0.7)); video.poster = galleryPosters.get(id); }
+    catch { /* keep the decoded frame when the canvas cannot be read */ }
+  }
+  function pumpGalleryThumbs() {
+    const grid = $("gallery-grid");
+    if (!grid || grid.closest("#view-gallery")?.classList.contains("hidden")) return;
+    const scroller = grid.closest(".gallery-panel") || grid;
+    const box = scroller.getBoundingClientRect();
+    const top = Math.max(box.top, 0);
+    const bottom = Math.min(box.bottom, window.innerHeight || box.bottom);
+    let active = grid.querySelectorAll("video[data-loading='1']").length;
+    for (const video of grid.querySelectorAll("video[data-src]")) {
+      if (active >= 2) break;
+      const item = video.getBoundingClientRect();
+      if (item.bottom < top - 80 || item.top > bottom + 240) continue;
+      video.dataset.loading = "1";
+      video.preload = "metadata";
+      video.src = video.dataset.src;
+      delete video.dataset.src;
+      active += 1;
+    }
+  }
   async function renderGallery() {
     const grid = $("gallery-grid");
     if (!grid) return;
     if (state.galleryKind === "photo") return renderGalleryPhotos();
-    grid.innerHTML = `<p class="muted">${tt("gallery.loading")}</p>`;
+    const token = ++galleryRenderToken;
+    const hadCards = !!grid.querySelector(".gallery-card");
+    if (!hadCards) grid.innerHTML = `<p class="muted">${tt("gallery.loading")}</p>`;
     let done = [];
     try {
       const data = await fetch("/api/gallery").then((r) => r.json());
+      if (token !== galleryRenderToken) return;
       done = (data.items || []).slice();
       state.galleryItems = done;
       state.galleryLoaded = true;
     } catch {
-      grid.innerHTML = `<p class="muted">${tt("gallery.fail")}</p>`;
+      if (token !== galleryRenderToken) return;
+      if (!hadCards) grid.innerHTML = `<p class="muted">${tt("gallery.fail")}</p>`;
       return;
     }
     // Newest finished first (left) → oldest right
@@ -10102,11 +10221,26 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
     });
     if (!done.length) {
       grid.innerHTML = `<p class="muted">${tt("gallery.empty")}</p>`;
+      delete grid.dataset.gallerySignature;
       syncMergeToolbar();
       syncGallerySelectAll();
       return;
     }
-    grid.innerHTML = "";
+    const signature = [state.galleryMergeMode ? 1 : 0, state.galleryVideoSelectMode ? 1 : 0, document.documentElement.lang || "", ...done.map((item) => item.id)].join("|");
+    const scroller = grid.closest(".gallery-panel") || grid;
+    if (!scroller.dataset.thumbScroll) {
+      scroller.dataset.thumbScroll = "1";
+      scroller.addEventListener("scroll", () => pumpGalleryThumbs(), { passive: true });
+    }
+    if (signature === grid.dataset.gallerySignature && grid.querySelector(".gallery-card")) {
+      syncMergeToolbar();
+      syncGalleryMergeHeader();
+      syncGalleryVideoToolbar();
+      pumpGalleryThumbs();
+      return;
+    }
+    grid.dataset.gallerySignature = signature;
+    const fragment = document.createDocumentFragment();
     const mergeOn = !!state.galleryMergeMode;
     const picked = state.mergePickIds || [];
     const videoSelectOn = !!state.galleryVideoSelectMode;
@@ -10153,7 +10287,7 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
         <button type="button" class="gallery-del" title="${tt("gallery.deleteTitle")}" aria-label="${tt("gallery.deleteAria")}">×</button>
         <a class="gallery-download" href="/api/gallery/${encodeURIComponent(j.id)}/video?dl=1" download title="${tt('gallery.download')}" aria-label="${tt('gallery.download')}">↓</a>
         <div class="gallery-thumb">
-          <video src="${url}" muted preload="metadata"></video>
+          <video muted playsinline preload="none"></video>
           <button type="button" class="gallery-merge-pick${mergeOn || videoSelectOn ? "" : " hidden"}" aria-label="${tt("merge.pick")}">
             <span class="gallery-merge-ring${pickOrder >= 0 || videoPick ? " is-on" : ""}"></span>
             <span class="gallery-merge-badge${pickOrder >= 0 || videoPick ? " is-on" : ""}">${pickOrder >= 0 ? pickOrder + 1 : videoPick ? "✓" : ""}</span>
@@ -10173,6 +10307,14 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
         void reproduceClip(j.id, repeat);
       };
       card.appendChild(repeat);
+      const thumb = card.querySelector("video");
+      if (thumb) {
+        if (galleryPosters.has(j.id)) thumb.poster = galleryPosters.get(j.id);
+        thumb.dataset.src = `${url}#t=0.1`;
+        const release = () => { delete thumb.dataset.loading; pumpGalleryThumbs(); };
+        thumb.addEventListener("loadeddata", () => { rememberGalleryPoster(j.id, thumb); release(); });
+        thumb.addEventListener("error", release);
+      }
       const pickBtn = card.querySelector(".gallery-merge-pick");
       card.querySelector('.gallery-download').onclick = e => e.stopPropagation();
       if (pickBtn) {
@@ -10242,8 +10384,11 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
         $("view-gallery").classList.add("hidden");
         closePromptView();
       };
-      grid.appendChild(card);
+      fragment.appendChild(card);
     });
+    grid.replaceChildren(fragment);
+    pumpGalleryThumbs();
+    requestAnimationFrame(pumpGalleryThumbs);
     syncMergeToolbar();
     syncGalleryMergeHeader();
     syncGalleryVideoToolbar();
@@ -10394,7 +10539,16 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
     }
   }
 
-  async function refreshJobs() {
+  let jobsRefreshBusy = false;
+  let jobsRefreshWait = Promise.resolve();
+  async function refreshJobs(force) {
+    if (jobsRefreshBusy) {
+      await jobsRefreshWait;
+      if (!force || jobsRefreshBusy) return;
+    }
+    jobsRefreshBusy = true;
+    let release = () => {};
+    jobsRefreshWait = new Promise((resolve) => { release = resolve; });
     try {
       const data = await fetch("/api/jobs").then((r) => r.json());
       const prevStatus = state.jobStatusSnapshot || {};
@@ -10467,6 +10621,9 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
       void pollFilmPlan();
     } catch {
       /* ignore */
+    } finally {
+      jobsRefreshBusy = false;
+      release();
     }
   }
 
@@ -10769,11 +10926,20 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
         noteGenerate(tf("toast.v2vFaceLora"));
         return false;
       }
+      if (isFaceSwap && $("v2v-face-lock")?.checked && !state.faceLock?.label) {
+        noteGenerate(tt("v2v.faceLockPick"));
+        return false;
+      }
+      const characterLockOn = isSwap && !!$("v2v-character-lock")?.checked;
+      if (characterLockOn && !state.characterLock?.label) {
+        noteGenerate(tt("v2v.characterLockPick"));
+        return false;
+      }
       const faceLockOn = !!$("face-lock-chain")?.checked && state.faceImages.length > 0;
       const body = {
         prompt: isFaceSwap
-          ? [V2V_FACE_SWAP_PROMPT, prompt].filter(Boolean).join("\n\n")
-          : withStyleLock(prompt),
+          ? [V2V_FACE_SWAP_PROMPT, state.faceLock?.label ? `Face lock: change only the ${state.faceLock.label}. Leave every other face unchanged.` : "", prompt].filter(Boolean).join("\n\n")
+          : [withStyleLock(prompt), characterLockOn && state.characterLock?.label ? `Character lock: change only the ${state.characterLock.label}. Leave every other person and object unchanged.` : ""].filter(Boolean).join("\n\n"),
         ...window.getSceneAudioPayload?.(),
         ...sceneAssetReferences?.payload(),
         duration: state.duration,
@@ -10814,11 +10980,8 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
         body.ref_image_size = state.refImageSize || "match";
         body.include_video_audio = !!$("v2v-include-audio")?.checked;
         body.continuation_method = "standard";
-        body.join_method = "parts";
-        if ($("v2v-continuum")?.checked) {
-          if (window.isDirectorContinuumReady?.() === true) body.join_method = "continuum";
-          else noteGenerate(tt("v2v.continuumOff"));
-        }
+        body.join_method = "continuum";
+        body.segment_seconds = 5;
         // The Motion tab hides the project type picker.
         body.purpose = null;
         body.silent_audio = false;
@@ -10826,6 +10989,7 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
       if (isFaceSwap) {
         body.v2v_role = "face_swap";
         body.prompt_rewriter_enabled = false;
+        if ($("v2v-face-lock")?.checked && state.faceLock?.label) body.face_lock = state.faceLock.label;
         addLoraToBody(body, faceLora);
       }
       if (isSwap) {
@@ -10838,6 +11002,10 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
         addLoraToBody(body, swapLora);
         body.lora_strengths = {...body.lora_strengths, [swapLora.file]: 1.0};
         if (body.lora_id === swapLora.id) body.lora_strength = 1.0;
+        if (characterLockOn && state.characterLock?.label) {
+          body.face_lock = state.characterLock.label;
+          body.prompt_rewriter_enabled = false;
+        }
       }
       if (isI2v) {
         if (state.firstFrameName) body.first_frame_name = state.firstFrameName;
@@ -10900,7 +11068,7 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
               : tt("toast.newVideoQueued");
       noteGenerate(queuedLabel);
       setDirectorOpen(false);
-      await refreshJobs();
+      await refreshJobs(true);
       return true;
     } catch (e) {
       noteGenerate(String(e.message || e));
@@ -11260,6 +11428,7 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
       const bits = [size, still ? "still" : refOnly ? "Ref" : flOnly ? "T2V" : ""].filter(Boolean);
       let status = spec.ready ? tt("ayar.loraReady") : (spec.downloadable ? tt("ayar.loraGet") : "");
       if (busyId && busyId === spec.id) status = tt("ayar.loraGetting");
+      else if (!spec.ready && state.loraDownload?.error && state.loraDownload.id === spec.id) status = state.loraDownload.error;
       const name = document.createElement("span");
       name.className = "lora-shop-name";
       name.textContent = spec.label || spec.file;
@@ -11366,10 +11535,21 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
       panel.className = "h3-spectrum-control";
       let current = data;
       const labels = en ? {light:"Light", balanced:"Balanced", strong:"Strong", custom:"Custom"} : {light:"Hafif", balanced:"Dengeli", strong:"Güçlü", custom:"Özel"};
+      const tips = en ? {
+        spectrum: "Speeds up the render. Instead of computing every step from scratch, it predicts part of the step from the one before. A higher blend is faster and can change motion and the mouth a little. Extendable Continuum runs leave it off.",
+        blend: "How much of each step is predicted. 0 computes the step fully. 1 predicts almost the whole step. The audio blend stays at 0. Applies to new jobs.",
+        sparse: "Speeds up attention. The first steps look at the whole frame. Later steps look only at the parts that matter and skip the rest. The picture does the same job with less work.",
+        sage: "Runs the attention math by a shorter path. Same job, less time and memory. Turn it off if this GPU does not support it or the picture comes out wrong.",
+      } : {
+        spectrum: "Üretimi hızlandırır. Her adımı baştan hesaplamak yerine bir kısmını bir önceki adımdan tahmin eder. Pay yükseldikçe hız artar, hareket ve ağız biraz değişebilir. Uzatılabilir Continuum işinde kullanılmaz.",
+        blend: "Her adımın ne kadarının tahmin edileceği. 0 adımı tam hesaplar. 1 neredeyse tüm adımı tahmin eder. Ses payı 0 kalır. Yeni işlerde geçerli.",
+        sparse: "Dikkati hızlandırır. İlk adımlar bütün kareye bakar. Sonrakiler yalnızca önemli bölgelere bakar, gerisini atlar. Görüntü aynı işi daha kısa hesapla görür.",
+        sage: "Dikkat hesabını daha kısa bir yoldan yapar. Aynı işi daha az süre ve bellekle görür. Kart desteklemezse ya da görüntü bozulursa kapat.",
+      };
       const paint = () => {
         const weight = Number(current.spectrum_blend_weight ?? 0.5);
         const presets = current.spectrum_presets || [{id:"light",blend_weight:0.25},{id:"balanced",blend_weight:0.5},{id:"strong",blend_weight:0.75}];
-        panel.innerHTML = `<label class="h3-spectrum-row"><span class="h3-spectrum-name">Spectrum<span class="h3-spectrum-badge">${en ? "Experimental" : "Deneysel"}</span></span><span class="h3-spectrum-toggle"><input type="checkbox" role="switch" aria-label="${en ? "Spectrum mode" : "Spectrum modu"}" id="h3-spectrum-enabled" data-acceleration="spectrum" ${current.spectrum_enabled ? "checked" : ""} ${current.spectrum_installed ? "" : "disabled"}><span class="h3-spectrum-track" aria-hidden="true"><span class="h3-spectrum-knob"></span></span><span class="h3-spectrum-state" aria-hidden="true"></span></span>${infoTipHtml(en ? "Continuum videos made with Spectrum cannot be extended later; Continuum's 'Save so it can be extended later' option skips Spectrum for that run. Can change motion and speech quality." : "Spectrum ile yapılan Continuum videoları sonradan uzatılamaz; Continuum'daki 'Sonradan uzatılabilir kaydet' seçeneği o işte Spectrum'u atlar. Hareket ve konuşma kalitesini değiştirebilir.")}</label><fieldset class="h3-spectrum-blend" ${current.spectrum_installed ? "" : "disabled"}><legend>${en ? "Video prediction blend" : "Video tahmin payı"}</legend>${infoTipHtml(en ? "0–1 video blend; not the percentage of skipped steps. Applies to new jobs. Audio blend stays at 0." : "0–1 görüntü karışımı; atlanan adımların yüzdesi değildir. Yeni işlerde geçerli. Ses tahmin payı 0.")}<div class="h3-spectrum-presets">${[...presets,{id:"custom"}].map(p => `<button type="button" data-spectrum-preset="${p.id}" aria-pressed="${(current.spectrum_preset || "balanced") === p.id}">${labels[p.id]}${p.blend_weight == null ? "" : `<span>${Number(p.blend_weight).toFixed(2)}</span>`}</button>`).join("")}</div><div class="h3-spectrum-value"><input type="range" min="0" max="1" step="0.01" value="${weight}" data-spectrum-range aria-label="${en ? "Video prediction blend" : "Video tahmin payı"}"><input type="number" min="0" max="1" step="0.01" value="${weight}" data-spectrum-weight aria-label="${en ? "Custom prediction blend" : "Özel tahmin payı"}"></div></fieldset><label class="h3-spectrum-row"><span class="h3-spectrum-name">Sol-Attn<span class="h3-spectrum-badge">${en ? "Experimental" : "Deneysel"}</span></span><span class="h3-spectrum-toggle"><input type="checkbox" role="switch" aria-label="${en ? "Sol-Attn sparse attention" : "Sol-Attn seyrek dikkat"}" id="h3-sparse-enabled" data-acceleration="sparse" ${current.sparse_enabled ? "checked" : ""}><span class="h3-spectrum-track" aria-hidden="true"><span class="h3-spectrum-knob"></span></span><span class="h3-spectrum-state" aria-hidden="true"></span></span></label><p class="muted">${en ? "ComfyUI's built-in sparse attention acceleration" : "ComfyUI'ın yerleşik seyrek dikkat hızlandırması"}</p><label class="h3-spectrum-row"><span class="h3-spectrum-name">Sage Attention</span><span class="h3-spectrum-toggle"><input type="checkbox" role="switch" aria-label="Sage Attention" id="h3-sage-enabled" data-acceleration="sage" ${current.sage_enabled && current.sage_available ? "checked" : ""} ${current.sage_available ? "" : "disabled"}><span class="h3-spectrum-track" aria-hidden="true"><span class="h3-spectrum-knob"></span></span><span class="h3-spectrum-state" aria-hidden="true"></span></span>${infoTipHtml(en ? "Faster attention kernels. Turn off if renders fail or look wrong. Applies to new jobs." : "Daha hızlı dikkat çekirdekleri. Üretim hata verirse ya da görüntü bozuk çıkarsa kapat. Yeni işlerde geçerli.")}</label><p class="muted">${current.sage_available ? (en ? "Speeds up rendering on supported NVIDIA GPUs" : "Desteklenen NVIDIA GPU'larda üretimi hızlandırır") : (en ? "Not installed or not supported by this GPU" : "Kurulu değil ya da bu GPU desteklemiyor")}</p>`;
+        panel.innerHTML = `<label class="h3-spectrum-row"><span class="h3-spectrum-name">Spectrum</span><span class="h3-spectrum-toggle"><input type="checkbox" role="switch" aria-label="Spectrum" id="h3-spectrum-enabled" data-acceleration="spectrum" ${current.spectrum_enabled ? "checked" : ""} ${current.spectrum_installed ? "" : "disabled"}><span class="h3-spectrum-track" aria-hidden="true"><span class="h3-spectrum-knob"></span></span><span class="h3-spectrum-state" aria-hidden="true"></span></span>${infoTipHtml(tips.spectrum)}</label><fieldset class="h3-spectrum-blend" ${current.spectrum_installed ? "" : "disabled"}><legend>${en ? "Video prediction blend" : "Video tahmin payı"}</legend>${infoTipHtml(tips.blend)}<div class="h3-spectrum-presets">${[...presets,{id:"custom"}].map(p => `<button type="button" data-spectrum-preset="${p.id}" aria-pressed="${(current.spectrum_preset || "balanced") === p.id}">${labels[p.id]}${p.blend_weight == null ? "" : `<span>${Number(p.blend_weight).toFixed(2)}</span>`}</button>`).join("")}</div><div class="h3-spectrum-value"><input type="range" min="0" max="1" step="0.01" value="${weight}" data-spectrum-range aria-label="${en ? "Video prediction blend" : "Video tahmin payı"}"><input type="number" min="0" max="1" step="0.01" value="${weight}" data-spectrum-weight aria-label="${en ? "Custom prediction blend" : "Özel tahmin payı"}"></div></fieldset><label class="h3-spectrum-row"><span class="h3-spectrum-name">Sol Attention</span><span class="h3-spectrum-toggle"><input type="checkbox" role="switch" aria-label="Sol Attention" id="h3-sparse-enabled" data-acceleration="sparse" ${current.sparse_enabled ? "checked" : ""}><span class="h3-spectrum-track" aria-hidden="true"><span class="h3-spectrum-knob"></span></span><span class="h3-spectrum-state" aria-hidden="true"></span></span>${infoTipHtml(tips.sparse)}</label><p class="muted">${en ? "After the first steps it looks only at the parts that matter." : "İlk adımlardan sonra yalnızca önemli bölgelere bakar."}</p><label class="h3-spectrum-row"><span class="h3-spectrum-name">Sage Attention</span><span class="h3-spectrum-toggle"><input type="checkbox" role="switch" aria-label="Sage Attention" id="h3-sage-enabled" data-acceleration="sage" ${current.sage_enabled && current.sage_available ? "checked" : ""} ${current.sage_available ? "" : "disabled"}><span class="h3-spectrum-track" aria-hidden="true"><span class="h3-spectrum-knob"></span></span><span class="h3-spectrum-state" aria-hidden="true"></span></span>${infoTipHtml(tips.sage)}</label><p class="muted">${current.sage_available ? (en ? "Shortens the attention math on this GPU." : "Bu kartta dikkat hesabını kısaltır.") : (en ? "Not installed or not supported by this GPU." : "Kurulu değil ya da bu kart desteklemiyor.")}</p>`;
       };
       const save = async changes => {
         panel.querySelectorAll("button, input").forEach(control => control.disabled = true);
@@ -11536,6 +11716,12 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
     }
   }
 
+  function loraDownloadMessage(message) {
+    const text = String(message || "");
+    if (/lora\.civitaiKey|civitai|401|403|unauthorized|access denied/i.test(text)) return tt("lora.civitaiRequired");
+    return text;
+  }
+
   async function downloadCatalogLora(spec, selectAfterDownload = true) {
     if (!spec?.id || !spec.file) return spec;
     if (spec.ready) return spec;
@@ -11549,30 +11735,37 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
       body: JSON.stringify({ id: spec.id }),
     });
     const data = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(errDetail(data));
+    if (!r.ok) throw new Error(loraDownloadMessage(errDetail(data)));
     if (data.ready) {
       await loadLoras();
       return (state.loraCatalog || []).find((x) => x.id === spec.id) || spec;
     }
-    state.loraDownload = { busy: true, id: spec.id };
+    state.loraDownload = { busy: true, id: spec.id, error: null };
     fillLoraShop();
-    for (let i = 0; i < 600; i++) {
-      await new Promise((res) => setTimeout(res, 2000));
-      const st = await fetch("/api/loras").then((x) => x.json());
-      state.loraDownload = st.download || {};
-      if (st.download?.error) throw new Error(st.download.error);
-      const now = (st.loras || []).find((x) => x.id === spec.id);
-      if (now?.ready) {
-        state.loraCatalog = st.loras || state.loraCatalog;
-        fillLoraSelect();
-        if (selectAfterDownload && $("lora-select")) $("lora-select").value = spec.id;
-        if (selectAfterDownload && $("cinema-lora-select")) $("cinema-lora-select").value = spec.id;
-        return now;
+    try {
+      for (let i = 0; i < 600; i++) {
+        await new Promise((res) => setTimeout(res, 2000));
+        const st = await fetch("/api/loras").then((x) => x.json());
+        state.loraDownload = st.download || {};
+        if (st.download?.error) throw new Error(st.download.error);
+        const now = (st.loras || []).find((x) => x.id === spec.id);
+        if (now?.ready) {
+          state.loraCatalog = st.loras || state.loraCatalog;
+          fillLoraSelect();
+          if (selectAfterDownload && $("lora-select")) $("lora-select").value = spec.id;
+          if (selectAfterDownload && $("cinema-lora-select")) $("cinema-lora-select").value = spec.id;
+          return now;
+        }
+        fillLoraShop();
+        if (i % 5 === 0) toast(tf("toast.loraDownloadingProgress", { label: spec.label }));
       }
+      throw new Error(tt("err.loraStillDownloadingPinokio"));
+    } catch (e) {
+      const message = loraDownloadMessage(e.message);
+      state.loraDownload = { busy: false, id: spec.id, error: message };
       fillLoraShop();
-      if (i % 5 === 0) toast(tf("toast.loraDownloadingProgress", { label: spec.label }));
+      throw new Error(message);
     }
-    throw new Error(tt("err.loraStillDownloadingPinokio"));
   }
 
   async function applyLora() {
@@ -11996,7 +12189,7 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
   });
   $("v2v-video-files")?.addEventListener("change", (e) => {
     syncFilePickName(e.target);
-    void uploadVideoFiles(e.target.files, state.v2vVideos, "v2v-video-thumbs", { minSec: 4, maxSec: 30, maxCount: 1 });
+    void uploadVideoFiles(e.target.files, state.v2vVideos, "v2v-video-thumbs", { minSec: 4, maxSec: 60, maxCount: 1 });
     e.target.value = "";
   });
   function setV2vKind(kind) {
@@ -12010,6 +12203,11 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
     $("v2v-hint-motion")?.classList.toggle("hidden", swap);
     $("v2v-hint-swap")?.classList.toggle("hidden", !swap);
     $("v2v-face-swap-option")?.classList.toggle("hidden", swap);
+    $("v2v-face-lock-box")?.classList.toggle("hidden", swap || !$("v2v-face-swap")?.checked);
+    $("v2v-character-lock-box")?.classList.toggle("hidden", !swap);
+    $("v2v-swap-model-field")?.classList.toggle("hidden", !swap);
+    void scanFaceLock();
+    void scanCharacterLock();
     for (const [id, key] of [["v2v-motion-label", swap ? "v2v.swapVideo" : "v2v.motion"], ["v2v-look-label", swap ? "v2v.swapLook" : "v2v.look"]]) {
       const label = $(id);
       if (!label) continue;
@@ -12017,6 +12215,156 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
       label.textContent = tt(key);
     }
   }
+  let faceLockToken = 0;
+  function faceLockCaption(face) {
+    const key = `v2v.face.${face.code || ""}`;
+    const text = tt(key);
+    return text && text !== key ? text : (face.label || "");
+  }
+  async function scanFaceLock() {
+    const token = ++faceLockToken;
+    const box = $("v2v-face-lock-box");
+    const faceOn = state.v2vKind !== "swap" && !!$("v2v-face-swap")?.checked;
+    box?.classList.toggle("hidden", !faceOn);
+    const note = $("v2v-face-lock-note");
+    const row = $("v2v-face-lock-faces");
+    if (!faceOn || !$("v2v-face-lock")?.checked) {
+      state.faceLock = null;
+      row?.replaceChildren();
+      if (note) note.textContent = tt("v2v.faceLockHint");
+      return;
+    }
+    const video = state.v2vVideos[0]?.name;
+    if (!video) {
+      state.faceLock = null;
+      row?.replaceChildren();
+      if (note) note.textContent = tt("v2v.faceLockNeedVideo");
+      return;
+    }
+    if (note) note.textContent = tt("v2v.faceLockScanning");
+    row?.replaceChildren();
+    let data = {};
+    try {
+      const response = await fetch("/api/face-lock/scan", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ video }),
+      });
+      data = await response.json().catch(() => ({}));
+      if (token !== faceLockToken) return;
+      if (response.status === 404) {
+        state.faceLock = null;
+        if (note) note.textContent = tt("v2v.faceLockWait");
+        return;
+      }
+      if (!response.ok) throw new Error(data.detail || response.statusText);
+    } catch (error) {
+      if (token !== faceLockToken) return;
+      state.faceLock = null;
+      if (note) note.textContent = String(error.message || error);
+      return;
+    }
+    const faces = Array.isArray(data.faces) ? data.faces : [];
+    if (!faces.length) {
+      state.faceLock = null;
+      if (note) note.textContent = tt("v2v.faceLockNone");
+      return;
+    }
+    const kept = faces.find((face) => face.id === state.faceLock?.id) || null;
+    state.faceLock = kept;
+    if (note) note.textContent = tt("v2v.faceLockPick");
+    faces.forEach((face) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "face-lock-pick" + (kept && kept.id === face.id ? " on" : "");
+      const image = document.createElement("img");
+      image.alt = faceLockCaption(face);
+      image.src = face.url;
+      const caption = document.createElement("span");
+      caption.textContent = faceLockCaption(face);
+      button.append(image, caption);
+      button.addEventListener("click", () => {
+        state.faceLock = face;
+        row.querySelectorAll(".face-lock-pick").forEach((item) => item.classList.toggle("on", item === button));
+        if (note) note.textContent = faceLockCaption(face);
+      });
+      row?.appendChild(button);
+    });
+  }
+  let characterLockToken = 0;
+  async function scanCharacterLock() {
+    const token = ++characterLockToken;
+    const box = $("v2v-character-lock-box");
+    const swap = state.v2vKind === "swap";
+    box?.classList.toggle("hidden", !swap);
+    const note = $("v2v-character-lock-note");
+    const row = $("v2v-character-lock-faces");
+    if (!swap || !$("v2v-character-lock")?.checked) {
+      state.characterLock = null;
+      row?.replaceChildren();
+      if (note) note.textContent = tt("v2v.characterLockHint");
+      return;
+    }
+    const video = state.v2vVideos[0]?.name;
+    if (!video) {
+      state.characterLock = null;
+      row?.replaceChildren();
+      if (note) note.textContent = tt("v2v.characterLockNeedVideo");
+      return;
+    }
+    if (note) note.textContent = tt("v2v.characterLockScanning");
+    row?.replaceChildren();
+    let data = {};
+    try {
+      const response = await fetch("/api/face-lock/scan", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ video }),
+      });
+      data = await response.json().catch(() => ({}));
+      if (token !== characterLockToken) return;
+      if (response.status === 404) {
+        state.characterLock = null;
+        if (note) note.textContent = tt("v2v.characterLockWait");
+        return;
+      }
+      if (!response.ok) throw new Error(data.detail || response.statusText);
+    } catch (error) {
+      if (token !== characterLockToken) return;
+      state.characterLock = null;
+      if (note) note.textContent = String(error.message || error);
+      return;
+    }
+    const faces = Array.isArray(data.faces) ? data.faces : [];
+    if (!faces.length) {
+      state.characterLock = null;
+      if (note) note.textContent = tt("v2v.characterLockNone");
+      return;
+    }
+    const kept = faces.find((face) => face.id === state.characterLock?.id) || null;
+    state.characterLock = kept;
+    if (note) note.textContent = tt("v2v.characterLockPick");
+    faces.forEach((face) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "face-lock-pick" + (kept && kept.id === face.id ? " on" : "");
+      const image = document.createElement("img");
+      image.alt = faceLockCaption(face);
+      image.src = face.url;
+      const caption = document.createElement("span");
+      caption.textContent = faceLockCaption(face);
+      button.append(image, caption);
+      button.addEventListener("click", () => {
+        state.characterLock = face;
+        row.querySelectorAll(".face-lock-pick").forEach((item) => item.classList.toggle("on", item === button));
+        if (note) note.textContent = faceLockCaption(face);
+      });
+      row?.appendChild(button);
+    });
+  }
+  $("v2v-face-swap")?.addEventListener("change", () => { void scanFaceLock(); });
+  $("v2v-face-lock")?.addEventListener("change", () => { void scanFaceLock(); });
+  $("v2v-character-lock")?.addEventListener("change", () => { void scanCharacterLock(); });
   document.querySelectorAll("#v2v-kind [data-v2v-kind]").forEach((button) => {
     button.addEventListener("click", () => setV2vKind(button.dataset.v2vKind));
   });
@@ -13721,6 +14069,7 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
     const ram = Number($("hardware-ram").value);
     const vram = Number($("hardware-vram").value);
     if (!$("hardware-gpu").value || !(ram > 0 && vram > 0)) return null;
+    // lowMemory drives INT4 + Comfy Low-VRAM MLP chunking (no separate UI switch).
     if (vram < 12 || ram < 24) return { quality: "480", lowMemory: true };
     if (vram < 20 || ram < 40) return { quality: "736", lowMemory: false };
     return { quality: "768", lowMemory: false };
@@ -13730,8 +14079,29 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
     const profile = hardwareRecommendation();
     hardwareSummary.textContent = profile
       ? tf("settings.hardwareRecommendation", { quality: profile.quality }) +
-        (profile.lowMemory ? " " + tt("settings.hardwareInt4") : "")
+        (profile.lowMemory ? " " + tt("settings.hardwareLowVram") : "")
       : tt("settings.hardwareEnter");
+  }
+
+  async function applyHardwareLowVram(enabled) {
+    const response = await fetch("/api/h3-acceleration", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(
+        enabled
+          ? { low_vram_enabled: true, low_vram_profile: "low_vram", low_vram_prefetch: "keep" }
+          : { low_vram_enabled: false }
+      ),
+    });
+    if (response.ok) return { ok: true };
+    let detail = "";
+    try {
+      const body = await response.json();
+      detail = String(body?.detail || "");
+    } catch {
+      /* ignore */
+    }
+    return { ok: false, status: response.status, detail };
   }
 
   hardwareForm.addEventListener("input", showHardwareRecommendation);
@@ -13842,6 +14212,10 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
       if (!missing.some(item => item.id === "shared")) await syncHardwareModel();
       window.dispatchEvent(new Event("h3-model-files-changed"));
       const modelNote = missing.length ? tt("settings.hardwareQueued") : tt("settings.hardwareModelReady");
+      const lowVram = await applyHardwareLowVram(!!profile.lowMemory);
+      const lowVramNote = profile.lowMemory
+        ? (lowVram.ok ? tt("settings.hardwareLowVramApplied") : tt("settings.hardwareLowVramMissing"))
+        : (lowVram.ok ? "" : "");
       setDuration(5);
       setQuality(profile.quality);
       $("steps").value = "20";
@@ -13850,7 +14224,11 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
         chip.setAttribute("aria-pressed", "false");
       });
       autosaveProductionSettings();
-      hardwareSummary.textContent = [tf("settings.hardwareApplied", { quality: profile.quality }), modelNote].filter(Boolean).join(" ");
+      hardwareSummary.textContent = [
+        tf("settings.hardwareApplied", { quality: profile.quality }),
+        modelNote,
+        lowVramNote,
+      ].filter(Boolean).join(" ");
       if (hardwareSetup.open) {
         hardwareSetup.close();
         $("btn-settings").click();
@@ -14363,6 +14741,6 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
   setInterval(syncDirectorDockHeight, 2000);
   setInterval(refreshHealth, 5000);
   setInterval(pollSystem, 2000);
-  setInterval(refreshJobs, 1000);
+  setInterval(refreshJobs, 2000);
   setInterval(refreshDirectorStatus, 10000);
 })();

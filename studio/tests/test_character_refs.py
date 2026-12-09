@@ -89,6 +89,22 @@ class CharacterRefUnitTests(unittest.TestCase):
         self.assertEqual(plan["ref_images"], ["ada_face.png", "road.png"])
         self.assertTrue(plan["budget"]["ok"])
 
+    def test_wide_shot_adds_the_face_still_without_replacing_the_body(self):
+        lib = {"film_id": "f", "characters": [char_asset()], "creatures": [], "vehicles": [], "locations": []}
+        plan = asset_references.resolve(
+            "Ada walks.",
+            [{"asset_id": "ada", "view_pref": "auto"}],
+            lib,
+            lambda f: True,
+            shot={"structured": {"camera_framing": "full body wide shot"}},
+        )
+        self.assertEqual(plan["ref_images"], ["ada_front.png", "ada_face.png"])
+        text = asset_references.prompt("Ada walks.", plan["rows"], new_scene=True)
+        self.assertIn("FACIAL IDENTITY LOCK", text)
+        self.assertIn("famous version", text)
+        self.assertIn("Do not display, animate or transition out of", text)
+        self.assertTrue(text.startswith("SCENE FROM FRAME ZERO:"))
+
     def test_explicit_multi_files_preserved(self):
         lib = {"film_id": "f", "characters": [char_asset()], "creatures": [], "vehicles": [], "locations": []}
         plan = asset_references.resolve(
@@ -140,7 +156,10 @@ class CharacterRefLegacyAssetTests(unittest.TestCase):
         }
         bindings = [{"asset_id": k, "view_pref": "auto"} for k in ("characters", "creatures", "locations")]
         plan = asset_references.resolve("Move", bindings, lib, lambda f: True, continuation=True)
-        self.assertEqual(len(plan["ref_images"]), 3)
+        self.assertEqual(plan["ref_images"], [
+            "characters_0.png", "creatures_0.png", "locations_0.png",
+            "characters_2.png", "creatures_2.png",
+        ])
         self.assertEqual({r["asset"]["id"] for r in plan["rows"]}, {"characters", "creatures", "locations"})
 
 

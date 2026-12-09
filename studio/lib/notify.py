@@ -5,6 +5,7 @@ Optional: ntfy.sh topic push.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import secrets
@@ -39,6 +40,35 @@ def default_topic() -> str:
     return "h3-" + secrets.token_urlsafe(8).lower().replace("_", "").replace("-", "")[:14]
 
 
+def video_send_form(width: int, height: int, job_id: str = "") -> dict[str, str]:
+    """Telegram shows a square bubble unless sendVideo carries the real frame size."""
+    form = {"supports_streaming": "true"}
+    if width > 0 and height > 0:
+        form["width"] = str(int(width))
+        form["height"] = str(int(height))
+    if job_id:
+        clip = job_id[:36]
+        form["reply_markup"] = json.dumps({
+            "inline_keyboard": [
+                [
+                    {"text": "Orta · 768p · 20", "callback_data": f"h3m:{clip}"[:64]},
+                    {"text": "Kaliteli · 1088p · 20", "callback_data": f"h3k:{clip}"[:64]},
+                ],
+                [{"text": "Yeniden üret · aynı ayar", "callback_data": f"h3r:{clip}"[:64]}],
+            ]
+        })
+    return form
+
+
+def _video_dimensions(path: Path) -> tuple[int, int]:
+    try:
+        from .video_labels import probe
+        info = probe(path)
+        return int(info.get("width") or 0), int(info.get("height") or 0)
+    except Exception:
+        return 0, 0
+
+
 def _mask_token(token: str) -> str:
     t = (token or "").strip()
     if not t:
@@ -52,6 +82,10 @@ class NotifyService:
     def __init__(self, path: Path):
         self.path = path
         self._cfg = self.load()
+        self._quality_handler = None
+
+    def set_quality_handler(self, handler) -> None:
+        self._quality_handler = handler
 
     def load(self) -> dict[str, Any]:
         cfg = dict(DEFAULTS)
@@ -250,6 +284,9 @@ class NotifyService:
         *,
         kind: str = "video",
         force: bool = False,
+        job_id: str = "",
+        width: int = 0,
+        height: int = 0,
     ) -> dict[str, Any]:
         cfg = self.load()
         if not force and not cfg.get("enabled"):
@@ -266,15 +303,18 @@ class NotifyService:
         url = f"https://api.telegram.org/bot{token}/{method}"
         cap = (caption or "").strip()[:1000]
         form = {"chat_id": chat_id, "caption": cap}
+        mime = "image/jpeg"
         if kind == "video":
-            form["supports_streaming"] = "true"
+            probed_w, probed_h = _video_dimensions(file_path)
+            form.update(video_send_form(probed_w or width, probed_h or height, job_id))
+            mime = "video/mp4"
         try:
             async with httpx.AsyncClient(timeout=120.0) as c:
                 with file_path.open("rb") as fh:
                     r = await c.post(
                         url,
                         data=form,
-                        files={field: (file_path.name, fh, "application/octet-stream")},
+                        files={field: (file_path.name, fh, mime)},
                     )
             data = r.json() if r.content else {}
             if r.status_code >= 400 or not data.get("ok"):
@@ -382,7 +422,10 @@ class NotifyService:
                 else:
                     video = Path(job.get("local_path") or "")
                     if video.is_file():
-                        sent = await self._send_telegram_media(video, caption, kind="video")
+                        sent = await self._send_telegram_media(
+                            video, caption, kind="video", job_id=str(job.get("id") or ""),
+                            width=int(job.get("width") or 0), height=int(job.get("height") or 0),
+                        )
             if not sent.get("ok"):
                 await self.send(title, meta, priority=3, tags="movie_camera")
 
@@ -406,3 +449,73 @@ class NotifyService:
                 priority=4,
                 tags="white_check_mark,movie_camera",
             )
+
+    async def _answer_callback(self, token: str, callback_id: str, text: str) -> None:
+        if not callback_id:
+            return
+        try:
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                await client.post(
+                    f"https://api.telegram.org/bot{token}/answerCallbackQuery",
+                    json={"callback_query_id": callback_id, "text": (text or "")[:180]},
+                )
+        except Exception:
+            return
+
+    async def _on_quality_callback(self, token: str, callback: dict[str, Any]) -> None:
+        cfg = self.load()
+        chat = str((((callback.get("message") or {}).get("chat") or {}).get("id")) or "")
+        allowed = str(cfg.get("telegram_chat_id") or "").strip()
+        callback_id = str(callback.get("id") or "")
+        if not allowed or chat != allowed:
+            await self._answer_callback(token, callback_id, "Bu sohbet yetkili değil.")
+            return
+        data = str(callback.get("data") or "")
+        action, _, job_id = data.partition(":")
+        titles = {"h3m": "H3 · orta", "h3k": "H3 · kalite", "h3q": "H3 · kalite", "h3r": "H3 · yeniden üret"}
+        waiting = {
+            "h3m": "Orta sürüm sıraya alınıyor…",
+            "h3k": "Kaliteli sürüm sıraya alınıyor…",
+            "h3q": "Kaliteli sürüm sıraya alınıyor…",
+            "h3r": "Aynı ayarla yeniden üretiliyor…",
+        }
+        if action not in waiting or not job_id or self._quality_handler is None:
+            await self._answer_callback(token, callback_id, "Düğme hazır değil.")
+            return
+        await self._answer_callback(token, callback_id, waiting[action])
+        try:
+            note = await self._quality_handler(job_id[:36], action)
+        except Exception as exc:
+            note = str(exc)[:180]
+        await self.send(titles[action], str(note or "Sıraya alındı.")[:500], force=True)
+
+    async def poll_callbacks(self) -> None:
+        """Listen for the quality button. Message updates stay available for other tools."""
+        offset = 0
+        while True:
+            cfg = self.load()
+            token = (cfg.get("telegram_bot_token") or "").strip()
+            ready = bool(cfg.get("enabled") and (cfg.get("provider") or "telegram").lower() == "telegram" and token)
+            if not ready:
+                await asyncio.sleep(5)
+                continue
+            try:
+                async with httpx.AsyncClient(timeout=40.0) as client:
+                    response = await client.get(
+                        f"https://api.telegram.org/bot{token}/getUpdates",
+                        params={"timeout": 25, "offset": offset, "allowed_updates": json.dumps(["callback_query"])},
+                    )
+                data = response.json() if response.content else {}
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                await asyncio.sleep(3)
+                continue
+            if response.status_code == 409 or not data.get("ok"):
+                await asyncio.sleep(3)
+                continue
+            for update in data.get("result") or []:
+                offset = max(offset, int(update.get("update_id") or 0) + 1)
+                callback = update.get("callback_query") or {}
+                if str(callback.get("data") or "").split(":", 1)[0] in ("h3m", "h3k", "h3r", "h3q"):
+                    await self._on_quality_callback(token, callback)

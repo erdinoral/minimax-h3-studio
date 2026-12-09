@@ -22,7 +22,7 @@ For local production, reference preparation or evaluation, use the [H3 Studio pr
 - `social` shows the central action or payoff early and keeps the framing readable.
 - `documentary` observes specific actions and places with motivated light and local sound.
 - `explainer` shows one mechanism per shot with a visible cause and effect. Use labels when requested.
-- `handmade` starts with hands at work, advances the material each section and shows the finished object. Maintain the workbench, tools and light. Default to workshop ASMR. In Scene, the draft starts with six five-second Continuum cards unless the user requests a different length.
+- `handmade` is a hands-only making video. Before writing its shots, read [craft process](../h3-studio-production/references/craft-process.md). In Scene, the draft starts with six five-second Continuum cards unless the user requests a different length.
 - `intro` establishes the title or visual identity with a short reveal.
 - `outro` closes the story or presents a requested final card.
 

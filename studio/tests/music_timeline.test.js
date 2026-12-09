@@ -30,12 +30,55 @@ test('trim and reorder are explicit; saved projects retain alternatives and gene
   assert.throws(() => restored.edit('s1', { prompt: 'A lake', duration: 15, trimIn: 5 }), /exceeds/);
   assert.throws(() => restored.edit('s1', { prompt: ' ', duration: 10, trimIn: 0 }), /prompt first/);
 });
+test('a running progress tick does not rebuild the scene', () => {
+  const m = createModel();
+  m.register({ id: 'a' }, spec('s1'));
+  m.selectedTake(m.scenes[0]).trimIn = 1.5;
+  m.register({ id: 'b' }, { replacePrevious: true, prompt: 'A lake' }, 's1');
+  assert.equal(m.scenes[0].selectedTakeId, 'a');
+  assert.equal(m.scenes[0].takes.at(-1).trimIn, 1.5);
+  assert.equal(m.scenes[0].start, 0);
+  assert.equal(m.update([{ id: 'a', status: 'running', progress: 10 }]), 'progress');
+  assert.equal(m.update([{ id: 'a', status: 'running', progress: 40 }]), 'progress');
+  assert.equal(m.update([{ id: 'a', status: 'done', progress: 100, output: { url: '/v.mp4' } }]), 'structural');
+  assert.equal(m.selectedTake(m.scenes[0]).url, '/v.mp4');
+  assert.equal(m.update([{ id: 'a', status: 'done', progress: 100, output: { url: '/v.mp4' } }]), '');
+});
+
+test('continue queues only scenes that are not already finished at the selected quality', () => {
+  const m = createModel();
+  m.register({ id: 'a' }, spec('s1'));
+  m.register({ id: 'b' }, spec('s2', 15));
+  m.register({ id: 'c' }, spec('s3', 30));
+  m.update([done('a'), done('b'), { id: 'c', status: 'cancelled' }]);
+  m.scenes[0].request.quality = '1088';
+  m.scenes[0].request.steps = 20;
+  m.scenes[1].request.quality = '480';
+  m.scenes[1].request.steps = 6;
+  const remaining = m.scenesToQueue({ quality: '1088', steps: 20, resume: true });
+  assert.deepEqual(remaining.map(scene => scene.id), ['s2', 's3']);
+  assert.equal(m.scenesToQueue({ quality: '1088', steps: 20, resume: false }).length, 3);
+});
+
 test('pending takes cannot replace a ready selection or be exported as completed media', () => {
   const m = createModel(); m.register({ id: 'a' }, spec('s1'));
   assert.throws(() => m.choose('s1', 'a'), /not ready/);
   assert.throws(() => m.exportClips(), /not ready/);
   m.update([{ id: 'a', status: 'error', error: 'OOM' }]);
   assert.equal(m.scenes[0].takes[0].error, 'OOM');
+});
+
+test('drag reorder packs the sequence from the dropped position', () => {
+  const m = createModel();
+  m.register({ id: 'a' }, spec('s1'));
+  m.register({ id: 'b' }, spec('s2', 15));
+  m.register({ id: 'c' }, spec('s3', 30));
+  m.reorder('s3', 0);
+  assert.deepEqual(m.scenes.map(s => s.id), ['s3', 's1', 's2']);
+  assert.deepEqual(m.scenes.map(s => s.start), [0, 15, 30]);
+  m.reorder('s1', 2);
+  assert.deepEqual(m.scenes.map(s => s.id), ['s3', 's2', 's1']);
+  assert.equal(m.at(30).id, 's1');
 });
 
 test('removing a scene closes its slot without deleting the remaining takes', () => {

@@ -16,12 +16,12 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="/static/app.css?v=theme-fonts2" />
+  <link rel="stylesheet" href="/static/app.css?v=lang1" />
   <link rel="stylesheet" href="/static/chrome-fit.css?v=cinema112" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;700&family=Instrument+Serif:ital@0;1&family=Nunito:wght@400;600;700&family=Source+Serif+4:ital,wght@0,400;0,600;1,400&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/film-workspace.css?v=queue-dialog303" />
-  <link rel="stylesheet" href="/static/music-video.css?v=mv-edit32" />
+  <link rel="stylesheet" href="/static/film-workspace.css?v=takes1" />
+  <link rel="stylesheet" href="/static/music-video.css?v=mv-full2" />
   <link rel="stylesheet" href="/static/prompt-library.css?v=4" />
 </head>
 <body>
@@ -43,11 +43,11 @@
           <span class="lang-current" id="lang-current">TR</span>
         </button>
         <div class="lang-menu" id="lang-menu" role="menu" aria-label="Language">
-          <button type="button" class="lang-option" role="menuitemradio" data-lang="en" style="--i:0"><b>EN</b><span>English</span></button>
-          <button type="button" class="lang-option" role="menuitemradio" data-lang="tr" style="--i:1"><b>TR</b><span>Türkçe</span></button>
-          <button type="button" class="lang-option" role="menuitemradio" data-lang="fr" style="--i:2"><b>FR</b><span>Français</span></button>
-          <button type="button" class="lang-option" role="menuitemradio" data-lang="es" style="--i:3"><b>ES</b><span>Español</span></button>
-          <button type="button" class="lang-option" role="menuitemradio" data-lang="de" style="--i:4"><b>DE</b><span>Deutsch</span></button>
+          <button type="button" class="lang-option" role="menuitemradio" data-lang="en" style="--i:0"><b>EN</b><span>English</span><em class="lang-pct" data-lang-pct="en"></em></button>
+          <button type="button" class="lang-option" role="menuitemradio" data-lang="tr" style="--i:1"><b>TR</b><span>Türkçe</span><em class="lang-pct" data-lang-pct="tr"></em></button>
+          <button type="button" class="lang-option" role="menuitemradio" data-lang="fr" style="--i:2"><b>FR</b><span>Français</span><em class="lang-pct" data-lang-pct="fr"></em></button>
+          <button type="button" class="lang-option" role="menuitemradio" data-lang="es" style="--i:3"><b>ES</b><span>Español</span><em class="lang-pct" data-lang-pct="es"></em></button>
+          <button type="button" class="lang-option" role="menuitemradio" data-lang="de" style="--i:4"><b>DE</b><span>Deutsch</span><em class="lang-pct" data-lang-pct="de"></em></button>
         </div>
       </div>
       <button type="button" id="btn-gallery" class="menu-btn" title="Üretilen videolar">Galeri</button>
@@ -297,7 +297,7 @@
           </div>
           <p class="muted mode-hint" id="v2v-hint-motion" data-i18n="hint.v2v">Motion Transfer: kaynak video hareket ve kamera için referanstır. FaceSwap açıkken yüz görseli, prompt yazsan da yüz değiştirmek için kullanılır.</p>
           <p class="muted mode-hint hidden" id="v2v-hint-swap" data-i18n="hint.v2vSwap">Objects swap: kaynak videodaki sahne, kamera ve hareket korunur; prompt’ta adını verdiğin kişi veya nesne eklediğin görseldekiyle değiştirilir. Character Swap LoRA otomatik açılır.</p>
-          <label id="v2v-swap-model-field"><span data-i18n="v2v.swapModel">Character Swap modeli</span>
+          <label id="v2v-swap-model-field" class="hidden"><span data-i18n="v2v.swapModel">Character Swap modeli</span>
             <select id="v2v-swap-model"><option value="character-swap">Akatz · V1</option><option value="character-swap-v15">Akatz · V1.5</option></select>
             <small class="muted" data-i18n="v2v.swapModelHint">Model seçince Karakter / Nesne modu açılır; normal FaceSwap ayrıdır.</small>
           </label>
@@ -307,7 +307,7 @@
               <span class="v2v-drop-icon"><svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M4 6a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v2.5l4-2.5v12l-4-2.5V18a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/></svg></span>
             </span>
             <strong class="v2v-drop-title" id="v2v-motion-label" data-i18n="v2v.motion">Hareketi çıkarmak için referans video ekle</strong>
-            <span class="v2v-drop-sub" data-i18n="v2v.videoLimit">Video süresi: 4–30 sn · çıktı aynı uzunlukta</span>
+            <span class="v2v-drop-sub" data-i18n="v2v.videoLimit">Video süresi: 4–60 sn · çıktı kare ızgarasına oturur</span>
             <span class="file-pick-name" data-i18n-empty="pick.none">Seçilmedi</span>
           </label>
           <div class="ref-thumbs" id="v2v-video-thumbs"></div>
@@ -323,7 +323,17 @@
             <span class="file-pick-name" data-i18n-empty="pick.none">Seçilmedi</span>
           </label>
           <div class="ref-thumbs" id="v2v-image-thumbs"></div>
+          <div id="v2v-character-lock-box" class="hidden">
+            <label class="check"><input type="checkbox" id="v2v-character-lock" /> <span data-i18n="v2v.characterLock">Karakter kilidi</span></label>
+            <p class="muted" id="v2v-character-lock-note" data-i18n="v2v.characterLockHint">Açıkken video taranır. Değiştirilecek karakteri seç; yalnızca o karakter değişir.</p>
+            <div class="face-lock-row" id="v2v-character-lock-faces"></div>
+          </div>
           <label class="check" id="v2v-face-swap-option"><input type="checkbox" id="v2v-face-swap" checked /> <span>Face Swap</span></label>
+          <div id="v2v-face-lock-box">
+            <label class="check"><input type="checkbox" id="v2v-face-lock" /> <span data-i18n="v2v.faceLock">Yüz kilidi</span></label>
+            <p class="muted" id="v2v-face-lock-note" data-i18n="v2v.faceLockHint">Açıkken video taranır. Değiştirilecek yüzü seç; yalnızca o yüz değişir.</p>
+            <div class="face-lock-row" id="v2v-face-lock-faces"></div>
+          </div>
           <label class="check"><input type="checkbox" id="v2v-include-audio" checked /> <span id="v2v-audio-label">Videonun orijinal sesini koru</span></label>
           <label class="check" data-i18n-title="v2v.continuumHint" title="Parçalar ayrı işler yerine tek Continuum çalışmasında üretilir; her parça öncekinin son karelerini bağlam olarak görür. Deneysel."><input type="checkbox" id="v2v-continuum" /> <span data-i18n="v2v.continuum">Parçaları Continuum ile birleştir (deneysel)</span></label>
         </div>
@@ -520,6 +530,9 @@
         <button type="button" class="player-nav player-nav-next hidden" id="btn-player-next" title="Sonraki video" aria-label="Sonraki video" data-i18n-title="ui.btn-player-next.title" data-i18n-aria-label="ui.btn-player-next.aria-label">‹</button>
         <button type="button" class="player-close hidden" id="btn-player-close" title="Aktif üretimi kapat">×</button>
         <video id="player" controls playsinline></video>
+        <div id="welcome-splash" class="welcome-splash" hidden aria-hidden="true">
+          <video id="welcome-splash-video" playsinline preload="auto" disablepictureinpicture></video>
+        </div>
         <button type="button" class="player-nav player-nav-prev hidden" id="btn-player-prev" title="Önceki video" aria-label="Önceki video" data-i18n-title="ui.btn-player-prev.title" data-i18n-aria-label="ui.btn-player-prev.aria-label">›</button>
         <div class="player-empty muted" id="player-empty">Henüz video yok</div>
         <div class="mv-empty mv-result-empty" id="mv-result-empty">
@@ -591,7 +604,7 @@
           <span class="mv-ref-tag" id="mv-ref-tag"></span>
           <div class="mv-empty" id="mv-ref-empty">
             <strong data-i18n="motion.refEmptyTitle">Henüz referans video yok</strong>
-            <span data-i18n="motion.refEmptyBody">Soldaki panelden 4–30 sn'lik bir video ekle; hareketi burada önizlersin.</span>
+            <span data-i18n="motion.refEmptyBody">Soldaki panelden 4–60 sn'lik bir video ekle; hareketi burada önizlersin.</span>
           </div>
         </div>
         <div class="mb-stage gs-stage hidden" id="gs-stage">
@@ -640,6 +653,7 @@
         <button type="button" class="btn-secondary hidden" id="btn-player-delete" data-i18n="job.del">Sil</button>
         <button type="button" class="cta hidden" id="btn-open-prompt" title="Bu videonun üretim prompt’u" data-i18n-title="ui.btn-open-prompt.title">Prompt</button>
         <button type="button" class="btn-secondary" id="btn-video-labels" data-i18n="labels.open" disabled>Labels</button>
+        <button type="button" class="btn-secondary" id="btn-video-upscale" data-i18n="upscale.open" disabled>Upscale</button>
       </div>
       <div class="prod-info" id="prod-info">
         <div class="prod-main">
@@ -1115,6 +1129,7 @@
         <div class="music-video-project-toolbar">
           <select id="music-video-project-select" aria-label="Kayıtlı çalışmalar"><option value="" data-music-text="newRecord">Yeni kayıt</option></select>
           <button type="button" class="btn-secondary" id="music-video-project-save" data-music-text="saveProject">Çalışmayı kaydet</button>
+          <button type="button" class="btn-secondary music-video-project-delete" id="music-video-project-delete" data-music-text="deleteProject" disabled>Sil</button>
         </div>
         <input id="music-video-project-name" type="text" maxlength="160" aria-label="Çalışma adı" placeholder="Çalışma adı" />
         <p id="music-video-project-status" class="muted" role="status"></p>
@@ -1619,7 +1634,7 @@
         </section>
       </div>
       <details class="film-workspace-fold" id="film-workspace-fold">
-        <summary data-i18n="ui.label5">İsteğe bağlı: bölüm düzeni ve çekime özel referans seçimi</summary>
+        <summary data-i18n="ui.label5">Gelişmiş</summary>
         <div id="film-workspace"></div>
       </details>
       <div class="cinema-character-modal hidden" id="cinema-ai-modal" aria-hidden="true">
@@ -1721,7 +1736,7 @@
                 <label class="cinema-scene-grow"><span data-i18n="scene.editor.16">Açı ve bakış yönü</span><input data-scene-field="camera_angle" type="text" data-i18n-placeholder="scene.editor.57" placeholder="Göz hizası, prensese bakış" /></label>
               </div>
               <div class="cinema-scene-row">
-                <label class="cinema-scene-grow"><span data-i18n="scene.editor.17">Kamera hareketi</span><select data-scene-field="camera_movement"><option value="" data-i18n="scene.editor.18">Seç</option><option value="static" data-i18n="scene.editor.19">Sabit</option><option value="push in">Push in</option><option value="pull out">Pull out</option><option value="zoom in">Zoom in</option><option value="zoom out">Zoom out</option><option value="pan left" data-i18n="scene.editor.20">Pan sol</option><option value="pan right" data-i18n="scene.editor.21">Pan sağ</option><option value="tilt up" data-i18n="scene.editor.22">Tilt yukarı</option><option value="tilt down" data-i18n="scene.editor.23">Tilt aşağı</option><option value="truck left" data-i18n="scene.editor.24">Truck sol</option><option value="truck right" data-i18n="scene.editor.25">Truck sağ</option><option value="pedestal up" data-i18n="scene.editor.26">Yüksel</option><option value="pedestal down" data-i18n="scene.editor.27">Alçal</option><option value="arc" data-i18n="scene.editor.28">Yay çiz</option><option value="tracking" data-i18n="scene.editor.29">Takip</option></select></label>
+                <label class="cinema-scene-grow"><span data-i18n="scene.editor.17">Kamera hareketi</span><select data-scene-field="camera_movement"><option value="" data-i18n="scene.editor.18">Seç</option><option value="static" data-i18n="scene.editor.19">Sabit</option><option value="push in">Push in</option><option value="pull out">Pull out</option><option value="zoom in">Zoom in</option><option value="zoom out">Zoom out</option><option value="pan left" data-i18n="scene.editor.20">Pan sol</option><option value="pan right" data-i18n="scene.editor.21">Pan sağ</option><option value="tilt up" data-i18n="scene.editor.22">Tilt yukarı</option><option value="tilt down" data-i18n="scene.editor.23">Tilt aşağı</option><option value="truck left" data-i18n="scene.editor.24">Truck sol</option><option value="truck right" data-i18n="scene.editor.25">Truck sağ</option><option value="pedestal up" data-i18n="scene.editor.26">Yüksel</option><option value="pedestal down" data-i18n="scene.editor.27">Alçal</option><option value="arc" data-i18n="scene.editor.28">Yay çiz</option><option value="tracking" data-i18n="scene.editor.29">Takip</option><option value="handheld" data-i18n="scene.editor.handheld">El kamerası</option></select></label>
                 <label class="cinema-scene-grow"><span data-i18n="scene.editor.30">Hedef</span><input data-scene-field="camera_target" type="text" data-i18n-placeholder="scene.editor.58" placeholder="Miğferin göz aralığı" /></label>
               </div>
               <div class="cinema-scene-row">
@@ -2034,33 +2049,35 @@
     </div>
   </div>
 
-  <script src="/static/i18n.js?v=clip-reproduce1" charset="utf-8"></script>
-  <script src="/static/film-workspace.js?v=ref-roles1" charset="utf-8"></script>
+  <script src="/static/i18n.js?v=charlock1" charset="utf-8"></script>
+  <script src="/static/film-workspace.js?v=takes1" charset="utf-8"></script>
   <script src="/static/plan-review.js?v=1" charset="utf-8"></script>
-  <script src="/static/media-trim.js?v=1" charset="utf-8"></script>
+  <script src="/static/media-trim.js?v=2" charset="utf-8"></script>
   <script src="/static/lora-guidance.js?v=6" charset="utf-8"></script>
   <script src="/static/asset-references.js?v=ref-roles1" charset="utf-8"></script>
   <script src="/static/director-chains.js?v=sequences294-1" charset="utf-8"></script>
   <script src="/static/vram-guard.js?v=2" charset="utf-8"></script>
   <script src="/static/prompt-library.js?v=4" charset="utf-8"></script>
   <script src="/static/roadmap-map.js?v=3" charset="utf-8"></script>
-  <script src="/static/app.js?v=update-notice1" charset="utf-8"></script>
-  <script src="/static/music-timeline.js?v=5" charset="utf-8"></script>
-  <script src="/static/music-video.js?v=mv-edit31" charset="utf-8"></script>
+  <script src="/static/app.js?v=charlock1" charset="utf-8"></script>
+  <script src="/static/welcome-splash.js?v=1" charset="utf-8"></script>
+  <script src="/static/music-timeline.js?v=16" charset="utf-8"></script>
+  <script src="/static/music-video.js?v=mv-tail1" charset="utf-8"></script>
   <script src="/static/lora-access.js?v=film1" charset="utf-8"></script>
   <script src="/static/model-storage.js?v=hardware3" charset="utf-8"></script>
-  <script src="/static/model-downloads.js?v=3" charset="utf-8"></script>
+  <script src="/static/model-downloads.js?v=4" charset="utf-8"></script>
   <script src="/static/studio-guide.js?v=8" charset="utf-8"></script>
   <script src="/static/workflow-access.js?v=theme-variety1" charset="utf-8"></script>
 <script src="/static/h3-enhancements.js?v=4"></script>
   <script src="/static/video-workflows.js?v=17"></script>
   <script src="/static/build-planner.js?v=1"></script>
   <script src="/static/video-labels.js?v=1"></script>
+  <script src="/static/video-upscale.js?v=3"></script>
   <script src="/static/motion-sketch.js?v=6"></script>
   <script src="/static/motion-robot.js?v=9"></script>
-  <script src="/static/game-sprites.js?v=director9-7"></script>
+  <script src="/static/game-sprites.js?v=accel1"></script>
   <script src="/static/scene-selectors.js?v=9"></script>
   <script src="/static/scene-settings.js?v=3"></script>
-  <script src="/static/sponsor-banner.js?v=7"></script>
+  <script src="/static/sponsor-banner.js?v=8"></script>
 </body>
 </html>

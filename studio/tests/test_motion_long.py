@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 from lib.frames import duration_to_length
-from lib.motion_long import FPS, part_prompts, plan_windows
+from lib.motion_long import FPS, cover_chunks, grid_output_seconds, part_prompts, plan_windows
 
 
 class PlanWindowsTest(unittest.TestCase):
@@ -26,6 +26,31 @@ class PlanWindowsTest(unittest.TestCase):
         for window in windows[1:]:
             self.assertEqual(window["skip"], 1)
             self.assertAlmostEqual(window["ref_start"] * FPS, window["start_frame"] - 1)
+
+    def test_any_length_is_covered_in_five_second_sections(self):
+        self.assertEqual(cover_chunks(4), 1)
+        self.assertEqual(cover_chunks(7), 2)
+        self.assertEqual(cover_chunks(10), 2)
+        self.assertEqual(cover_chunks(12), 3)
+        self.assertEqual(cover_chunks(15), 3)
+        self.assertEqual(cover_chunks(16), 4)
+        self.assertEqual(cover_chunks(22), 5)
+        self.assertEqual(cover_chunks(30), 6)
+        self.assertEqual(cover_chunks(60), 12)
+        self.assertAlmostEqual(grid_output_seconds(5), 124 / 24)
+        self.assertAlmostEqual(grid_output_seconds(15), 15.5)
+        self.assertAlmostEqual(grid_output_seconds(60), 62.0)
+        self.assertEqual(cover_chunks(10.4), 2)
+
+    def test_fifteen_second_video_stays_three_five_second_parts(self):
+        windows = plan_windows(15.0, 15)
+        self.assertEqual([w["duration"] for w in windows], [5, 5, 5])
+        self.assertEqual(sum(w["frames"] for w in windows), 360)
+
+    def test_thirty_seconds_stays_in_five_second_parts(self):
+        windows = plan_windows(30.0, 15)
+        self.assertEqual([w["duration"] for w in windows], [5] * 6)
+        self.assertEqual(sum(w["frames"] for w in windows), 720)
 
     def test_short_tail_joins_previous_part(self):
         windows = plan_windows(10.5)

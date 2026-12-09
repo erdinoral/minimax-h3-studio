@@ -5,7 +5,7 @@ import re
 import shutil
 from pathlib import Path
 import httpx
-from . import h3_models, loras, lora_access, optional_models
+from . import h3_models, loras, lora_access, optional_models, video_upscale
 
 GB = 1000 ** 3
 
@@ -78,7 +78,7 @@ def _lora_folder(spec):
 
 def _items():
     items = {}
-    for pack in PACKS:
+    for pack in PACKS + video_upscale.download_packs():
         items[pack["id"]] = {**pack, "kind": "pack"}
     single = optional_models.SINGULARITY
     items[single["id"]] = {"id": single["id"], "group": "optional", "kind": "singularity", "bytes": single["bytes"],
@@ -153,7 +153,10 @@ def enqueue(ids):
     if unknown:
         raise KeyError(unknown[0])
     for item_id in ids:
-        if item_id not in _queue and not _installed(items[item_id]):
+        item = items[item_id]
+        if item.get("needs_key") and not lora_access.key():
+            raise ValueError("lora.civitaiKey")
+        if item_id not in _queue and not _installed(item):
             _errors.pop(item_id, None)
             _queue.append(item_id)
     if _queue and not busy():
@@ -239,17 +242,21 @@ async def _fetch(target: Path, url, spec, finished):
     if expected and offset >= expected:
         partial.unlink()
         offset = 0
-    headers = lora_access.request_headers(url)
-    if offset:
-        headers["Range"] = f"bytes={offset}-"
-    async with httpx.AsyncClient(follow_redirects=True, timeout=httpx.Timeout(60, connect=30)) as client:
-        async with client.stream("GET", url, headers=headers) as response:
+    extra = {"Range": f"bytes={offset}-"} if offset else None
+    async with httpx.AsyncClient(timeout=httpx.Timeout(120, connect=30)) as client:
+        response = await lora_access.open_stream(client, url, extra)
+        try:
             if response.status_code == 416:
                 partial.unlink(missing_ok=True)
                 raise ValueError("Resume range rejected; partial file removed, try again")
             if response.status_code in (401, 403):
-                raise ValueError("Access denied (Civitai key required)" if "civitai.com" in url else f"HTTP {response.status_code}")
+                await response.aread()
+                raise ValueError("lora.civitaiKey" if "civitai.com" in url else f"HTTP {response.status_code}")
             response.raise_for_status()
+            kind = (response.headers.get("content-type") or "").lower()
+            if "text/html" in kind or "application/json" in kind:
+                await response.aread()
+                raise ValueError("lora.civitaiKey" if "civitai.com" in url else "Download was not a model file")
             resumed = bool(offset) and response.status_code == 206
             received = offset if resumed else 0
             length = int(response.headers.get("content-length") or 0)
@@ -264,6 +271,8 @@ async def _fetch(target: Path, url, spec, finished):
                     stream.write(chunk)
                     received += len(chunk)
                     _current["done"] = finished + received
+        finally:
+            await response.aclose()
     if total and partial.stat().st_size != total:
         raise ValueError("Download size mismatch")
     _current["phase"] = "verifying"

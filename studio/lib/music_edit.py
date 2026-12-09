@@ -33,6 +33,28 @@ def finite(value):
     return number
 
 
+_JOB_ID = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
+
+
+def finished_clip(data_dir, jobs, job_id):
+    """A finished take may have left the live queue and remain only in the gallery."""
+    job_id = str(job_id or '')
+    job = next((item for item in jobs if item.get('id') == job_id), None)
+    if job and job.get('status') != 'done':
+        raise ValueError('A selected take is not ready or was deleted')
+    candidates = []
+    if job and job.get('local_path'):
+        candidates.append(Path(job['local_path']))
+    if _JOB_ID.fullmatch(job_id):
+        candidates.extend((data_dir / 'clips' / f'{job_id}.mp4', data_dir / 'gallery' / f'{job_id}.mp4'))
+    allowed = [(data_dir / 'clips').resolve(), (data_dir / 'gallery').resolve()]
+    for candidate in candidates:
+        path = candidate.resolve()
+        if any(path.is_relative_to(folder) for folder in allowed) and path.is_file():
+            return path
+    raise ValueError('A selected take is not ready or was deleted')
+
+
 def export_sequence(data_dir, jobs, song_file, clips, key):
     data_dir = Path(data_dir)
     if not re.fullmatch(r'[0-9a-f]{64}\.(mp3|wav|flac|ogg|m4a|aac)', str(song_file)):
@@ -48,20 +70,14 @@ def export_sequence(data_dir, jobs, song_file, clips, key):
         start, duration, trim = (finite(clip.get(k, 0)) for k in ('start', 'duration', 'trim_in'))
         if abs(start - at) > .05 or duration <= 0 or trim < 0:
             raise ValueError('The sequence has a gap, overlap or invalid trim')
-        job = next((j for j in jobs if j.get('id') == clip.get('job_id')), None)
-        if not job or job.get('status') != 'done':
-            raise ValueError('A selected take is not ready or was deleted')
-        path = Path(job.get('local_path') or data_dir / 'clips' / f"{job['id']}.mp4").resolve()
-        allowed = [data_dir / 'clips', data_dir / 'gallery']
-        if not any(path.is_relative_to(folder.resolve()) for folder in allowed) or not path.is_file():
-            raise ValueError('A selected clip file is unavailable')
+        path = finished_clip(data_dir, jobs, clip.get('job_id'))
         info = probe(path)
         if duration + trim > float(info['format']['duration']) + .12:
             raise ValueError('Trim exceeds the available video duration')
         plan.append((path, trim, duration, info))
         at += duration
-    if at > 3600 or at > float(probe(song)['format']['duration']) + .05:
-        raise ValueError('The sequence is longer than the song or the one-hour export limit')
+    if at > 3600:
+        raise ValueError('The sequence is longer than the one-hour export limit')
     first = next(s for s in plan[0][3]['streams'] if s['codec_type'] == 'video')
     width, height = int(first['width']) // 2 * 2, int(first['height']) // 2 * 2
     rate = first.get('avg_frame_rate', '24/1').split('/')
@@ -78,8 +94,10 @@ def export_sequence(data_dir, jobs, song_file, clips, key):
                  '-vf', f'scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={fps},tpad=stop_mode=clone:stop_duration=0.15',
                  '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-pix_fmt', 'yuv420p', str(folder / f'clip-{i}.mp4')])
         (folder / 'sequence.txt').write_text(''.join(f"file 'clip-{i}.mp4'\n" for i in range(len(plan))), encoding='utf-8')
+        # The picture can run past the song. Silence fills the tail so every scene stays in the file.
         run([ffmpeg, '-v', 'error', '-y', '-f', 'concat', '-safe', '0', '-i', 'sequence.txt', '-i', str(song.resolve()),
-             '-map', '0:v:0', '-map', '1:a:0', '-t', str(at), '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k',
+             '-filter_complex', f'[1:a]apad,atrim=0:{at:.3f},asetpts=PTS-STARTPTS[a]',
+             '-map', '0:v:0', '-map', '[a]', '-t', f'{at:.3f}', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k',
              '-movflags', '+faststart', str(output.resolve())], cwd=folder)
     return output, at
 

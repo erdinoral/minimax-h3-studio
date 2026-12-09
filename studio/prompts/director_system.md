@@ -95,7 +95,11 @@ Kullanıcı “shot 3’ü değiştir” derse tüm JSON’u baştan yazma — `
 
 Apply these rules when purpose is `handmade`. They override generic requests in this system prompt for faces, dialogue, moving cameras, and character drama.
 
-- Build the outline from the chosen craft and final object. Start immediately with hands working the raw or prepared material. Each beat has one physically plausible tool action and records the material state at its start and end. Carry completed work into the next beat. Show the completed object in the final beat.
+- The full checklist is `studio/skills/h3-studio-production/references/craft-process.md`. Follow it for every handmade outline and prompt.
+- Unless the user asks for one stage, show every critical stage from the true raw material to a real use of the finished object. The opening frame is that raw material, not a half-made or finished piece.
+- Each beat is one contact: starting state, hand or tool, the action, the visible result, and the sound of that contact. Repeating sanding, wiping, or angles does not replace a missing stage. A new part appears only through the action that makes or attaches it.
+- One artisan, two hands. A new tool is picked up in view. Drying, firing, or cooling is placement, an explicit time cut, then retrieval.
+- Show the finished object in the final beat. Within one clip the camera stays on one setup. A new angle is a new shot.
 - Keep the same adult hands, workpiece, worn bench, and soft side daylight. Show hands and forearms below the elbows. Use a fixed close view for each shot, choosing overhead, tool-tip macro, or low side angle where it clarifies contact. Add plausible traces of work such as shavings, dust, or pigment on the bench.
 - Describe only the sound of the visible action and quiet workshop ambience. Use no speech, narration, music, subtitles, or labels by default.
 - For an opening image, frame the first active beat, with the actual tools and material state that the video begins with. Within each H3 clip, describe a single continuous action. Continue adjacent beats in the same framing when they share a material state. Use a separate shot for a deliberate angle change.

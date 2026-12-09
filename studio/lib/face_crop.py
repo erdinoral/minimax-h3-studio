@@ -58,3 +58,235 @@ def crop_main_face(source: Path, output: Path, model_folder: Path) -> Optional[P
         return None
     encoded.tofile(str(output))
     return output
+
+
+def assign_places(points: list[dict]) -> list[dict]:
+    """Give each detected person a unique place phrase the FaceSwap prompt can name."""
+    def bucket(nx: float) -> str:
+        if nx < 0.38:
+            return "left"
+        if nx > 0.62:
+            return "right"
+        return "center"
+
+    place = {"left": "on the left", "center": "in the center", "right": "on the right"}
+    groups: dict[str, list[dict]] = {"left": [], "center": [], "right": []}
+    for point in points:
+        groups[bucket(float(point["nx"]))].append(point)
+    labels: dict[str, tuple[str, str]] = {}
+    for key, group in groups.items():
+        if not group:
+            continue
+        if len(group) == 1:
+            labels[group[0]["id"]] = (f"person {place[key]}", key)
+            continue
+        spread = max(p["ny"] for p in group) - min(p["ny"] for p in group)
+        if spread >= 0.10:
+            ordered = sorted(group, key=lambda p: p["ny"])
+            for index, point in enumerate(ordered):
+                word = "higher" if index == 0 else "lower" if index == len(ordered) - 1 else "middle"
+                code = f"{word}-{key}"
+                labels[point["id"]] = (f"{word} person {place[key]}", code)
+        else:
+            ordered = sorted(group, key=lambda p: -p["area"])
+            for index, point in enumerate(ordered):
+                word = "larger" if index == 0 else "smaller" if index == len(ordered) - 1 else "middle"
+                code = f"{word}-{key}"
+                labels[point["id"]] = (f"{word} person {place[key]}", code)
+    ranked = []
+    for point in points:
+        label, code = labels[point["id"]]
+        ranked.append({**point, "label": label, "code": code})
+    return ranked
+
+
+def scan_video_faces(video: Path, model_folder: Path, preview_dir: Path, samples: int = 8) -> list[dict]:
+    """Sample a reference video and return one preview per distinct face."""
+    import cv2
+
+    cap = cv2.VideoCapture(str(video))
+    if not cap.isOpened():
+        return []
+    try:
+        total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+        if total < 1:
+            return []
+        count = max(1, min(int(samples), total))
+        indexes = sorted({int(round(i * (total - 1) / max(count - 1, 1))) for i in range(count)})
+        ok, frame = cap.read()
+        if not ok or frame is None:
+            return []
+        height, width = frame.shape[:2]
+        detector = cv2.FaceDetectorYN.create(str(_model(model_folder)), "", (width, height), 0.6, 0.3, 8)
+        tracks: list[dict] = []
+        for index in indexes:
+            cap.set(cv2.CAP_PROP_POS_FRAMES, index)
+            ok, frame = cap.read()
+            if not ok or frame is None:
+                continue
+            height, width = frame.shape[:2]
+            detector.setInputSize((width, height))
+            _, faces = detector.detect(frame)
+            if faces is None:
+                continue
+            for face in faces:
+                x, y, fw, fh = [float(v) for v in face[:4]]
+                if fw < 24 or fh < 24:
+                    continue
+                crop = _head_crop(frame, x, y, fw, fh)
+                if crop is None:
+                    continue
+                det = {
+                    "frame": index,
+                    "nx": (x + fw / 2) / width,
+                    "ny": (y + fh / 2) / height,
+                    "area": fw * fh,
+                    "crop": crop,
+                    **_face_signature(crop),
+                }
+                best_at, best_score = -1, 0.45
+                for at, track in enumerate(tracks):
+                    if _shares_frame(track["hits"], det):
+                        continue
+                    score = max(_track_score(hit, det) for hit in track["hits"])
+                    if score > best_score:
+                        best_at, best_score = at, score
+                if best_at < 0:
+                    tracks.append({"hits": [det]})
+                else:
+                    tracks[best_at]["hits"].append(det)
+        tracks = merge_same_person(tracks)
+        preview_dir.mkdir(parents=True, exist_ok=True)
+        points = []
+        crops = []
+        for number, track in enumerate(tracks, start=1):
+            hit = max(track["hits"], key=lambda item: item["area"])
+            points.append({
+                "id": f"f{number}",
+                "nx": sum(item["nx"] for item in track["hits"]) / len(track["hits"]),
+                "ny": sum(item["ny"] for item in track["hits"]) / len(track["hits"]),
+                "area": hit["area"],
+                "samples": len(track["hits"]),
+            })
+            crops.append(hit["crop"])
+        found = []
+        for point, crop in zip(assign_places(points), crops):
+            name = f"{point['id']}.jpg"
+            ok, encoded = cv2.imencode(".jpg", crop, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
+            if not ok:
+                continue
+            (preview_dir / name).write_bytes(encoded.tobytes())
+            found.append({
+                "id": point["id"],
+                "label": point["label"],
+                "code": point["code"],
+                "file": name,
+                "samples": point["samples"],
+            })
+        return found
+    finally:
+        cap.release()
+
+
+def _head_crop(image, x: float, y: float, fw: float, fh: float):
+    import cv2
+
+    height, width = image.shape[:2]
+    side = min(max(fw, fh) * HEAD_SCALE, width, height)
+    cx, cy = x + fw / 2, y + fh / 2 - fh * 0.12
+    left = int(min(max(cx - side / 2, 0), width - side))
+    top = int(min(max(cy - side / 2, 0), height - side))
+    crop = image[top:top + int(side), left:left + int(side)]
+    if crop.size == 0:
+        return None
+    return cv2.resize(crop, (160, 160), interpolation=cv2.INTER_AREA)
+
+
+def _face_hist(crop):
+    import cv2
+
+    hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+    hist = cv2.calcHist([hsv], [0, 1], None, [16, 8], [0, 180, 0, 256])
+    cv2.normalize(hist, hist)
+    return hist
+
+
+def _face_signature(crop) -> dict:
+    """Identity from the inner face, so a closer shot is not a new person."""
+    import cv2
+    import numpy as np
+
+    inner = crop[24:136, 36:124]
+    gray = cv2.resize(cv2.cvtColor(inner, cv2.COLOR_BGR2GRAY), (24, 24), interpolation=cv2.INTER_AREA)
+    return {
+        "hist": _face_hist(inner),
+        "gray": gray.astype(np.float32),
+        "hair": float(gray[:8, :].mean()),
+    }
+
+
+def _identity_score(previous: dict, current: dict) -> float:
+    import cv2
+
+    if abs(float(previous["hair"]) - float(current["hair"])) > 45:
+        return -1.0
+    hist = float(cv2.compareHist(previous["hist"], current["hist"], cv2.HISTCMP_CORREL))
+    first = previous["gray"]
+    second = current["gray"]
+    first = (first - first.mean()) / (float(first.std()) + 1e-3)
+    second = (second - second.mean()) / (float(second.std()) + 1e-3)
+    shape = float((first * second).mean())
+    return 0.6 * hist + 0.4 * shape
+
+
+def _shares_frame(hits: list[dict], det: dict) -> bool:
+    return any(hit["frame"] == det["frame"] for hit in hits)
+
+
+def _track_score(previous: dict, current: dict) -> float:
+    score = _identity_score(previous, current)
+    dx = abs(previous["nx"] - current["nx"])
+    dy = abs(previous["ny"] - current["ny"])
+    # A close-up of the same person can jump in size and position between samples.
+    if score >= 0.62:
+        return score
+    if dx > 0.34 or dy > 0.40 or score < 0.20:
+        return -1
+    return score - dx * 0.2
+
+
+def merge_same_person(tracks: list[dict]) -> list[dict]:
+    """Collapse a far shot and a close shot of one person. People in the same frame stay apart."""
+    if len(tracks) < 2:
+        return tracks
+    parent = list(range(len(tracks)))
+
+    def find(index: int) -> int:
+        while parent[index] != index:
+            parent[index] = parent[parent[index]]
+            index = parent[index]
+        return index
+
+    reps = [max(track["hits"], key=lambda hit: hit["area"]) for track in tracks]
+    for left in range(len(tracks)):
+        for right in range(left + 1, len(tracks)):
+            if _distinct_in_one_frame(tracks[left]["hits"], tracks[right]["hits"]):
+                continue
+            if _identity_score(reps[left], reps[right]) >= 0.62:
+                parent[find(right)] = find(left)
+    grouped: dict[int, dict] = {}
+    for index, track in enumerate(tracks):
+        root = find(index)
+        grouped.setdefault(root, {"hits": []})["hits"].extend(track["hits"])
+    return list(grouped.values())
+
+
+def _distinct_in_one_frame(left: list[dict], right: list[dict]) -> bool:
+    by_frame: dict[int, list[dict]] = {}
+    for hit in left:
+        by_frame.setdefault(hit["frame"], []).append(hit)
+    for hit in right:
+        for other in by_frame.get(hit["frame"], []):
+            if abs(other["nx"] - hit["nx"]) > 0.08 or abs(other["ny"] - hit["ny"]) > 0.08:
+                return True
+    return False

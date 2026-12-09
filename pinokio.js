@@ -365,7 +365,7 @@ module.exports = {
         text: `Auto-update on Start: ${autoUpdate ? "On" : "Off"}`,
         href: "auto-update.js",
         params: {
-          enable: !autoUpdate
+          enable: autoUpdate ? "off" : "on"
         },
         mode: "refresh"
       }, {

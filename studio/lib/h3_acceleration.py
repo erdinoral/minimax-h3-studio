@@ -7,6 +7,7 @@ from pathlib import Path
 
 SETTINGS_PATH = Path(__file__).resolve().parents[1] / "data" / "h3_acceleration.json"
 PRESETS = {"light": 0.25, "balanced": 0.5, "strong": 0.75}
+LOW_VRAM_PROFILES = ("balanced", "low_vram", "minimum_vram", "maximum_speed", "custom")
 _render_settings = contextvars.ContextVar('h3_render_acceleration', default=None)
 
 
@@ -64,11 +65,18 @@ def clean_settings(raw):
         weight = PRESETS.get(preset, 0.5)
     if preset in PRESETS and weight != PRESETS[preset]:
         preset = "custom"
+    low_vram_profile = raw.get("low_vram_profile", "low_vram")
+    if low_vram_profile not in LOW_VRAM_PROFILES:
+        low_vram_profile = "low_vram"
     return {"spectrum_enabled": raw.get("spectrum_enabled") is True,
             "spectrum_preset": preset, "spectrum_blend_weight": weight,
             "sparse_enabled": raw.get("sparse_enabled") is True,
             # Missing means on: SageAttention ran automatically before it became switchable.
-            "sage_enabled": raw.get("sage_enabled") is not False}
+            "sage_enabled": raw.get("sage_enabled") is not False,
+            # Driven by hardware setup (lowMemory), not a default accelerator.
+            "low_vram_enabled": raw.get("low_vram_enabled") is True,
+            "low_vram_profile": low_vram_profile,
+            "low_vram_prefetch": "disable" if raw.get("low_vram_prefetch") == "disable" else "keep"}
 
 
 def load_settings(path=None):

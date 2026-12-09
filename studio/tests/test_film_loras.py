@@ -1,3 +1,4 @@
+import asyncio
 import json
 import hashlib
 import tempfile
@@ -5,6 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 from urllib.request import Request
+import httpx
 from lib import loras, lora_access
 
 
@@ -36,6 +38,26 @@ class FilmLoras(unittest.TestCase):
                 loras.verify_download(path,{"sha256":"0"*64})
             path.write_text('<html>Login required</html>')
             self.assertFalse(loras.valid_safetensors(path))
+
+    def test_redirect_strips_key_before_the_cdn(self):
+        seen = []
+
+        def handler(request):
+            seen.append((request.url.host, request.headers.get("authorization")))
+            if request.url.host == "civitai.com":
+                return httpx.Response(302, headers={"location": "https://cdn.example.test/file.safetensors"})
+            return httpx.Response(200, content=b"ok")
+
+        async def go():
+            transport = httpx.MockTransport(handler)
+            async with httpx.AsyncClient(transport=transport) as client:
+                response = await lora_access.open_stream(client, "https://civitai.com/api/download/models/1")
+                self.assertEqual(response.status_code, 200)
+                await response.aclose()
+
+        with patch.object(lora_access, "key", return_value="private"):
+            asyncio.run(go())
+        self.assertEqual(seen, [("civitai.com", "Bearer private"), ("cdn.example.test", None)])
 
     def test_key_is_not_sent_to_other_hosts(self):
         with patch.object(lora_access,"key",return_value="private"):

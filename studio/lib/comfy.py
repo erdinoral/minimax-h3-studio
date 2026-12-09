@@ -51,7 +51,8 @@ def enhance_ref_prompt(
                 "opening composition, setting and action below. This is a new camera shot. "
                 "The numbered pictures are appearance references for their assigned assets only. "
                 "Use facial identity, hair, wardrobe, animal markings and environment materials; "
-                "the scene description determines pose, blocking and camera framing. "
+                "match each assigned face exactly, and do not replace it with a famous or generic version of the name. "
+                "The scene description determines pose, blocking and camera framing. "
                 "Do not display, animate or transition out of the reference photographs. "
                 "No opening portrait, turntable, character sheet, studio backdrop, reference montage "
                 "or dissolve into the scene.\n\n" + prompt
@@ -118,7 +119,7 @@ def enhance_ref_prompt(
     return prompt
 
 
-def enhance_video_ref_prompt(text: str, *, n_videos: int, role: str = "motion", n_images: int = 0) -> str:
+def enhance_video_ref_prompt(text: str, *, n_videos: int, role: str = "motion", n_images: int = 0, face_target: str = "") -> str:
     """Give Ref2VA video inputs their required tags and a transform-first role.
 
     Ref2VA only associates a connected video with the requested role when the
@@ -150,6 +151,9 @@ def enhance_video_ref_prompt(text: str, *, n_videos: int, role: str = "motion", 
             "Match the replacement face to each source frame's lighting and shadows. "
             "The selected face is the sole edited region."
         )
+        target = " ".join(str(face_target or "").split())
+        if target:
+            lock += f" Face lock: change only the {target}. Leave every other face unchanged."
         if "Source timeline lock:" in prompt:
             return prompt
         return (
@@ -157,17 +161,26 @@ def enhance_video_ref_prompt(text: str, *, n_videos: int, role: str = "motion", 
             f"{lock}\n\nApply the face identity in {pics} to the main person, matching "
             "the source head pose, expressions, mouth shapes and lip timing."
         ).strip()
-    if has_tags:
-        return prompt
     if role == "swap":
+        target = " ".join(str(face_target or "").split())
+        lock = ""
+        if target and "Character lock:" not in prompt:
+            lock = (
+                f"Character lock: change only the {target}. "
+                "Leave every other person and object unchanged.\n\n"
+            )
+        if has_tags:
+            return f"{lock}{prompt}".strip()
         return (
-            f"{tags} {'is the source video' if n_videos == 1 else 'are the source videos'} to edit. "
+            f"{lock}{tags} {'is the source video' if n_videos == 1 else 'are the source videos'} to edit. "
             "Keep its scene, background, camera movement, framing, timing, lighting and every "
             "other person and object unchanged. Replace only the subject named below with the "
             f"subject shown in {pics}, matching its appearance exactly while keeping the original "
             "motion, pose, scale and contact with the scene.\n\n"
             f"{prompt}"
         ).strip()
+    if has_tags:
+        return prompt
     return (
         f"{tags} {'is' if n_videos == 1 else 'are'} motion, timing, choreography, "
         "and camera reference only. Keep their action and framing, but transform "
@@ -1193,16 +1206,23 @@ def apply_sage_attention(
     *,
     comfy_root: Optional[Path] = None,
 ) -> dict[str, Any]:
-    """SageAttention first, then opt-in Sol sparse attention, then Spectrum.
+    """Low-VRAM MLP chunk (optional), then Sage, Sol sparse, then Spectrum.
 
-    Sparse chains its override on top of Sage, so its dense fallback runs Sage.
+    Low-VRAM sits closest to the UNET loader. Sparse chains on top of Sage so
+    its dense fallback still runs Sage.
     """
+    settings = h3_acceleration.load_settings()
+    if settings.get("low_vram_enabled"):
+        g = apply_low_vram(
+            g,
+            memory_profile=settings.get("low_vram_profile") or "low_vram",
+            block_prefetch=settings.get("low_vram_prefetch") or "keep",
+        )
     sage = str(mode or "").strip()
     if sage == "auto":
         sage = detect_sage_mode(comfy_root) or ""
     if sage in _SAGE_MODES:
         g = _insert_h3_model_patch(g, "PathchSageAttentionKJ", {"sage_attention": sage})
-    settings = h3_acceleration.load_settings()
     if settings["sparse_enabled"]:
         g = apply_sparse_attention(g)
     return apply_spectrum(g, blend_weight=settings["spectrum_blend_weight"]) if settings["spectrum_enabled"] else g
@@ -1236,6 +1256,24 @@ def apply_sparse_attention(g: dict[str, Any]) -> dict[str, Any]:
         "start_percent": 0.2, "end_percent": 1.0, "dense_blocks": "",
         "min_tokens": 12288, "extra_tokens": 256,
         "sink_conditioning": "exact_kv_and_rows", "verbose": True,
+    })
+
+
+def apply_low_vram(
+    g: dict[str, Any],
+    *,
+    memory_profile: str = "low_vram",
+    block_prefetch: str = "keep",
+) -> dict[str, Any]:
+    """Chunk H3 MLP tokens to cut peak activation VRAM (ComfyUI-MiniMaxH3-LowVRAM)."""
+    profile = memory_profile if memory_profile in h3_acceleration.LOW_VRAM_PROFILES else "low_vram"
+    prefetch = "disable" if block_prefetch == "disable" else "keep"
+    return _insert_h3_model_patch(g, "MiniMaxH3LowVRAM", {
+        "enabled": True,
+        "memory_profile": profile,
+        "custom_chunk_tokens": 8192,
+        "block_prefetch": prefetch,
+        "verbose": False,
     })
 
 

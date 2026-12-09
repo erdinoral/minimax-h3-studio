@@ -17,6 +17,28 @@ module.exports = {
     {
       method: "shell.run",
       params: {
+        path: "app/custom_nodes",
+        message: [
+          "git clone https://github.com/lericogit/ComfyUI-MiniMaxH3-LowVRAM.git",
+          "git -C ComfyUI-MiniMaxH3-LowVRAM checkout f34cb9b8311ab1a1df31e9aa3c74bcd851c7bd36"
+        ]
+      },
+      when: "{{!exists('app/custom_nodes/ComfyUI-MiniMaxH3-LowVRAM')}}"
+    },
+    {
+      method: "shell.run",
+      params: {
+        path: "app/custom_nodes/ComfyUI-MiniMaxH3-LowVRAM",
+        message: [
+          "git fetch",
+          "git checkout f34cb9b8311ab1a1df31e9aa3c74bcd851c7bd36"
+        ]
+      },
+      when: "{{exists('app/custom_nodes/ComfyUI-MiniMaxH3-LowVRAM')}}"
+    },
+    {
+      method: "shell.run",
+      params: {
         path: "app",
         message: "git pull"
       }

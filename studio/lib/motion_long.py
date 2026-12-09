@@ -6,6 +6,7 @@ so dropping that duplicated first frame keeps the joined timeline exact.
 """
 from __future__ import annotations
 
+import math
 from pathlib import Path
 from typing import Optional
 
@@ -16,16 +17,52 @@ SEGMENT_SECONDS = 5.0
 # 2/3 s renders are trimmed after generation, which would remove the frames a part needs.
 RENDER_DURATIONS = (4, 5, 6, 8, 10)
 MIN_SECONDS = 4.0
-MAX_SECONDS = 30.0
+MAX_SECONDS = 60.0
 
 
 def probe_seconds(path: Path) -> float:
     return _probe_duration(_ffmpeg(), Path(path))
 
 
+def grid_output_seconds(total_seconds: float) -> float:
+    """Picture length after 5 s parts. Each part is 124 frames, 5.17 s, not 5.00."""
+    return cover_chunks(total_seconds) * duration_to_length(int(SEGMENT_SECONDS)) / FPS
+
+
+def cover_chunks(total_seconds: float, segment_seconds: float = SEGMENT_SECONDS) -> int:
+    """How many 5 s sections cover this video. A tail under 1 s joins the previous section."""
+    total = int(round(min(float(total_seconds), MAX_SECONDS) * FPS))
+    step = int(round(float(segment_choice(segment_seconds)) * FPS))
+    if total < 1 or step < 1:
+        return 1
+    chunks = max(1, math.ceil(total / step))
+    if chunks > 1 and total - (chunks - 1) * step < FPS:
+        chunks -= 1
+    return chunks
+
+
+def segment_choice(value) -> int:
+    """Motion part length. One long pass crashes a 16 GB GPU, so every part stays at 5 s."""
+    try:
+        choice = int(round(float(value)))
+    except (TypeError, ValueError):
+        choice = int(SEGMENT_SECONDS)
+    if choice in (2, 3):
+        choice = 4
+    if choice > int(SEGMENT_SECONDS):
+        choice = int(SEGMENT_SECONDS)
+    if choice not in (4, 5):
+        choice = int(SEGMENT_SECONDS)
+    return choice
+
+
+def _covers(need_frames: int):
+    return next((d for d in RENDER_DURATIONS if duration_to_length(d) >= need_frames), None)
+
+
 def plan_windows(total_seconds: float, segment_seconds: float = SEGMENT_SECONDS) -> list[dict]:
     total = int(round(float(total_seconds) * FPS))
-    step = int(round(float(segment_seconds) * FPS))
+    step = int(round(float(segment_choice(segment_seconds)) * FPS))
     if total < FPS or step < FPS:
         raise ValueError("Reference video is too short")
     spans: list[list[int]] = []
@@ -34,14 +71,18 @@ def plan_windows(total_seconds: float, segment_seconds: float = SEGMENT_SECONDS)
         frames = min(step, total - start)
         spans.append([start, frames])
         start += frames
-    # A sub-second tail gives H3 too little motion to follow; fold it into the previous part.
+    # A sub-second tail gives H3 too little motion to follow; fold it into the previous part
+    # when that part still fits a supported render.
     if len(spans) > 1 and spans[-1][1] < FPS:
-        spans[-2][1] += spans.pop()[1]
+        prev_index = len(spans) - 2
+        skip = 0 if prev_index == 0 else 1
+        if _covers(spans[-2][1] + spans[-1][1] + skip):
+            spans[-2][1] += spans.pop()[1]
     windows = []
     for index, (start, frames) in enumerate(spans):
         skip = 0 if index == 0 else 1
         need = frames + skip
-        duration = next((d for d in RENDER_DURATIONS if duration_to_length(d) >= need), None)
+        duration = _covers(need)
         if duration is None:
             raise ValueError("Motion Transfer part is longer than a supported render")
         windows.append({

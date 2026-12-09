@@ -248,6 +248,16 @@ def pick_image_for_role(
     return tagged[0], f"fallback:first_for_{role}"
 
 
+def face_lock_image(images: list[dict[str, Any]], primary_file: str, role: str) -> dict[str, Any] | None:
+    """A separate face still, when the shot's main view is not already the face."""
+    if role == "face_close" or not primary_file:
+        return None
+    face, _reason = pick_image_for_role(ensure_view_roles(images), "face_close", fallback=False)
+    if not face or face.get("file") in (None, "", primary_file):
+        return None
+    return face
+
+
 def character_visible(asset: dict[str, Any], ctx: dict[str, str], *, bindings_explicit: bool) -> bool:
     """If visible_characters / cast is set, drop characters not listed. Explicit bindings stay."""
     if bindings_explicit:

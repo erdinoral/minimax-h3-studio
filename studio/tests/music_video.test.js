@@ -62,6 +62,45 @@ test('performer clips retain identity and audio-driven singing', () => {
   assert.match(result.sectionPrefix, /same performer/);
 });
 
+test('only a draft regenerate uses Pika; 768p stays LoRA-free with accelerators', () => {
+  const plan = readFunction('function musicRegeneratePlan', 'async function musicPresetLora');
+  const draft = plan('draft', 22);
+  assert.equal(draft.speedLora, true);
+  assert.equal(draft.steps, 6);
+  assert.equal(draft.sampler, 'lcm');
+  const quality = plan('high', 22);
+  assert.equal(quality.speedLora, false);
+  assert.equal(quality.steps, 22);
+  assert.equal(quality.sampler, 'res_multistep');
+  assert.equal(quality.continuum_extendable, false);
+  assert.equal(quality.acceleration.spectrum_enabled, true);
+  assert.equal(quality.acceleration.sparse_enabled, true);
+  assert.equal(quality.acceleration.sage_enabled, true);
+});
+
+test('music clips drop pictures the direction says are not used', () => {
+  const omit = readFunction('function omitUnusedMusicRefs', 'const $ = (id) => document.getElementById');
+  const binding = n => `<Picture ${n}> defines a separate character ${n}; preserve their own face and clothing, do not blend identities. `;
+  const payload = omit({
+    ref_images: ['a.png', 'b.png', 'c.png', 'd.png'],
+    prompt: binding(2) + binding(3) + binding(4) + '<Picture 1> is the performer. Only these two people appear; the alternate outfits in Pictures 3 and 4 are not used.',
+    continuum_segment_prompts: [binding(3) + 'Keep going.', 'Continue the clasp.'],
+  });
+  assert.equal([...payload.ref_images].join(), 'a.png,b.png');
+  assert.match(payload.prompt, /<Picture 1>/);
+  assert.match(payload.prompt, /<Picture 2>/);
+  assert.match(payload.prompt, /Only these two people appear/);
+  assert.doesNotMatch(payload.prompt, /<Picture [34]>|character [34]|not used/);
+  assert.doesNotMatch(payload.continuum_segment_prompts[0], /<Picture 3>/);
+  assert.equal(payload.continuum_segment_prompts[1], 'Continue the clasp.');
+});
+
+test('music clips keep the full reference list when no picture is excluded', () => {
+  const omit = readFunction('function omitUnusedMusicRefs', 'const $ = (id) => document.getElementById');
+  const payload = omit({ ref_images: ['a.png', 'b.png'], prompt: '<Picture 1> and <Picture 2> dance.' });
+  assert.equal([...payload.ref_images].join(), 'a.png,b.png');
+});
+
 test('player progress reflects real job state, including completion and failure', () => {
   const nodes = {};
   const $ = id => nodes[id] ||= { style: {}, dataset: {}, parentElement: {}, setAttribute(name, value) { this[name] = value; } };

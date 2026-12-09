@@ -36,6 +36,35 @@ def _fit_automatic_views(rows, automatic_ids, fixed_files, limit):
     return selected
 
 
+def _attach_face_locks(ordered, limit, reasons):
+    """Add a card's face still when the shot used the body and a slot remains.
+
+    The full-body view does not carry enough facial detail. A famous name then
+    replaces the card. The face still stays a reference, not the opening frame.
+    """
+    manual = {item.get("asset_id") for item in reasons or [] if item.get("reason") == "manual_files"}
+    present = {row.get("file") for row in ordered}
+    extra = []
+    seen = set()
+    for row in ordered:
+        asset = row.get("asset") or {}
+        asset_id = asset.get("id")
+        if asset.get("kind") not in ("character", "creature") or not asset_id or asset_id in seen or asset_id in manual:
+            continue
+        seen.add(asset_id)
+        if any(character_refs.classify_view(item) == "face_close"
+               for item in ordered if (item.get("asset") or {}).get("id") == asset_id):
+            continue
+        face = character_refs.face_lock_image(asset.get("images") or [], row.get("file"), character_refs.classify_view(row) or "")
+        if not face or face["file"] in present:
+            continue
+        if len(ordered) + len(extra) + 1 > limit:
+            break
+        present.add(face["file"])
+        extra.append({**face, "asset": asset})
+    return [*ordered, *extra]
+
+
 def resolve(text, bindings, lib, exists, existing=(), continuation=False, shot=None):
     existing = tuple(existing)
     automatic_ids = set()
@@ -107,13 +136,13 @@ def resolve(text, bindings, lib, exists, existing=(), continuation=False, shot=N
     limit = 8 if continuation else 9
     if len(ordered) > limit and not re.search(r"<Picture\s+\d+>", text, re.I):
         ordered = _fit_automatic_views(ordered, automatic_ids, fixed_files, limit)
-    budget = budget or character_refs.budget_status(len(ordered), continuation=continuation)
+    ordered = _attach_face_locks(ordered, limit, selection_reasons)
+    budget = character_refs.budget_status(len(ordered), continuation=continuation)
     if len(ordered) > limit:
         raise ValueError(budget.get("message") or f"At most {limit} references can be used in this shot; select fewer.")
     if any(int(n) < 1 or int(n) > len(ordered) for n in re.findall(r"<Picture\s+(\d+)>", text, re.I)):
         raise ValueError("A Picture number in the prompt is not in the selected reference list")
-    if reference_selection is None:
-        reference_selection = character_refs.selection_manifest(ordered, reasons=selection_reasons)
+    reference_selection = character_refs.selection_manifest(ordered, reasons=selection_reasons)
     return {"prompt": text, "rows": ordered, "ref_images": [r["file"] for r in ordered],
             "hits": hits, "lora_id": "", "lora_strength": None,
             "selection_reasons": selection_reasons,

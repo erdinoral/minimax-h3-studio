@@ -5,9 +5,12 @@
 .music-video form { display: contents; }
 .music-video .zone { padding: 12px; overflow: auto; }
 .music-video .file-pick { margin-bottom: 10px; }
-.music-video-project-toolbar { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
-.music-video-project-toolbar select { flex: 1; min-width: 0; }
-.music-video-project-toolbar button { flex: 0 0 auto; }
+.music-video-project-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; width: 100%; min-width: 0; }
+.music-video-project-toolbar select { flex: 1 0 100%; min-width: 0; width: 100%; }
+.music-video-project-toolbar button { flex: 1 1 auto; min-width: max-content; }
+.music-video-project-delete { border-color: color-mix(in srgb, var(--accent-hot) 70%, var(--border)); color: #f3c7c0; }
+.music-video-project-delete:hover:not(:disabled) { border-color: var(--accent-hot); color: #fff; }
+.music-video-project-delete:disabled { opacity: .45; cursor: not-allowed; }
 #music-video-project-name { width: 100%; box-sizing: border-box; }
 #music-video-project-status { font-size: .7rem; margin: 6px 0 12px; }
 .music-video .studio-upload-card { margin: 0 0 10px; }
@@ -44,6 +47,17 @@
 .music-video .player-stage { flex: 1 1 0; }
 .music-edit-stage { position: absolute; inset: 0; display: grid; place-items: center; background: #000; overflow: hidden; }
 #music-video-stage #music-video-edit-preview { position: absolute; inset: 0; display: block; width: 100%; height: 100%; max-width: 100%; max-height: 100%; object-fit: contain; border: 0; border-radius: 0; }
+.music-video-fullscreen { position: absolute; z-index: 5; top: 10px; right: 10px; padding: 6px 10px; border: 1px solid rgba(255,255,255,.35); border-radius: 8px; background: rgba(0,0,0,.68); color: #fff; font: inherit; font-size: .78rem; cursor: pointer; }
+.music-video-fullscreen:hover { background: rgba(0,0,0,.86); }
+.music-stage-bar { display: none; position: absolute; z-index: 6; left: 0; right: 0; bottom: 0; align-items: center; gap: 10px; padding: 28px 16px 14px; background: linear-gradient(transparent, rgba(0,0,0,.82)); color: #fff; }
+.music-stage-bar button { flex: 0 0 auto; min-width: 42px; height: 36px; padding: 0 10px; border: 1px solid rgba(255,255,255,.35); border-radius: 8px; background: rgba(0,0,0,.45); color: #fff; font: inherit; font-size: 1rem; cursor: pointer; }
+.music-stage-bar button:hover { background: rgba(255,255,255,.16); }
+.music-stage-scrub { flex: 1 1 auto; min-width: 0; accent-color: #f58230; cursor: pointer; }
+.music-stage-time { flex: 0 0 auto; font-size: .85rem; font-variant-numeric: tabular-nums; }
+#music-video-stage:fullscreen { background: #000; }
+#music-video-stage:fullscreen .music-stage-bar { display: flex; }
+#music-video-stage:fullscreen .music-video-fullscreen { top: 18px; right: 18px; font-size: .95rem; padding: 8px 14px; }
+#music-video-stage:fullscreen #music-video-result { width: 100%; height: 100%; max-width: 100%; max-height: 100%; object-fit: contain; border: 0; }
 .music-edit-stage > span { padding: 20px; text-align: center; color: var(--text-muted); }
 .music-video-lyric-overlay { position: absolute; z-index: 3; bottom: 13%; left: 8%; right: 8%; width: fit-content; max-width: 84%; margin: 0 auto; padding: .35em .7em; border-radius: 8px; background: rgba(0, 0, 0, .65); color: #fff; font-size: clamp(16px, 1.6vw, 32px); font-weight: 600; line-height: 1.45; text-align: center; white-space: pre-line; overflow-wrap: anywhere; text-shadow: 0 1px 3px #000; pointer-events: none; }
 .music-video-lyrics-toggle { display: flex; align-items: center; gap: 7px; font-size: .8rem; }
@@ -53,12 +67,20 @@
 .music-edit-rail { display: flex; gap: 8px; overflow-x: auto; padding: 4px 0 10px; }
 .music-edit-scene { flex: 0 0 170px; display: grid; gap: 4px; text-align: left; border: 1px solid var(--border); border-radius: 10px; background: var(--bg-elevated); color: var(--text); font: inherit; padding: 8px; cursor: pointer; transition: border-color .2s, background .2s; }
 .music-edit-scene:hover { border-color: var(--accent); background: var(--bg-panel); }
-.music-edit-scene strong { font-size: .8rem; line-height: 1.4; }
+.music-edit-scene strong { font-size: .8rem; line-height: 1.4; padding-right: 22px; }
 .music-edit-scene small { color: var(--text-muted); font-size: .72rem; font-variant-numeric: tabular-nums; }
 .music-edit-scene.on { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
 .music-edit-scene strong, .music-edit-scene small { overflow-wrap: anywhere; }
 .music-edit-scene video { width: 100%; height: 54px; object-fit: contain; background: #000; border-radius: 7px; pointer-events: none; }
-.music-edit-card { flex: 0 0 180px; min-width: 0; }
+.music-edit-card { position: relative; flex: 0 0 180px; min-width: 0; }
+.music-edit-remove { position: absolute; top: 6px; right: 6px; z-index: 2; width: 22px; height: 22px; padding: 0; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-elevated); color: var(--text); font: 700 15px/20px sans-serif; cursor: pointer; }
+.music-edit-remove:hover { background: #c43838; color: #fff; border-color: #c43838; }
+.music-edit-remove:disabled { opacity: .4; cursor: default; }
+.music-edit-drag-toggle.on { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.music-edit-rail.is-drag-mode .music-edit-card { cursor: grab; }
+.music-edit-card.is-dragging { opacity: .45; }
+.music-edit-card.is-drop-before { box-shadow: -3px 0 0 var(--accent); }
+.music-edit-card.is-drop-after { box-shadow: 3px 0 0 var(--accent); }
 .music-edit-card > .music-edit-scene { width: 100%; box-sizing: border-box; }
 .music-edit-card-actions { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
 .music-edit-card-actions button { font-size: .68rem; padding: 5px 7px; }
@@ -209,6 +231,8 @@ button.music-video-lyric:hover { background: var(--bg-elevated); color: var(--te
 .music-edit-toolbar .muted { margin-left: 0; }
 .music-edit-footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: auto; padding-top: 16px; }
 .music-edit-footer > button { background: #2478dc; border-color: #2478dc; color: white; }
+.music-edit-footer > .music-edit-redo-all,
+.music-edit-footer > .music-edit-resume { background: var(--bg-elevated); color: #fff !important; border-color: var(--border); }
 .music-edit-timeline { min-height: 100%; display: flex; flex-direction: column; box-sizing: border-box; }
 
 .music-video-playback-row { position: relative; min-height: 40px; justify-content: flex-end; padding-top: 44px; }

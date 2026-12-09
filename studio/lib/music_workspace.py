@@ -69,6 +69,13 @@ def launch_worker(folder, suffix, ffmpeg, *options):
         )
 
 
+def _write_project_record(projects_root, path, record):
+    projects_root.mkdir(parents=True, exist_ok=True)
+    temp = projects_root / (uuid.uuid4().hex + ".tmp")
+    temp.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
+    os.replace(temp, path)
+
+
 def create_router(data_dir):
     router = APIRouter(prefix="/api/music-workspace")
     root = Path(data_dir) / "music_stems"
@@ -155,10 +162,62 @@ def create_router(data_dir):
                   "updated_at": time.time(), "state": state}
         projects_root.mkdir(parents=True, exist_ok=True)
         with lock:
-            temp = projects_root / (uuid.uuid4().hex + ".tmp")
-            temp.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
-            os.replace(temp, path)
+            _write_project_record(projects_root, path, record)
         return record
+
+    def empty_draft_record():
+        return {
+            "id": "draft",
+            "name": "Yeni kayıt",
+            "updated_at": time.time(),
+            "state": {
+                "version": 2, "project_id": "", "project_name": "", "settings": {},
+                "song": None, "character": None, "characters": [],
+                "edit_timeline": {"tracks": {}}, "lyrics": "", "direction": "", "sections": [],
+                "timeline_view": "edit", "stage_view": "workspace", "last_job": None, "result": None,
+            },
+        }
+
+    @router.delete("/projects/{key}")
+    async def delete_project(key: str):
+        if key == "draft" or not re.fullmatch(r"[0-9a-f]{12}", key):
+            raise HTTPException(400, "Invalid music project")
+        path = projects_root / f"{key}.json"
+        draft_path = projects_root / "draft.json"
+        with lock:
+            if not path.is_file():
+                raise HTTPException(404, "Music project not found")
+            removed_record = json.loads(path.read_text(encoding="utf-8"))
+            from .project_media_cleanup import collect, tokens
+            owned = tokens(removed_record)
+            jobs_path = Path(data_dir) / "jobs.json"
+            if jobs_path.is_file():
+                try:
+                    jobs = json.loads(jobs_path.read_text(encoding="utf-8"))
+                    if not isinstance(jobs, list):
+                        raise ValueError("Invalid production history")
+                except (OSError, ValueError):
+                    raise HTTPException(409, "Cannot verify running productions; project retained")
+                if any(j.get("status") in ("queued", "running") and
+                       (str(j.get("id") or "") in owned or str(j.get("music_project_id") or "") == key)
+                       for j in jobs if isinstance(j, dict)):
+                    raise HTTPException(409, "Wait until this project's production is finished before deleting it")
+            for storage in (root, lyrics_root):
+                for token in owned:
+                    if re.fullmatch(r"[0-9a-f]{24}", token) and (storage / token).is_dir():
+                        if read_status(storage / token).get("status") in ("running", "queued"):
+                            raise HTTPException(409, "Wait until this project's audio processing is finished")
+            path.unlink()
+            if draft_path.is_file():
+                try:
+                    draft = json.loads(draft_path.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    draft = None
+                state = draft.get("state") if isinstance(draft, dict) else None
+                if isinstance(state, dict) and state.get("project_id") == key:
+                    _write_project_record(projects_root, draft_path, empty_draft_record())
+            cleanup = collect(data_dir, removed=removed_record, min_age=0)
+        return {"ok": True, "id": key, "cleanup": cleanup}
 
     @router.post("/stems")
     async def separate(file: UploadFile = File(...), device: Literal["cpu", "gpu"] = Form("cpu"),

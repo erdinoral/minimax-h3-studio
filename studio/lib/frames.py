@@ -99,6 +99,22 @@ def extract_last_frame(video_path: Path, out_path: Path) -> Path:
     raise RuntimeError(f"last frame could not be extracted: {last_err or 'ffmpeg produced no output'}")
 
 
+def extract_audio(video_path: Path, out_path: Path) -> Path:
+    """Full PCM WAV of a clip, so Continuum can lock the mouth to this soundtrack."""
+    video_path, out_path = Path(video_path), Path(out_path)
+    if not video_path.exists():
+        raise FileNotFoundError(str(video_path))
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    r = _run([
+        _ffmpeg(), "-hide_banner", "-y", "-i", str(video_path),
+        "-vn", "-ac", "2", "-ar", "44100", "-c:a", "pcm_s16le", str(out_path),
+    ])
+    if r.returncode != 0 or not out_path.exists() or out_path.stat().st_size < 1024:
+        detail = ((r.stderr or r.stdout or "")[-500:]).strip()
+        raise RuntimeError(f"could not extract the motion audio: {detail or 'no audio track'}")
+    return out_path
+
+
 def extract_audio_tail(video_path: Path, out_path: Path, seconds: float = 5.0) -> Path:
     """Export the final audio window as PCM WAV for an H3 audio reference."""
     video_path, out_path = Path(video_path), Path(out_path)

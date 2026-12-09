@@ -925,6 +925,7 @@ def compose_h3_prompt(structured: Any, look_id: str = "") -> str:
             "truck right": "The camera trucks right", "pedestal up": "The camera pedestals up",
             "pedestal down": "The camera pedestals down", "arc": "The camera arcs",
             "tracking": "The camera tracks",
+            "handheld": "The camera moves with a slight handheld shake",
         }.get(s["camera_movement"], f"The camera {s['camera_movement']}")
         if s.get("camera_amplitude"):
             motion += f" with {s['camera_amplitude']} amplitude"
@@ -1809,8 +1810,24 @@ def annotate_prompt(text: str, hits: list[dict[str, Any]], bound_images: Optiona
         if not h:
             role = "user visual reference"
         role = row.get("reference_role") or role
+        view = str(row.get("view_role") or "")
+        face_still = view == "face_close" or "face close-up" in str(role).lower() or str(role).lower().startswith("face only")
+        if kind == "character" and face_still:
+            identity_bit = (
+                f" FACIAL IDENTITY LOCK: this picture is the only face of {label}. "
+                "Match the face, age, skin, hair and distinguishing features exactly. "
+                "Do not invent another face, a famous version, or a better version of the name. "
+                "This is not a filmed frame."
+            )
+        elif kind == "character" and not repeat_view:
+            identity_bit = (
+                f" The face of {label} must match the face reference exactly. "
+                "Do not invent another face, a famous version, or a better version of the name."
+            )
+        else:
+            identity_bit = ""
         lines.append(
-            f"<Picture {pic_i}> is {call} — {role} for {label}.{note_bit}{voice_bit} "
+            f"<Picture {pic_i}> is {call} — {role} for {label}.{note_bit}{voice_bit}{identity_bit} "
             f"Call this still as {call}. Keep this look consistent whenever {label} appears."
         )
     for h in hits:

@@ -11,9 +11,10 @@
     'storage.queueUnknown':['Üretim kuyruğu kontrol edilemedi; silme yapılmadı.','Cannot check the generation queue; nothing was deleted.'],
     'storage.protected':['Sıradaki veya çalışan bir iş bu modeli kullanıyor.','A queued or running job uses this model.'],
     'storage.notFound':['Model zaten silinmiş.','Model has already been removed.'],
-    'storage.fileBusy':['Dosya kullanımda (ComfyUI yüklemiş olabilir); daha sonra tekrar dene.','File is in use (ComfyUI may have it loaded); try again later.']
+    'storage.fileBusy':['Dosya kullanımda (ComfyUI yüklemiş olabilir); daha sonra tekrar dene.','File is in use (ComfyUI may have it loaded); try again later.'],
+    'lora.civitaiKey':['Civitai API anahtarı gerekli. Ayarlar → LoRA bölümüne kaydedip yeniden dene.','Civitai API key required. Save it under Settings → LoRAs, then retry.']
   };
-  const groups=[['base','Temel modeller','Base models'],['optional','İsteğe bağlı','Optional'],['lora','LoRA’lar','LoRAs']];
+  const groups=[['base','Temel modeller','Base models'],['optional','İsteğe bağlı','Optional'],['upscale','Upscale / Görüntü yükseltme','Upscale'],['lora','LoRA’lar','LoRAs']];
   const el=(tag,props={},...children)=>{const node=Object.assign(document.createElement(tag),props);node.append(...children);return node;};
 
   async function post(url,body){
@@ -49,6 +50,8 @@
         if(!window.confirm(t(`${name} (${size(item.bytes)}) diskten silinsin mi? Gerekirse buradan yeniden kurabilirsin.`,`Delete ${name} (${size(item.bytes)}) from disk? You can reinstall it here later.`)))return;
         button.disabled=true;run(()=>post('/api/models/downloads/delete',{id:item.id}));
       };
+    } else if (item.needs_key) {
+      button.className='btn-secondary';button.textContent=t('Anahtar gerekli','Key required');button.disabled=true;
     } else {
       button.className='btn-secondary';button.textContent=item.active||item.queued?'…':t('Kur','Install');
       button.disabled=item.active||item.queued;

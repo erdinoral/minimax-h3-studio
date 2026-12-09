@@ -84,8 +84,9 @@ class ReferencePlanTests(unittest.TestCase):
     def test_continue_auto_defaults_to_one_view_per_asset(self):
         lib, bindings = self.crowded_film()
         plan = asset_references.resolve('Move', bindings, lib, lambda f: True, continuation=True)
-        # Default auto pick: one still per character/creature/location (card stills kept).
-        self.assertEqual(len(plan['ref_images']), 3)
+        # Auto pick keeps the body view, then the separate face still. Other sheet angles stay off the shot.
+        self.assertEqual(len(plan['ref_images']), 5)
+        self.assertEqual(plan['ref_images'][-2:], ['characters_2.png', 'creatures_2.png'])
         self.assertEqual({r['asset']['id'] for r in plan['rows']},
                          {'characters', 'creatures', 'locations'})
         self.assertEqual(len(lib['characters'][0]['images']), 5)
@@ -116,7 +117,7 @@ class ReferencePlanTests(unittest.TestCase):
         lib, bindings = self.crowded_film()
         plan = asset_references.resolve('Move', bindings, lib, lambda f: True,
                                         existing=['uploaded.png'], continuation=True)
-        self.assertEqual(len(plan['ref_images']), 4)
+        self.assertEqual(len(plan['ref_images']), 6)
         self.assertEqual(plan['ref_images'][0], 'uploaded.png')
         self.assertEqual({r['asset']['id'] for r in plan['rows'] if 'asset' in r},
                          {'characters', 'creatures', 'locations'})
@@ -140,6 +141,7 @@ class ReferencePlanTests(unittest.TestCase):
         self.assertTrue(text.startswith('SCENE FROM FRAME ZERO:'))
         self.assertIn('At 0.00 seconds', text)
         self.assertIn('Do not display, animate or transition out of', text)
+        self.assertIn('famous or generic version of the name', text)
         self.assertLess(text.index('Ada lies beside'), text.index('<Picture 1> is'))
         self.assertNotIn('as visual reference(s) for style', text)
         graph = build_ref2va_prompt(text=text, ref_image_names=plan['ref_images'])
@@ -229,8 +231,8 @@ class SharedQueueTests(unittest.IsolatedAsyncioTestCase):
         jobs = (await env['batch'](body))['jobs']
         self.assertEqual(len(jobs), 6)
         for index, job in enumerate(jobs):
-            # Auto pick keeps one still per asset (not every sheet angle).
-            self.assertEqual(len(job['ref_images']), 3)
+            # Auto pick keeps the body view plus the face still, not every sheet angle.
+            self.assertEqual(len(job['ref_images']), 5)
             self.assertEqual({r['asset']['id'] for r in job['reference_manifest']},
                              {'characters', 'creatures', 'locations'})
             if modes[index] == 'continue':

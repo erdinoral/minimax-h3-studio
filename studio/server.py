@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ssl
+import hashlib
 import asyncio
 import atexit
 import contextvars
@@ -31,7 +32,7 @@ _director_progress: contextvars.ContextVar = contextvars.ContextVar(
     "director_progress", default=None
 )
 
-from lib import h3_enhancements, continuum, video_labels, native_continuation, motion_long, face_crop
+from lib import h3_enhancements, continuum, video_labels, video_upscale, native_continuation, motion_long, face_crop
 from lib import local_quality
 from lib import h3_acceleration, render_control, diagnostics
 from lib import motionbricks
@@ -118,7 +119,7 @@ from lib.director import (
     expected_shot_count,
     MIN_H3_PROMPT_CHARS,
 )
-from lib.frames import duration_to_length, extract_audio_tail, extract_last_frame, resize_image, strip_audio, trim_short_clip
+from lib.frames import duration_to_length, extract_audio, extract_audio_tail, extract_last_frame, resize_image, strip_audio, trim_short_clip
 from lib.music import (
     build_song_director_seed,
     concat_and_mux,
@@ -800,6 +801,8 @@ _gallery: list[dict] = []
 _sessions: dict[str, dict] = {}
 _queue_task: Optional[asyncio.Task] = None
 _queue_supervisor: Optional[asyncio.Task] = None
+_telegram_poll_task: Optional[asyncio.Task] = None
+_scratch_cleanup_task: Optional[asyncio.Task] = None
 _lora_dl_lock = asyncio.Lock()
 _lora_dl_status: dict[str, Any] = {"id": "", "busy": False, "error": None}
 _running = False
@@ -1345,6 +1348,7 @@ class MusicVideoJobInfo(BaseModel):
 class GenerateBody(BaseModel):
     music_video: Optional[MusicVideoJobInfo] = None
     _motion_original_audio: Optional[str] = PrivateAttr(default=None)
+    _motion_driving_audio: Optional[str] = PrivateAttr(default=None)
     continuation_method: str = "standard"
     continuum_chunks: int = Field(1, ge=1, le=16)
     continuum_predecode_unload: bool = False
@@ -1381,6 +1385,8 @@ class GenerateBody(BaseModel):
     include_video_audio: bool = True
     # v2v only: "motion" (default), "swap" (replace one named subject) or "face_swap" (replace the main face)
     v2v_role: Optional[str] = None
+    # FaceSwap only: place phrase from a scanned source face, such as "person on the left".
+    face_lock: Optional[str] = Field(None, max_length=80)
     audio_continuity: bool = False
     # match = scale to gen area; max = best identity (face default)
     ref_image_size: Optional[str] = None
@@ -1436,7 +1442,7 @@ class ImageStudioReferenceBody(BaseModel):
 class MotionTransferLongBody(GenerateBody):
     """Full-length Motion Transfer rendered in short GPU-safe parts."""
 
-    segment_seconds: float = Field(motion_long.SEGMENT_SECONDS, ge=4.0, le=5.0)
+    segment_seconds: float = Field(motion_long.SEGMENT_SECONDS, ge=2.0, le=15.0)
     # Timed actions [{start, end?, text}] in reference-video seconds; each part gets its own.
     beats: list[dict[str, Any]] = Field(default_factory=list, max_length=64)
     # "parts": separate jobs joined by ffmpeg; "continuum": one native run that carries motion context across chunks.
@@ -2118,6 +2124,8 @@ async def _announce_url_when_listening() -> None:
 
 
 _announce_task: asyncio.Task | None = None
+# One id per real Studio process start; browser uses it for one-shot welcome splash.
+_STARTUP_SESSION_ID = uuid.uuid4().hex
 
 
 @app.on_event("startup")
@@ -2230,13 +2238,24 @@ async def startup():
             _queue_supervisor_loop(), name="h3-queue-supervisor"
         )
     slog.info("studio ready", url=f"{HOST}:{PORT}")
+    notifier.set_quality_handler(_queue_phone_render)
+    global _telegram_poll_task
+    if _telegram_poll_task is None or _telegram_poll_task.done():
+        _telegram_poll_task = asyncio.create_task(notifier.poll_callbacks(), name="h3-telegram-poll")
+    global _scratch_cleanup_task
+    if _scratch_cleanup_task is None or _scratch_cleanup_task.done():
+        from lib import scratch_cleanup
+        _scratch_cleanup_task = asyncio.create_task(
+            scratch_cleanup.run(COMFY_URL,
+                lambda: any(j.get("status") in ("queued", "running") for j in _jobs), slog),
+            name="h3-scratch-cleanup")
 
 
 @app.on_event("shutdown")
 async def shutdown():
-    global _queue_task, _queue_supervisor
+    global _queue_task, _queue_supervisor, _telegram_poll_task
     slog.info("studio shutdown", pid=os.getpid())
-    for label, task in (("queue", _queue_task), ("supervisor", _queue_supervisor)):
+    for label, task in (("queue", _queue_task), ("supervisor", _queue_supervisor), ("telegram", _telegram_poll_task), ("scratch cleanup", _scratch_cleanup_task)):
         if task is None or task.done():
             continue
         task.cancel()
@@ -2272,15 +2291,21 @@ class H3AccelerationBody(BaseModel):
     spectrum_blend_weight: Optional[float] = Field(default=None, ge=0, le=1, allow_inf_nan=False)
     sparse_enabled: Optional[bool] = None
     sage_enabled: Optional[bool] = None
+    low_vram_enabled: Optional[bool] = None
+    low_vram_profile: Optional[Literal["balanced", "low_vram", "minimum_vram", "maximum_speed", "custom"]] = None
+    low_vram_prefetch: Optional[Literal["keep", "disable"]] = None
 
 
 @app.get("/api/h3-acceleration")
 async def get_h3_acceleration():
     settings = h3_acceleration.load_settings(DATA / "h3_acceleration.json")
     installed = (COMFY_ROOT / "custom_nodes" / "ComfyUI-Spectrum-MiniMax-H3" / "__init__.py").is_file()
+    low_vram_installed = (COMFY_ROOT / "custom_nodes" / "ComfyUI-MiniMaxH3-LowVRAM" / "__init__.py").is_file()
     return {**settings, "spectrum_installed": installed,
+            "low_vram_installed": low_vram_installed,
             "sage_available": detect_sage_mode(COMFY_ROOT) is not None,
-            "spectrum_presets": [{"id": key, "blend_weight": value} for key, value in h3_acceleration.PRESETS.items()]}
+            "spectrum_presets": [{"id": key, "blend_weight": value} for key, value in h3_acceleration.PRESETS.items()],
+            "low_vram_profiles": list(h3_acceleration.LOW_VRAM_PROFILES)}
 
 
 @app.post("/api/h3-acceleration")
@@ -2293,6 +2318,8 @@ async def set_h3_acceleration(body: H3AccelerationBody):
         required.append(("SpectrumApplyMiniMaxH3", "Spectrum"))
     if changes.get("sparse_enabled"):
         required.append(("BlockSparseAttention", "Sol-Attn"))
+    if settings.get("low_vram_enabled"):
+        required.append(("MiniMaxH3LowVRAM", "Low VRAM"))
     for node, label in required:
         try:
             async with httpx.AsyncClient(timeout=10) as c:
@@ -2322,6 +2349,7 @@ async def health():
         "continuum_song_audio": True,
         "logs_dir": str(LOGS),
         "update_number": int(update.get("number") or 0),
+        "startup_session_id": _STARTUP_SESSION_ID,
     }
 
 
@@ -2549,13 +2577,25 @@ async def pause_queue(body: QueuePauseBody):
         _queue_paused = body.paused
     return {'paused':_queue_paused, 'after_current':True, 'mid_render_pause':False}
 
+# The queue poll does not draw graphs, reproduction records or reference plans.
+# Copying them into every list response stalls the click that queues the next clip.
+_JOB_LIST_OMIT = frozenset({
+    "reproduction_snapshot", "continuum_base_graph", "reference_manifest", "reference_selection",
+    "script", "selection_reasons", "continuum_ref_assignments", "motion_reproduction_parts",
+})
+
+
+def _job_list_row(job):
+    return {key: value for key, value in job.items() if key not in _JOB_LIST_OMIT and not str(key).startswith("_")}
+
+
 @app.get("/api/jobs")
 async def list_jobs():
     _ensure_queue_loop()
     queue_position = {j["id"]: n for n, j in enumerate(x for x in _jobs if x.get("status") == "queued")}
     jobs = []
     for j in reversed(_jobs[-200:]):
-        row = dict(j)
+        row = _job_list_row(j)
         if row.get("id") in queue_position:
             row["queue_position"] = queue_position[row["id"]]
         if row.get("status") == "done" and not row.get("download_name"):
@@ -2618,7 +2658,7 @@ async def delete_gallery_item(item_id: str):
 async def get_job(job_id: str):
     for j in _jobs:
         if j["id"] == job_id:
-            return j
+            return _job_list_row(j)
     raise HTTPException(404, "no job")
 
 
@@ -3035,6 +3075,7 @@ async def generate(body: GenerateBody):
                 n_videos=len(ref_videos),
                 role=v2v_role if swap else "motion",
                 n_images=len(ref_images),
+                face_target=_face_lock_target(body.face_lock) if v2v_role in ("face_swap", "swap") else "",
             )
     # face_continue: enhance at run time (needs last-frame picture count)
     # Silent → lock; otherwise upgrade bare [English] lines to <d>…</d>
@@ -3105,8 +3146,13 @@ async def generate(body: GenerateBody):
             continuum_data['continuum_predecode_unload'] = True
         if follow_video:
             continuum_data['continuum_ref_video'] = ref_videos[0]
-            if body._motion_original_audio:
-                continuum_data['motion_original_audio'] = body._motion_original_audio
+            optional = info.get(continuum.SAMPLER, {}).get("input", {}).get("optional", {})
+            audio_fields = _motion_continuum_audio(
+                body._motion_driving_audio, body._motion_original_audio,
+                "driving_audio" in optional and "audio_vae" in optional)
+            if audio_fields.get("continuum_driving_audio"):
+                silent = False
+            continuum_data.update(audio_fields)
         if parent:
             continuum_data.update({key:parent[key] for key in (
                 'continuum_base_graph','continuum_model_link','continuum_sigma_link') if key in parent})
@@ -3281,6 +3327,53 @@ async def generate(body: GenerateBody):
     return job
 
 
+_FACE_LOCK_WORDS = re.compile(r"^[A-Za-z0-9 ,.'/-]+$")
+FACE_LOCKS = DATA / "face_locks"
+
+
+def _face_lock_target(value: Optional[str]) -> str:
+    text = " ".join(str(value or "").split())
+    if not text or len(text) > 80 or not _FACE_LOCK_WORDS.fullmatch(text):
+        return ""
+    return text
+
+
+class FaceLockBody(BaseModel):
+    video: str = Field(..., min_length=1, max_length=240)
+
+
+@app.post("/api/face-lock/scan")
+async def face_lock_scan(body: FaceLockBody):
+    """Find the distinct faces in a Motion reference so FaceSwap can lock one of them."""
+    source = _ref_video_path(body.video)
+    stamp = hashlib.sha256(f"{source}:{source.stat().st_mtime_ns}:{source.stat().st_size}:face-lock-v2".encode()).hexdigest()[:16]
+    folder = FACE_LOCKS / stamp
+    meta_path = folder / "meta.json"
+    if meta_path.is_file():
+        try:
+            return json.loads(meta_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            pass
+    found = await asyncio.to_thread(face_crop.scan_video_faces, source, DATA / "models", folder)
+    payload = {
+        "video": Path(body.video).name,
+        "faces": [{**face, "url": f"/api/face-lock/{stamp}/{face['file']}"} for face in found],
+    }
+    folder.mkdir(parents=True, exist_ok=True)
+    meta_path.write_text(json.dumps(payload), encoding="utf-8")
+    return payload
+
+
+@app.get("/api/face-lock/{stamp}/{filename}")
+async def face_lock_preview(stamp: str, filename: str):
+    if not re.fullmatch(r"[a-f0-9]{16}", stamp) or not re.fullmatch(r"f\d+\.jpg", filename):
+        raise HTTPException(404, "no face")
+    path = FACE_LOCKS / stamp / filename
+    if not path.is_file():
+        raise HTTPException(404, "no face")
+    return FileResponse(path, media_type="image/jpeg")
+
+
 async def _face_swap_reference(name: str) -> str:
     """Head crop of a reference still, so the swap takes the face and not the still's scene."""
     safe = Path(str(name or "")).name
@@ -3322,7 +3415,7 @@ async def motion_transfer_long(body: MotionTransferLongBody):
     source = _ref_video_path(body.ref_videos[0])
     seconds = await asyncio.to_thread(motion_long.probe_seconds, source)
     if not motion_long.MIN_SECONDS - 0.05 <= seconds <= motion_long.MAX_SECONDS + 0.5:
-        raise HTTPException(400, f"Motion video is {seconds:.1f} s — it must be 4–30 s")
+        raise HTTPException(400, f"Motion video is {seconds:.1f} s — it must be 4–60 s")
     if (body.v2v_role or "").strip().lower() == "face_swap":
         try:
             source_info = await asyncio.to_thread(video_labels.probe, source)
@@ -3333,11 +3426,18 @@ async def motion_transfer_long(body: MotionTransferLongBody):
             ASPECT_PRESETS[key][0] / ASPECT_PRESETS[key][1]
         ))))
         body = body.model_copy(update={"aspect": aspect})
-    if body.join_method == "continuum":
-        return await _motion_transfer_continuum(body, source, seconds)
-    if body.join_method != "parts":
+    if body.join_method not in ("parts", "continuum"):
         raise HTTPException(400, "Unknown Motion Transfer join method")
-    windows = motion_long.plan_windows(min(seconds, motion_long.MAX_SECONDS), body.segment_seconds)
+    try:
+        segment = motion_long.segment_choice(body.segment_seconds)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    # More than one part is one Continuum run: each 5 s section keeps the previous
+    # section's frames, so the join is not a hard cut.
+    windows = motion_long.plan_windows(min(seconds, motion_long.MAX_SECONDS), segment)
+    if len(windows) > 1 or body.join_method == "continuum":
+        body = body.model_copy(update={"segment_seconds": segment, "join_method": "continuum"})
+        return await _motion_transfer_continuum(body, source, seconds)
     long_id = f"mlong-{uuid.uuid4().hex[:10]}"
     slices = []
     try:
@@ -3382,18 +3482,35 @@ async def motion_transfer_long(body: MotionTransferLongBody):
             "motion_long_id": long_id, "seconds": seconds}
 
 
+def _motion_continuum_audio(driving: Optional[str], original: Optional[str], supported: bool) -> dict:
+    """Prefer the soundtrack as Continuum driving audio.
+
+    A later paste plays the file at 1x across H3's longer frame grid, so the
+    mouth walks ahead of the voice. The raw file is only the fallback.
+    """
+    if driving and supported:
+        return {"continuum_driving_audio": driving}
+    if original:
+        return {"motion_original_audio": original}
+    return {}
+
+
 async def _motion_transfer_continuum(body: MotionTransferLongBody, source: Path, seconds: float) -> dict:
     """Experimental: one Continuum run follows the reference video chunk by chunk.
 
     Each chunk sees its own interval of the source and the previous chunk's last
     frames as context, instead of a single boundary still.
     """
-    chunk = int(motion_long.SEGMENT_SECONDS)
-    # Chunks are all the same length: a remainder is either cut from the source or rendered unguided.
-    chunks = max(1, int(min(seconds, motion_long.MAX_SECONDS) / chunk + 0.5))
+    try:
+        chunk = motion_long.segment_choice(body.segment_seconds)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    # Any length, not only 15 s: enough 5 s sections to keep the whole video.
+    covered = min(seconds, motion_long.MAX_SECONDS)
+    chunks = motion_long.cover_chunks(covered, chunk)
     local = REF_VIDEOS / f"mcont-{uuid.uuid4().hex[:10]}.mp4"
     try:
-        await asyncio.to_thread(motion_long.slice_reference, source, local, 0.0, min(seconds, chunks * chunk))
+        await asyncio.to_thread(motion_long.slice_reference, source, local, 0.0, covered)
         name = await comfy.upload_video(local, local.name)
     except RuntimeError as exc:
         raise HTTPException(500, str(exc)) from exc
@@ -3409,9 +3526,25 @@ async def _motion_transfer_continuum(body: MotionTransferLongBody, source: Path,
     run.continuum_chunks = chunks
     run.continuum_segment_prompts = None
     run.continuum_video_follow = True
+    if chunks > 1:
+        # The next piece opens on the swapped tail of the piece before it.
+        # 22 frames is about 0.9 s, so the third piece re-locks and hitches.
+        # 39 frames keeps about 1.6 s of that swapped scene. Each piece stays 5 s.
+        run.continuum_continuity = "strong"
+        seam = ("The sections are one continuous shot. Cross each section boundary with the same "
+                "motion, camera, identity and lighting, and no cut, fade or jump.")
+        if seam not in run.prompt:
+            run.prompt = f"{run.prompt.rstrip()}\n\n{seam}"
     if body.include_video_audio:
         # Use the job-owned snapshot; removing the uploaded source must not break final audio mux.
         run._motion_original_audio = local.name
+        if local.is_file() and await asyncio.to_thread(motion_long.has_audio, local):
+            wav = REF_AUDIOS / f"{local.stem}-drive.wav"
+            try:
+                await asyncio.to_thread(extract_audio, local, wav)
+                run._motion_driving_audio = await comfy.upload_audio(wav, wav.name)
+            except (OSError, RuntimeError) as exc:
+                slog.warn("motion driving audio unavailable", err=exc)
     run.continue_from_job_id = None
     run.lane = "motion"
     job = await generate(run)
@@ -4313,7 +4446,7 @@ async def upload_ref_video(file: UploadFile = File(...), start: Optional[float] 
     if not await comfy.healthy():
         raise HTTPException(503, "ComfyUI is not running — video cannot be uploaded")
     trimming = start is not None or end is not None
-    # A selection is cut down to ≤30 s on the server, so long source files are fine.
+    # A selection is cut down to ≤60 s on the server, so long source files are fine.
     limit_mb = 4096 if trimming else 200
     orig = Path(file.filename or "ref.mp4").name
     ext = orig.rsplit(".", 1)[-1].lower() if "." in orig else "mp4"
@@ -4342,7 +4475,7 @@ async def upload_ref_video(file: UploadFile = File(...), start: Optional[float] 
         local_name = f"h3_vid_{rid}_trim.mp4"
         source = dest
         try:
-            dest = await asyncio.to_thread(trim_reference, source, REF_VIDEOS / local_name, "video", start, end, 30.0)
+            dest = await asyncio.to_thread(trim_reference, source, REF_VIDEOS / local_name, "video", start, end, 60.0)
         except (ValueError, RuntimeError) as exc:
             raise HTTPException(400, str(exc)) from exc
         except Exception as exc:
@@ -6890,12 +7023,14 @@ def _cinema_previous_clip(shots: list[dict], shot_id: str) -> Optional[str]:
     candidates = [j for j in [*_jobs, *(g for g in _gallery if str(g.get("id") or "") not in live_ids)]
                   if (j.get("shot_id") == previous.get("id") or previous.get('id') in (j.get('continuum_scene_ids') or []))
                   and j.get("status", "done") in ("queued", "running", "done")]
-    candidates.sort(key=lambda j: float(j.get("created_at") or j.get("done_at") or 0))
-    if candidates:
-        sections = candidates[-1].get('continuum_scene_ids') or []
-        if sections and sections[-1] != previous.get('id'):
-            raise HTTPException(409, 'The previous scene is in the middle of a Continuum sequence. Render this continue group again together; the last frame of the sequence cannot stand in for a middle scene.')
-    return str(candidates[-1]["id"]) if candidates else None
+    from lib.film_project import preferred_previous_take
+    job = preferred_previous_take(previous, candidates)
+    if not job:
+        return None
+    sections = job.get('continuum_scene_ids') or []
+    if sections and sections[-1] != previous.get('id'):
+        raise HTTPException(409, 'The previous scene is in the middle of a Continuum sequence. Render this continue group again together; the last frame of the sequence cannot stand in for a middle scene.')
+    return str(job["id"])
 
 
 def _build_plan_job_records() -> list:
@@ -7064,6 +7199,71 @@ async def reproduce_clip(clip_id: str):
         _jobs.extend(jobs)
         _save_jobs()
     return {"job": jobs[0], "count": len(jobs), "already_queued": False}
+
+
+def _job_aspect(job: dict) -> str:
+    aspect = str(job.get("aspect") or "").strip()
+    if aspect in ASPECT_PRESETS:
+        return aspect
+    width, height = int(job.get("width") or 0), int(job.get("height") or 0)
+    if width and height:
+        return min(ASPECT_PRESETS, key=lambda name: abs((ASPECT_PRESETS[name][0] / ASPECT_PRESETS[name][1]) - (width / height)))
+    return "16:9"
+
+
+def _phone_accelerators(job: dict) -> None:
+    current = job.get("acceleration_settings") if isinstance(job.get("acceleration_settings"), dict) else {}
+    job["acceleration_settings"] = h3_acceleration.clean_settings({
+        **current,
+        "spectrum_enabled": True,
+        "sparse_enabled": True,
+        "sage_enabled": True,
+    })
+    if job.get("mode") == "continuum" or job.get("continuation_method") == "continuum":
+        job["continuum_extendable"] = False
+
+
+def _drop_speed_lora(job: dict) -> None:
+    blob = " ".join(str(job.get(key) or "") for key in ("lora_id", "lora_name", "effective_lora_name")).lower()
+    if not any(name in blob for name in ("pika", "turbo", "hyperflow")):
+        return
+    for key in ("lora_id", "lora_name", "lora_strength", "lora_strengths", "effective_lora_name", "effective_lora_strength"):
+        job.pop(key, None)
+    job["sampler"] = "res_multistep"
+    job["scheduler"] = "simple"
+
+
+async def _queue_phone_render(clip_id: str, action: str = "h3k") -> str:
+    """Phone buttons: Orta 768/20, Kaliteli 1088/20 with accelerators, or the same settings again."""
+    if not await comfy.healthy():
+        return "Comfy kapalı. Studio açıkken tekrar dene."
+    quality = {"h3m": "768", "h3k": "1088", "h3q": "1088"}.get(action)
+    async with _lock:
+        source = _clip_record(clip_id)
+        if not source:
+            return "Bu video kaydı bulunamadı."
+        if any(job.get("status") in ("queued", "running") and job.get("reproduce_of") == clip_id for job in _jobs):
+            return "Bu klibin yeni üretimi zaten sırada."
+        try:
+            job = await _clone_recorded_clip(source)
+        except HTTPException as exc:
+            return str(exc.detail)[:180]
+        aspect = _job_aspect(job)
+        if quality:
+            width, height = resolve_size(aspect, quality)
+            job.update(quality=quality, steps=20, aspect=aspect, width=width, height=height,
+                       progress_label=f"{quality}p · 20 steps queued")
+            _drop_speed_lora(job)
+            _phone_accelerators(job)
+            label = "Orta" if quality == "768" else "Kaliteli"
+            note = f"{label} sıraya alındı · {quality}p · 20 adım · {aspect} · {width}×{height} · hızlandırıcılar açık"
+        else:
+            label_quality = job.get("quality") or "?"
+            note = f"Aynı ayarla sıraya alındı · {label_quality}p · {job.get('steps')} adım · {aspect}"
+            job["progress_label"] = "queued again with the same settings"
+        _jobs.append(job)
+        _save_jobs()
+    return note
 
 
 class CinemaReproduceBody(BaseModel):
@@ -7972,7 +8172,21 @@ async def cinema_films_post(body: CinemaFilmBody):
         except FileNotFoundError:
             raise HTTPException(404, "no film")
     if act == "delete":
-        return cinema.delete_film(body.id or "")
+        async with _lock:
+            fid = str(body.id or "")
+            if not re.fullmatch(r"[a-zA-Z0-9_-]+", fid):
+                raise HTTPException(400, "Invalid film id")
+            related = [j for j in _jobs if str(j.get("film_id") or "") == fid]
+            if any(j.get("status") in ("queued", "running") for j in related):
+                raise HTTPException(409, "Wait until this film's production is finished before deleting it")
+            path = cinema.FILMS_DIR / f"{fid}.json"
+            removed = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+            result = cinema.delete_film(fid)
+            from lib.project_media_cleanup import collect
+            cleanup = collect(DATA, removed=[removed, *related], min_age=0)
+            if cleanup.get("errors"):
+                slog.warn("film media cleanup retained files", errors=cleanup["errors"])
+            return result
     raise HTTPException(400, "action: new | switch | delete")
 
 
@@ -8564,6 +8778,79 @@ async def label_clip(clip_id: str, body: LabelsBody):
     return job
 
 
+class UpscaleBody(BaseModel):
+    quality: str = "light"
+
+
+@app.get("/api/upscale/catalog")
+async def upscale_catalog():
+    return video_upscale.catalog()
+
+
+@app.post("/api/clips/{clip_id}/upscale")
+async def upscale_clip(clip_id: str, body: UpscaleBody):
+    source = _clip_record(clip_id)
+    if not source:
+        raise HTTPException(404, "Clip not found")
+    if source.get("status", "done") != "done":
+        raise HTTPException(409, "The video render must finish first")
+    try:
+        spec = video_upscale.quality_spec(body.quality)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    missing = video_upscale.missing_models(spec["id"])
+    if missing:
+        raise HTTPException(
+            409,
+            {
+                "code": "upscale.missingModels",
+                "files": missing,
+                "detail": "Missing upscale models: " + ", ".join(missing),
+            },
+        )
+    src_w = int(source.get("width") or 1280)
+    src_h = int(source.get("height") or 720)
+    scale = int(spec["scale"])
+    now = time.time()
+    job = {
+        "id": str(uuid.uuid4()),
+        "status": "queued",
+        "prompt": f"Upscale · {spec['label_en']}",
+        "duration": max(1, int(source.get("duration") or 5)),
+        "aspect": source.get("aspect") or "16:9",
+        "quality": source.get("quality") or "hd",
+        "width": src_w * scale,
+        "height": src_h * scale,
+        "seed": int(source.get("seed") or 0),
+        "steps": 1,
+        "sampler": "upscale",
+        "scheduler": "upscale",
+        "progress": 0,
+        "progress_label": "queued",
+        "error": None,
+        "output": None,
+        "created_at": now,
+        "mode": "upscale",
+        "lane": source.get("lane") or "scene",
+        "silent_audio": False,
+        "purpose": "upscale",
+        "upscale_source_id": clip_id,
+        "upscale_quality": spec["id"],
+        "upscale_models": list(spec["models"]),
+        "scene_title": source.get("scene_title"),
+        "film_id": source.get("film_id"),
+        "shot_id": source.get("shot_id"),
+        "shot_index": source.get("shot_index"),
+    }
+    job["download_name"] = video_download_name(job, item_id=job["id"])
+    async with _lock:
+        _jobs.append(job)
+        _save_jobs()
+    _ensure_queue_loop()
+    slog.info("clip upscale queued", source=clip_id[:8], id=job["id"][:8], quality=spec["id"])
+    return job
+
+
 @app.post("/api/h3-enhancements")
 async def h3_enhancements_set(body: dict[str, Any]):
     if not isinstance(body.get("refmod_enabled"), bool):
@@ -8719,6 +9006,8 @@ async def model_downloads_install(body: ModelDownloadsBody):
         return model_downloads.enqueue_all() if body.all else model_downloads.enqueue(body.ids)
     except KeyError as exc:
         raise HTTPException(404,{"code":"storage.notFound","id":str(exc.args[0])}) from exc
+    except ValueError as exc:
+        raise HTTPException(400, {"code": str(exc)}) from exc
 
 
 @app.post("/api/models/downloads/cancel")
@@ -8900,12 +9189,24 @@ async def _download_lora_file(spec: dict) -> None:
         dest = dest_for(spec)
         tmp = dest.with_suffix(dest.suffix + ".part")
         try:
-            async with httpx.AsyncClient(timeout=None, follow_redirects=True, verify=ssl.create_default_context()) as c:
-                async with c.stream("GET", spec["url"], headers=lora_access.request_headers(spec["url"])) as r:
+            if "civitai.com" in spec["url"] and not lora_access.key():
+                raise ValueError("lora.civitaiKey")
+            async with httpx.AsyncClient(timeout=httpx.Timeout(120, connect=30), verify=ssl.create_default_context()) as c:
+                r = await lora_access.open_stream(c, spec["url"])
+                try:
+                    if r.status_code in (401, 403):
+                        await r.aread()
+                        raise ValueError("lora.civitaiKey" if "civitai.com" in spec["url"] else f"HTTP {r.status_code}")
                     r.raise_for_status()
+                    kind = (r.headers.get("content-type") or "").lower()
+                    if "text/html" in kind or "application/json" in kind:
+                        await r.aread()
+                        raise ValueError("lora.civitaiKey" if "civitai.com" in spec["url"] else "Download was not a model file")
                     with tmp.open("wb") as f:
                         async for chunk in r.aiter_bytes(1024 * 1024):
                             f.write(chunk)
+                finally:
+                    await r.aclose()
             await asyncio.to_thread(verify_download, tmp, spec)
             tmp.replace(dest)
             slog.info("lora downloaded", file=spec["file"], bytes=dest.stat().st_size)
@@ -10504,6 +10805,144 @@ def _track_continuum_chunk(job: dict, step: int, step_max: int) -> None:
     job["continuum_chunk_total"] = total
 
 
+async def _run_upscale_job(job: dict):
+    """Pixel upscale/restore an existing gallery clip through Comfy (no H3 sampling)."""
+    job["status"] = "running"
+    job["error"] = None
+    if not job.get("started_at"):
+        job["started_at"] = time.time()
+    job["progress"] = 2
+    job["progress_label"] = "preparing upscale"
+    _save_jobs()
+    await _free_llm_for_production()
+    source = _clip_record(job.get("upscale_source_id") or "")
+    if not source:
+        raise RuntimeError("Upscale source clip not found")
+    src_path = await _ensure_job_video(source)
+    uploaded = await comfy.upload_video(src_path, f"upscale_{job['id'][:8]}{src_path.suffix.lower()}")
+    quality = job.get("upscale_quality") or "light"
+    missing = video_upscale.missing_models(quality)
+    if missing:
+        raise RuntimeError("Missing upscale models: " + ", ".join(missing))
+    prompt = video_upscale.build_graph(
+        video_file=uploaded,
+        quality=quality,
+        filename_prefix=f"video/H3_Studio_Upscale/{job['id'][:8]}",
+    )
+    job["progress"] = 10
+    job["progress_label"] = "Queued in Comfy"
+    _save_jobs()
+    prompt_id = await comfy.queue_prompt(prompt)
+    job["prompt_id"] = prompt_id
+    job["progress"] = 12
+    job["progress_label"] = "Comfy is running"
+    _save_jobs()
+    slog.info_job(job, "upscale queued", prompt=str(prompt_id)[:8], quality=quality)
+
+    stop_ws = asyncio.Event()
+
+    async def _on_prog(pct: int, label: str, meta: Optional[dict] = None):
+        if job["status"] == "cancelled":
+            return
+        job["progress"] = max(0, min(99, int(pct)))
+        job["progress_label"] = label or "upscaling"
+        job["_ws_progress_at"] = time.time()
+        _save_jobs_throttled(0.8)
+
+    ws_task = asyncio.create_task(
+        comfy.watch_prompt(prompt_id, _on_prog, stop_event=stop_ws),
+        name=f"upscale-ws-{str(prompt_id)[:8]}",
+    )
+    try:
+        while True:
+            if job["status"] == "cancelled":
+                return
+            try:
+                hist = await comfy.history(prompt_id)
+            except Exception:
+                await asyncio.sleep(1)
+                continue
+            if prompt_id not in hist:
+                await asyncio.sleep(1)
+                continue
+            entry = hist[prompt_id]
+            status = entry.get("status") or {}
+            status_str = (status.get("status_str") or "").lower()
+            if status_str == "error":
+                msgs = status.get("messages") or []
+                job["status"] = "error"
+                job["error"] = comfy.format_execution_error(msgs)
+                job["progress_label"] = "error"
+                _save_jobs()
+                await _notify_job(job, "error")
+                return
+            outputs = entry.get("outputs") or {}
+            video_meta = comfy.extract_video_meta(outputs)
+            if not video_meta:
+                if status.get("completed") is True or status_str == "success":
+                    job["status"] = "error"
+                    job["error"] = "no output video (SaveVideo is empty)"
+                    job["progress_label"] = "error"
+                    _save_jobs()
+                    await _notify_job(job, "error")
+                    return
+                job["progress_label"] = "preparing output"
+                _save_jobs_throttled(2.0)
+                await asyncio.sleep(1)
+                continue
+            job["progress"] = 96
+            job["progress_label"] = "downloading video"
+            _save_jobs()
+            dest = CLIPS / f"{job['id']}.mp4"
+            await comfy.download_view(
+                video_meta["filename"],
+                video_meta.get("subfolder") or "",
+                video_meta.get("type") or "output",
+                dest,
+            )
+            try:
+                info = await asyncio.to_thread(video_labels.probe, dest)
+                if info.get("width"):
+                    job["width"] = int(info["width"])
+                if info.get("height"):
+                    job["height"] = int(info["height"])
+                if info.get("duration"):
+                    job["duration"] = max(1, round(float(info["duration"])))
+            except Exception:
+                pass
+            job["output"] = {
+                "filename": video_meta["filename"],
+                "subfolder": video_meta.get("subfolder") or "",
+                "type": video_meta.get("type") or "output",
+                "url": f"/api/clips/{job['id']}/video",
+            }
+            job["local_path"] = str(dest)
+            job["download_name"] = video_download_name(job, item_id=job["id"])
+            job["progress"] = 98
+            job["progress_label"] = "extracting last frame"
+            _save_jobs()
+            try:
+                await _prepare_last_frame(job, upload=True)
+            except Exception as e:
+                job["last_frame_error"] = str(e)[-300:]
+            job["status"] = "done"
+            job["progress"] = 100
+            job["progress_label"] = "done"
+            job["done_at"] = time.time()
+            _save_jobs()
+            _archive_job_to_gallery(job)
+            await _notify_job(job, "done")
+            slog.info_job(job, "upscale done", quality=quality)
+            return
+    finally:
+        stop_ws.set()
+        ws_task.cancel()
+        try:
+            await ws_task
+        except (asyncio.CancelledError, Exception):
+            pass
+
+
 async def _run_job(job: dict):
     # Keep future repeats independent of subsequent global acceleration changes.
     job.setdefault('acceleration_settings', h3_acceleration.load_settings())
@@ -10547,6 +10986,9 @@ async def _run_job_impl(job: dict):
             job["sheet_still_urls"] = [im.get("url") for im in ((result.get("asset") or {}).get("images") or []) if isinstance(im, dict) and im.get("url")]
             _save_jobs()
         await _maybe_continue_pending_produce()
+        return
+    if (job.get("mode") or "").lower() == "upscale":
+        await _run_upscale_job(job)
         return
     job["status"] = "running"
     job["error"] = None
@@ -10982,7 +11424,7 @@ async def _run_job_impl(job: dict):
                 # Silent graph already skipped AudioVAE decode; strip only if a track slipped in
                 if (job.get("silent_audio") or job.get("music_id")) and not job.get(
                     "audio_stripped"
-                ):
+                ) and not job.get("continuum_driving_audio"):
                     try:
                         strip_audio(dest)
                         job["audio_stripped"] = True
@@ -10995,11 +11437,15 @@ async def _run_job_impl(job: dict):
                     await asyncio.to_thread(replace_audio, dest, source)
                     job["original_audio_applied"] = True
                 if job.get("motion_original_audio"):
-                    from lib.scene_audio import replace_audio
+                    from lib.scene_audio import attach_audio_fitted
                     source = _ref_video_path(job["motion_original_audio"])
                     if await asyncio.to_thread(motion_long.has_audio, source):
-                        await asyncio.to_thread(replace_audio, dest, source)
+                        await asyncio.to_thread(attach_audio_fitted, dest, source)
                         job["original_audio_applied"] = True
+                if job.get("continuum_driving_audio"):
+                    from lib.scene_audio import refit_embedded_audio
+                    await asyncio.to_thread(refit_embedded_audio, dest)
+                    job["original_audio_applied"] = True
                 job["output"] = {
                     "filename": video_meta["filename"],
                     "subfolder": video_meta.get("subfolder") or "",

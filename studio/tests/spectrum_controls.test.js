@@ -59,12 +59,15 @@ test('toggle and preset controls send partial updates without resetting manual f
   assert.match(s.panel.innerHTML, /data-spectrum-preset="strong" aria-pressed="true"/);
 });
 
-test('Sol-Attn toggle sends only its own setting', async () => {
+test('Sol Attention toggle sends only its own setting', async () => {
   const s = await setup();
   s.reply({...s.initial, sparse_enabled:true});
   await s.panel.onchange({target:{checked:true, dataset:{acceleration:'sparse'}, matches:selector => selector === '[data-acceleration]'}});
   assert.deepEqual(s.requests[0], {sparse_enabled:true});
   assert.match(s.panel.innerHTML, /id="h3-sparse-enabled" data-acceleration="sparse" checked/);
+  assert.match(s.panel.innerHTML, /Sol Attention/);
+  assert.doesNotMatch(s.panel.innerHTML, /Deneysel|Experimental|Sol-Attn/);
+  assert.match(s.panel.innerHTML, /İlk adımlardan sonra yalnızca önemli bölgelere bakar/);
 });
 
 test('failed save restores the confirmed selection', async () => {

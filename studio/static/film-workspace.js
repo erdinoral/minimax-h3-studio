@@ -2,7 +2,9 @@
 window.createFilmWorkspace = function (api) {
   const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   let sceneFilter = '';
+  let takeCount = 2;
   let chapter = '', filmId = '', active = '', importData = null;
+  const cameras = [['static', 'camStatic'], ['push in', 'camDollyIn'], ['pull out', 'camDollyOut'], ['arc', 'camOrbit'], ['pedestal up', 'camCrane'], ['handheld', 'camHandheld']];
   const history = [];
   let host;
   const groups = [['characters', 'characters'], ['creatures', 'creatures'], ['vehicles', 'vehicles'], ['locations', 'locations']];
@@ -72,7 +74,7 @@ window.createFilmWorkspace = function (api) {
     if (!visible.some(s=>s.id===active)) active=visible[0]?.id || '';
     const s=shot();
     const jobs=api.jobs().filter(j=>j.shot_id===active && (!j.film_id || j.film_id===film.film_id));
-    const selected=jobs.find(j=>j.id===s?.selected_job) || (s?.selected_job?{id:s.selected_job,status:'done'}:null) || [...jobs].reverse().find(j=>j.status==='done');
+    const selected=jobs.find(j=>j.id===s?.selected_job) || (s?.selected_job?{id:s.selected_job,status:'done'}:null) || jobs.find(j=>j.status==='done');
     const url=selected?.status==='done' ? `/api/gallery/${encodeURIComponent(selected.id)}/video` : '';
     // Preserve the playing video and focused edits during background refreshes.
     if (host.contains(document.activeElement) && /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName)) return;
@@ -93,7 +95,7 @@ window.createFilmWorkspace = function (api) {
       ${!url && s?.first_frame_name ? `<img class="film-start-frame" src="/api/refs/${encodeURIComponent(s.first_frame_name)}" alt="${esc(w('startFrameAlt'))}">` : url ? `<video controls preload="metadata" src="${esc(url)}"></video>` : `<div class="film-preview-placeholder">${esc(w(s ? 'previewHint' : 'addHint'))}</div>`}
       <div class="film-shot-strip">${visible.map((x,i)=>`<button data-shot="${esc(x.id)}" class="${x.id===active?'selected':''}"><b>${esc(wn('shot', i+1))}</b><span>${esc(x.text?.slice(0,58)||w('newShot'))}</span><small>${esc(reviewLabel(x))}</small></button>`).join('')}</div>
       <button data-film="add">${esc(w('addShot'))}</button>${s ? `<button data-film="up">${esc(w('moveLeft'))}</button><button data-film="down">${esc(w('moveRight'))}</button><button data-film="duplicate">${esc(w('duplicate'))}</button><button data-film="delete">${esc(w('removeShot'))}</button>` : ''}
-      ${s ? `<div class="film-takes"><label>${esc(w('alternateTake'))} <select data-film="take"><option value="">${esc(w('latestFinished'))}</option>${jobs.filter(j=>j.status==='done').map((j,i)=>`<option value="${esc(j.id)}" ${s.selected_job===j.id?'selected':''}>${esc(wn('shot', i+1))} · ${esc(j.id.slice(0,8))}</option>`).join('')}</select></label><button data-film="approve" ${selected?'':'disabled'}>${esc(w('approve'))}</button><button data-film="produce-shot">${esc(w('produceAlternate'))}</button></div>` : ''}</section>
+      ${s ? `<div class="film-advanced"><p>${esc(w('takesHint'))}</p><div class="film-chip-row" role="group" aria-label="${esc(w('camera'))}">${cameras.map(([value, key]) => `<button type="button" data-camera="${esc(value)}" class="${(s.structured && s.structured.camera_movement) === value ? 'selected' : ''}">${esc(w(key))}</button>`).join('')}</div><div class="film-takes"><span>${esc(w('takeCount'))}</span><button type="button" data-take-count="2" class="${takeCount === 2 ? 'selected' : ''}">2</button><button type="button" data-take-count="3" class="${takeCount === 3 ? 'selected' : ''}">3</button><button type="button" data-film="produce-takes" ${String(s.text || '').trim() ? '' : 'disabled'}>${esc(w('produceTakes'))}</button><button type="button" data-film="concat-chapter" ${inChapter.filter(x => String(x.text || '').trim()).length >= 2 ? '' : 'disabled'}>${esc(w('concatChapter'))}</button><label>${esc(w('alternateTake'))} <select data-film="take"><option value="">${esc(w('latestFinished'))}</option>${jobs.filter(j=>j.status==='done').map((j,i)=>`<option value="${esc(j.id)}" ${s.selected_job===j.id?'selected':''}>${esc(wn('shot', i+1))} · ${esc(j.id.slice(0,8))}</option>`).join('')}</select></label><button data-film="approve" ${selected?'':'disabled'}>${esc(w('approve'))}</button><button data-film="produce-shot">${esc(w('produceAlternate'))}</button></div></div>` : ''}</section>
       <aside class="film-inspector">${s ? `<h3>${esc(w('references'))}</h3><label class="film-import">${esc(w('uploadFrame'))}<input type="file" accept="image/png,image/jpeg,image/webp" data-film="frame" hidden></label>${s.first_frame_name ? `<small>${esc(s.first_frame_name)}</small><button data-film="clear-frame">${esc(w('removeFrame'))}</button>` : ''}<label>${esc(w('sceneName'))}<input data-film="scene" value="${esc(s.scene)}" placeholder="${esc(w('scenePlaceholder'))}"></label><label>${esc(w('action'))}<textarea data-film="text" rows="4">${esc(s.text)}</textarea></label><label>${esc(w('link'))}<select data-film="mode"><option value="t2v" ${s.mode!=='continue'?'selected':''}>${esc(w('newTake'))}</option><option value="continue" ${s.mode==='continue'?'selected':''}>${esc(w('continueTake'))}</option></select></label>
       <button class="btn-secondary" data-film="preview-refs">${esc(window.h3Lang?.() !== "tr" ? "Preview references" : "Gönderilecek referanslar")}</button>
       ${!Array.isArray(s.bindings) ? `<p class="film-warning">${esc(w('legacyBindings'))}</p><button data-film="explicit">${esc(w('pickReferences'))}</button>` : ''}
@@ -183,6 +185,23 @@ window.createFilmWorkspace = function (api) {
       selected.forEach(x=>{ if(x.review!=='approved') x.review='producing'; });
       await api.produce(selected);render();return;
     }
+    if(el.dataset.takeCount){takeCount=el.dataset.takeCount==='3'?3:2;render();return;}
+    if(action==='produce-takes'){
+      if(!s||!String(s.text||'').trim()||typeof api.produceTakes!=='function'){api.toast(w('takesFailed'));return;}
+      await api.produceTakes(s, takeCount);render();return;
+    }
+    if(action==='concat-chapter'){
+      if(typeof api.concatChapter!=='function'){api.toast(w('concatNeed'));return;}
+      await api.concatChapter();return;
+    }
+    if(el.dataset.camera){
+      if(!s)return;
+      checkpoint();
+      const value=el.dataset.camera;
+      s.structured=s.structured&&typeof s.structured==='object'?s.structured:{};
+      s.structured.camera_movement=s.structured.camera_movement===value?'':value;
+      invalidate(s);await save();return;
+    }
     if(action==='chapter'){
       const name=await askText(w('chapterName'), wn('chapterDefault',new Set(api.get().shots.map(chapterOf)).size+1));
       if(!name?.trim())return;
@@ -201,7 +220,7 @@ window.createFilmWorkspace = function (api) {
     if(action==='clear-frame'){checkpoint();s.first_frame_name='';invalidate(s);await save();}
     if(action==='explicit'){checkpoint();s.bindings=[];invalidate(s);await save();}
     if(el.dataset.refresh){checkpoint();const b=s.bindings.find(b=>b.asset_id===el.dataset.refresh),a=assets().find(a=>a.id===el.dataset.refresh);if(a){b.snapshot=snapshot(a);if(b.view_pref==='manual'){b.files=(a.images||[]).map(im=>im.file);}else{delete b.files;b.view_pref=b.view_pref||'auto';}invalidate(s);await save();}}
-    if(action==='approve'){const jobs=api.jobs().filter(j=>j.shot_id===s.id&&j.status==='done');const j=jobs.find(j=>j.id===s.selected_job)||jobs.at(-1);if(j){checkpoint();if(api.approve){const approved=await api.approve(s,j);Object.assign(shot(),approved);render();}else{s.selected_job=j.id;s.approved_signature=j.shot_signature||'';s.review='approved';await save();}}}
+    if(action==='approve'){const jobs=api.jobs().filter(j=>j.shot_id===s.id&&j.status==='done');const j=jobs.find(j=>j.id===s.selected_job)||jobs[0];if(j){checkpoint();if(api.approve){const approved=await api.approve(s,j);Object.assign(shot(),approved);render();}else{s.selected_job=j.id;s.approved_signature=j.shot_signature||'';s.review='approved';await save();}}}
   }
   document.addEventListener('change',e=>{if(e.target.closest('#film-workspace'))void change(e).catch(err=>api.toast(err.message));});
   document.addEventListener('click',e=>{if(e.target.closest('#film-workspace'))void click(e).catch(err=>api.toast(err.message));});

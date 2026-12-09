@@ -8,11 +8,14 @@
   let supportTurn = false;
   let updateNotice = null;
 
-  function updateLabel(turkish) {
-    if (!updateNotice) return "";
-    return turkish
-      ? (updateNotice.label_tr || "Güncelleme var")
-      : (updateNotice.label_en || "Update available");
+  function statusLabel(turkish) {
+    if (!updateNotice || typeof updateNotice.update_available !== "boolean") return "";
+    if (updateNotice.update_available) {
+      return turkish
+        ? (updateNotice.label_tr || "Güncelleme var")
+        : (updateNotice.label_en || "Update available");
+    }
+    return turkish ? "Studio güncel" : "Studio is up to date";
   }
 
   function credit(label, className) {
@@ -30,6 +33,13 @@
     const turkish = window.h3Lang?.() === "tr";
     banner.classList.remove("is-showing");
     const bits = [];
+    const status = statusLabel(turkish);
+    if (status) {
+      bits.push(credit(status, updateNotice.update_available ? "sponsor-update-notice" : "sponsor-update-current"));
+      banner.classList.toggle("has-update-notice", updateNotice.update_available === true);
+    } else {
+      banner.classList.remove("has-update-notice");
+    }
     if (supportTurn) {
       bits.push(credit(
         turkish ? "Buy Me a Coffee üzerinden destek olun" : "Support us on Buy Me a Coffee"
@@ -38,13 +48,6 @@
       for (const name of names) {
         bits.push(credit(turkish ? `${name} · Teşekkürler` : `${name} · Thank you`));
       }
-    }
-    // Last flowing item above the player when this install is behind.
-    if (updateNotice?.update_available) {
-      bits.push(credit(updateLabel(turkish), "sponsor-update-notice"));
-      banner.classList.add("has-update-notice");
-    } else {
-      banner.classList.remove("has-update-notice");
     }
     text.replaceChildren(...bits);
     const duration = reducedMotion.matches ? 7000 :
@@ -58,20 +61,28 @@
 
   document.addEventListener("h3-donors", event => {
     names = [...new Set([...defaults, ...(event.detail?.names || [])])];
-    if (event.detail?.update?.update_available) {
-      updateNotice = event.detail.update;
-    }
+    const update = event.detail?.update;
+    if (update && typeof update.update_available === "boolean") updateNotice = update;
   });
 
+  let updateReady = false;
   async function loadUpdateNotice() {
     try {
       const data = await fetch("/api/studio-update").then((r) => (r.ok ? r.json() : null));
-      if (data?.update_available) updateNotice = data;
+      if (data && typeof data.update_available === "boolean") updateNotice = data;
     } catch {
       /* offline or older Studio without the endpoint */
     }
+    updateReady = true;
   }
 
   void loadUpdateNotice();
-  setTimeout(show, 1000);
+  const waitStarted = Date.now();
+  (function start() {
+    if (!updateReady && Date.now() - waitStarted < 2500) {
+      setTimeout(start, 200);
+      return;
+    }
+    show();
+  })();
 })();

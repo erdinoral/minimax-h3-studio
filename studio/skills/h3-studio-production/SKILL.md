@@ -17,7 +17,8 @@ Turn a video brief into a reviewable production plan and, when requested, execut
 - For characters, Director groups and continuation, read [references/continuity.md](references/continuity.md).
 - For rendering and troubleshooting, read [references/runtime.md](references/runtime.md). The optional `scripts/studio_client.py` uses Python's standard library.
 - For model, sampler or prompt comparisons, read [references/evaluation.md](references/evaluation.md).
-- For workshop ASMR, bushcraft, transformations or tutorial/narrator projects, read [production recipes](references/recipes.md).
+- For handmade, workshop, tezgâh, or hands-only making videos, read [craft process](references/craft-process.md) before Director, Scene, or Cinema planning.
+- For bushcraft, transformations, or tutorial/narrator projects, read [production recipes](references/recipes.md).
 - For proposals and prioritization rather than operating an implemented feature, read [ideas and status](references/ideas.md).
 - To audit which conversations or files support a rule, read [source register](references/sources.md).
 

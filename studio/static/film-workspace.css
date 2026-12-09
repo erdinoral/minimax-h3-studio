@@ -12,6 +12,10 @@
 #film-workspace button:hover,.film-import:hover { border-color: var(--accent); }
 #film-workspace button:focus-visible,.film-import-dialog button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .film-toolbar,.film-stage-head,.film-takes { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.film-advanced { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
+.film-advanced p { margin: 0; color: var(--text-muted); font-size: 12px; line-height: 1.45; }
+.film-chip-row { display: flex; flex-wrap: wrap; gap: 6px; }
+.film-chip-row button, .film-takes button[data-take-count] { padding: 6px 9px; font-size: 12px; }
 .film-toolbar { margin-bottom: 16px; }
 .film-toolbar strong { margin-right: auto; }
 #film-save-state { color: var(--text-muted); font-size: 12px; }

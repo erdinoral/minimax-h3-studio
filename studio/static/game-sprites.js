@@ -233,7 +233,7 @@
   function missingAccel() {
     const a = live.accel;
     if (!a) return [];
-    return [!a.spectrum_enabled && a.spectrum_installed && "Spectrum", !a.sparse_enabled && "Sol-Attn"].filter(Boolean);
+    return [!a.spectrum_enabled && a.spectrum_installed && "Spectrum", !a.sparse_enabled && "Sol Attention"].filter(Boolean);
   }
 
   function renderPreset() {

@@ -33,6 +33,32 @@ class SceneAudioTests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(ValueError):
                     scene_audio.validate_source(name, mode, tmp)
 
+    def test_five_second_grid_audio_is_stretched_onto_the_longer_picture(self):
+        chain = scene_audio.atempo_chain(15 / (124 / 24 * 3))
+        self.assertTrue(chain.startswith("atempo=0.967742"))
+        with tempfile.TemporaryDirectory() as tmp:
+            video = Path(tmp) / 'clip.mp4'; source = Path(tmp) / 'voice.wav'
+            video.write_bytes(b'video'); source.write_bytes(b'audio')
+            commands = []
+            def run(command, **kwargs):
+                commands.append(command)
+                Path(command[-1]).write_bytes(b'fitted')
+                return type('Result', (), {'returncode': 0, 'stderr': ''})()
+            with patch('lib.scene_audio._stream_duration', side_effect=[15.5, 15.0]), \
+                    patch('lib.music._ffmpeg', return_value='ffmpeg'), \
+                    patch('subprocess.run', side_effect=run):
+                scene_audio.attach_audio_fitted(video, source)
+            self.assertIn('atempo=0.967742', " ".join(commands[0]))
+            self.assertEqual(video.read_bytes(), b'fitted')
+
+    def test_matching_clocks_are_not_stretched(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            video = Path(tmp) / 'clip.mp4'
+            video.write_bytes(b'video')
+            with patch('lib.scene_audio._stream_duration', side_effect=[15.0, 15.01]):
+                self.assertFalse(scene_audio.refit_embedded_audio(video))
+            self.assertEqual(video.read_bytes(), b'video')
+
     def test_original_audio_is_padded_instead_of_shortening_video(self):
         with tempfile.TemporaryDirectory() as tmp:
             video = Path(tmp) / 'clip.mp4'; video.write_bytes(b'video')

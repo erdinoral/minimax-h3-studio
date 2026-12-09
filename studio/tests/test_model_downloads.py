@@ -35,6 +35,11 @@ class ModelDownloadsTests(unittest.TestCase):
         state = model_downloads.catalog()
         keyed = [r for r in rows.values() if r["needs_key"]]
         self.assertEqual(state["missing"], len(rows) - len(keyed))
+        self.assertTrue(rows["lora:detail-slider"]["needs_key"])
+        self.assertTrue(rows["lora:focus-slider"]["needs_key"])
+        with self.assertRaisesRegex(ValueError, "lora.civitaiKey"):
+            model_downloads.enqueue(["lora:detail-slider"])
+        self.assertFalse(model_downloads.busy())
 
     def test_pack_install_state_and_delete(self):
         pack = next(p for p in model_downloads.PACKS if p["id"] == "h3-image")

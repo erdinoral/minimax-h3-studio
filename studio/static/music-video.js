@@ -44,6 +44,50 @@
       scene_audio_mode: 'reference' });
     return result;
   }
+  function omitUnusedMusicRefs(payload) {
+    const unusedMusicPictures = (text) => {
+      const unused = new Set();
+      for (const sentence of String(text || "").split(/(?<=[.!;])\s+/)) {
+        if (!/\b(?:not used|unused|do not use|don't use)\b/i.test(sentence)) continue;
+        for (const group of sentence.match(/Pictures?\s+((?:\d+\s*(?:,|and|&)?\s*)+)/gi) || []) {
+          for (const number of group.match(/\d+/g) || []) unused.add(Number(number));
+        }
+      }
+      return unused;
+    };
+    const segments = payload.continuum_segment_prompts || [];
+    const unused = unusedMusicPictures([payload.prompt, payload.continuum_context, ...segments].filter(Boolean).join("\n"));
+    const refs = payload.ref_images || [];
+    if (!unused.size || !refs.length) return payload;
+    const kept = [];
+    const remap = new Map();
+    refs.forEach((file, index) => {
+      const picture = index + 1;
+      if (unused.has(picture)) return;
+      remap.set(picture, kept.length + 1);
+      kept.push(file);
+    });
+    if (!kept.length || kept.length === refs.length) return payload;
+    const rewrite = (text) => {
+      if (!text) return text;
+      let out = String(text);
+      for (const picture of [...unused].sort((a, b) => b - a)) {
+        out = out.replace(new RegExp(`<Picture ${picture}> defines a separate character ${picture};[^.]*\\.\\s*`, "g"), "");
+      }
+      for (const [from, to] of [...remap.entries()].sort((a, b) => b[0] - a[0])) {
+        if (from === to) continue;
+        out = out.replaceAll(`<Picture ${from}>`, `<Picture ${to}>`);
+        out = out.replaceAll(`separate character ${from}`, `separate character ${to}`);
+      }
+      out = out.replace(/\s*;\s*[^.]*\bPictures?\b[^.]*\bnot used\b/gi, "");
+      return out.replace(/[ \t]{2,}/g, " ").trim();
+    };
+    payload.ref_images = kept;
+    payload.prompt = rewrite(payload.prompt);
+    if (payload.continuum_context) payload.continuum_context = rewrite(payload.continuum_context);
+    if (payload.continuum_segment_prompts) payload.continuum_segment_prompts = segments.map(rewrite);
+    return payload;
+  }
   const $ = (id) => document.getElementById(`music-video-${id}`);
   const form = $("form");
   if (!form) return;
@@ -144,8 +188,11 @@
     },
   };
   Object.assign(labels.tr, {
-    newRecord: "Yeni kayıt", saveProject: "Çalışmayı kaydet", projectName: "Çalışma adı",
-    projectSaving: "Çalışma kaydediliyor…", projectSaved: "Çalışma kaydedildi.", projectAutosaved: "Son durum otomatik kaydedildi.", projectLoading: "Çalışma yükleniyor…",
+    newRecord: "Yeni kayıt", saveProject: "Çalışmayı kaydet", deleteProject: "Sil", deleteProjectTitle: "Çalışmayı sil",
+    deleteProjectConfirm: "“{name}” çalışması silinsin mi?",
+    projectName: "Çalışma adı",
+    projectSaving: "Çalışma kaydediliyor…", projectSaved: "Çalışma kaydedildi.", projectDeleting: "Çalışma siliniyor…", projectDeleted: "Çalışma silindi.",
+    projectAutosaved: "Son durum otomatik kaydedildi.", projectLoading: "Çalışma yükleniyor…",
     songTab: "Şarkı", productionQueue: "Üretim kuyruğu", queueEmpty: "Henüz müzik klibi üretimi yok.",
     queueWaiting: "Bekliyor", queueRunning: "Üretiliyor", queueDone: "Tamamlandı", queueError: "Hata", queueCancelled: "İptal edildi", queueOpen: "Sonucu aç", queueClip: "Performans klibi",
     extractLyrics: "Otomatik çıkar", lyricsStarting: "Söz çıkarma başlatılıyor…",
@@ -160,6 +207,8 @@
     generate: "Üret", rewriting: "Prompt düzenleniyor…", rewritten: "Prompt düzenlendi.", needPrompt: "Önce bir prompt yaz.",
     directionHint: "Sahneyi, kamerayı ve performansı anlat… (Ctrl+Enter = sıraya ekle)",
     workspace: "Çalışma alanı", result: "Sonuç", workspaceEmpty: "Şarkını seçip sahneyi anlat. Karakter görseli isteğe bağlıdır.", resultEmpty: "Henüz üretilmiş klip yok.", resultBusy: "Klip üretiliyor. Hazır olduğunda burada görünecek.",
+    fullscreen: "Tam ekran", exitFullscreen: "Tam ekrandan çık",
+    transportPlay: "Oynat", transportPause: "Duraklat", transportBack: "5 saniye geri", transportForward: "5 saniye ileri",
     preset: "Kalite ön ayarı", draft: "Taslak", medium: "Orta", high: "Kaliteli",
     style: "Görsel tarz", duration: "Bölüm süresi", seconds: "saniye", aspect: "Görüntü oranı",
     advanced: "Üretim ayarları", quality: "Çözünürlük", steps: "Adım", normal: "Normal",
@@ -183,8 +232,11 @@
     listenSelection: "Seçimi dinle", modeDirection: "Sahne ve kamera tarifi",
   });
   Object.assign(labels.en, {
-    newRecord: "New save", saveProject: "Save workspace", projectName: "Project name",
-    projectSaving: "Saving workspace…", projectSaved: "Workspace saved.", projectAutosaved: "Latest state saved automatically.", projectLoading: "Loading workspace…",
+    newRecord: "New save", saveProject: "Save workspace", deleteProject: "Delete", deleteProjectTitle: "Delete workspace",
+    deleteProjectConfirm: "Delete “{name}”?",
+    projectName: "Project name",
+    projectSaving: "Saving workspace…", projectSaved: "Workspace saved.", projectDeleting: "Deleting workspace…", projectDeleted: "Workspace deleted.",
+    projectAutosaved: "Latest state saved automatically.", projectLoading: "Loading workspace…",
     songTab: "Song", productionQueue: "Production queue", queueEmpty: "No music video jobs yet.",
     queueWaiting: "Queued", queueRunning: "Generating", queueDone: "Completed", queueError: "Error", queueCancelled: "Cancelled", queueOpen: "Open result", queueClip: "Performance clip",
     extractLyrics: "Extract lyrics", lyricsStarting: "Starting lyrics extraction…",
@@ -199,6 +251,8 @@
     generate: "Generate", rewriting: "Rewriting prompt…", rewritten: "Prompt rewritten.", needPrompt: "Write a prompt first.",
     directionHint: "Describe the scene, camera and performance… (Ctrl+Enter = queue)",
     workspace: "Workspace", result: "Result", workspaceEmpty: "Choose a song and describe the scene. A character image is optional.", resultEmpty: "No generated clip yet.", resultBusy: "Your clip is being generated. It will appear here when ready.",
+    fullscreen: "Fullscreen", exitFullscreen: "Exit fullscreen",
+    transportPlay: "Play", transportPause: "Pause", transportBack: "Back 5 seconds", transportForward: "Forward 5 seconds",
     preset: "Quality preset", draft: "Draft", medium: "Medium", high: "Quality",
     style: "Visual style", duration: "Section duration", seconds: "seconds", aspect: "Aspect ratio",
     advanced: "Generation settings", quality: "Resolution", steps: "Steps", normal: "Normal",
@@ -364,6 +418,8 @@
     });
     $("direction").placeholder = copy.directionHint;
     $("project-name").placeholder = copy.projectName;
+    $("project-delete").title = copy.deleteProjectTitle;
+    $("project-delete").setAttribute("aria-label", copy.deleteProjectTitle);
     $("song-name").textContent = $("song").files[0]?.name || copy.none;
     $("character-name").textContent = $("character").files[0]?.name || copy.none;
     showWaveStatus(waveStatus);
@@ -407,6 +463,7 @@
     $("lyrics-extract").disabled = lyricsBusy || restoringWorkspace || !sourceUrl;
     for (const id of ["lyrics-input", "lyrics-file", "lyrics-edit", "stamp-lyric"]) $(id).disabled = lyricsBusy || restoringWorkspace || projectSaveBusy;
     $("project-save").disabled = restoringWorkspace || projectSaveBusy;
+    $("project-delete").disabled = locked || !projectId;
     $("project-select").disabled = locked;
     $("project-name").disabled = restoringWorkspace || projectSaveBusy;
     updateControls();
@@ -432,8 +489,98 @@
       tab.tabIndex = selected ? 0 : -1;
     }
     $("stage").classList.toggle("has-video", !preview.hidden || !video.hidden);
+    paintFullscreen();
     renderLyricOverlay();
   }
+
+  const fullscreenButton = document.createElement("button");
+  fullscreenButton.type = "button";
+  fullscreenButton.className = "music-video-fullscreen";
+  document.getElementById("music-video-edit-stage")?.append(fullscreenButton);
+  function stageFullscreen() {
+    return document.fullscreenElement?.id === "music-video-stage";
+  }
+  function paintFullscreen() {
+    const open = stageFullscreen();
+    const copy = strings();
+    fullscreenButton.textContent = open ? copy.exitFullscreen : copy.fullscreen;
+    fullscreenButton.setAttribute("aria-label", fullscreenButton.textContent);
+    fullscreenButton.setAttribute("aria-pressed", String(open));
+  }
+  async function toggleStageFullscreen() {
+    const stage = $("stage");
+    if (!stage) return;
+    if (stageFullscreen()) await document.exitFullscreen?.();
+    else await stage.requestFullscreen?.();
+  }
+  fullscreenButton.addEventListener("click", () => { void toggleStageFullscreen().catch(() => {}); });
+  document.getElementById("music-video-edit-preview")?.addEventListener("dblclick", () => { void toggleStageFullscreen().catch(() => {}); });
+  document.addEventListener("fullscreenchange", paintFullscreen);
+
+  const stageBar = document.createElement("div");
+  stageBar.className = "music-stage-bar";
+  const stagePlay = document.createElement("button");
+  const stageBack = document.createElement("button");
+  const stageForward = document.createElement("button");
+  const stageScrub = document.createElement("input");
+  const stageTime = document.createElement("span");
+  for (const button of [stagePlay, stageBack, stageForward]) button.type = "button";
+  stagePlay.className = "music-stage-play";
+  stageBack.className = "music-stage-skip";
+  stageForward.className = "music-stage-skip";
+  stageBack.textContent = "≪";
+  stageForward.textContent = "≫";
+  stageScrub.type = "range";
+  stageScrub.className = "music-stage-scrub";
+  stageScrub.min = "0";
+  stageScrub.max = "0";
+  stageScrub.step = "0.01";
+  stageScrub.value = "0";
+  stageTime.className = "music-stage-time";
+  stageBar.append(stagePlay, stageBack, stageScrub, stageForward, stageTime);
+  document.getElementById("music-video-edit-stage")?.append(stageBar);
+  let stageScrubbing = false;
+  function sequenceEnd() {
+    return editTimeline?.model.end() || (Number.isFinite(source.duration) ? source.duration : 0);
+  }
+  function stageNow() {
+    return editTimeline?.playhead ? editTimeline.playhead() : (source.currentTime || 0);
+  }
+  function stageSeek(time) {
+    if (editTimeline?.seek) editTimeline.seek(time);
+    else source.currentTime = time;
+  }
+  function paintStageBar() {
+    const copy = strings();
+    const end = sequenceEnd();
+    const now = Math.min(stageNow(), end || stageNow());
+    stageScrub.max = String(end || 0);
+    if (!stageScrubbing) stageScrub.value = String(now);
+    stageTime.textContent = `${timestamp(now)} / ${timestamp(end || 0)}`;
+    const paused = editTimeline?.isPlaying ? !editTimeline.isPlaying() : source.paused;
+    stagePlay.textContent = paused ? "▶" : "Ⅱ";
+    stagePlay.setAttribute("aria-label", paused ? copy.transportPlay : copy.transportPause);
+    stageBack.setAttribute("aria-label", copy.transportBack);
+    stageForward.setAttribute("aria-label", copy.transportForward);
+    stageScrub.setAttribute("aria-label", copy.transportPlay);
+  }
+  stagePlay.addEventListener("click", () => {
+    if (editTimeline?.togglePlay) { editTimeline.togglePlay(); return; }
+    if (!source.paused) { source.pause(); return; }
+    const end = sequenceEnd();
+    if (end && source.currentTime >= end - 0.01) source.currentTime = 0;
+    void source.play().catch(() => {});
+  });
+  stageBack.addEventListener("click", () => stageSeek(Math.max(0, stageNow() - 5)));
+  stageForward.addEventListener("click", () => stageSeek(Math.min(sequenceEnd() || source.duration || 0, stageNow() + 5)));
+  stageScrub.addEventListener("pointerdown", () => { stageScrubbing = true; });
+  stageScrub.addEventListener("input", () => { stageSeek(Number(stageScrub.value) || 0); paintStageBar(); });
+  stageScrub.addEventListener("pointerup", () => { stageScrubbing = false; });
+  stageScrub.addEventListener("pointercancel", () => { stageScrubbing = false; });
+  source.addEventListener("timeupdate", paintStageBar);
+  source.addEventListener("play", paintStageBar);
+  source.addEventListener("pause", paintStageBar);
+  document.addEventListener("fullscreenchange", paintStageBar);
 
   function selectStage(view) {
     video.pause();
@@ -654,7 +801,9 @@
         useOriginal.checked = true;
         video.muted = true;
         stageView = "workspace";
-        if (source.paused) source.currentTime = Math.min(nextStart(), source.duration || nextStart());
+        const owner = editTimeline?.model.scenes.find(item => item.takes.some(take => take.id === result.id) || item.selectedTakeId === result.id);
+        if (owner) editTimeline.showScene(owner);
+        else if (source.paused) source.currentTime = Math.min(nextStart(), source.duration || nextStart());
         refreshStage();
         finish("done");
         scheduleWorkspaceSave();
@@ -674,6 +823,14 @@
     }
   }
 
+  function musicRegeneratePlan(mode, steps) {
+    // Draft keeps Pika Flex. Every other quality stays LoRA-free and turns the accelerators on.
+    // Extendable Continuum removes Spectrum, so a quality pass saves it in the graph.
+    const acceleration = { spectrum_enabled: true, sparse_enabled: true, sage_enabled: true };
+    if (mode === 'draft') return { steps: 6, sampler: 'lcm', scheduler: 'simple', speedLora: true, continuum_extendable: true, acceleration };
+    const count = Number(steps);
+    return { steps: count > 0 ? count : 20, sampler: 'res_multistep', scheduler: 'simple', speedLora: false, continuum_extendable: false, acceleration };
+  }
   async function musicPresetLora() {
     if (preset === 'draft') return window.H3MusicProduction.speedLora();
     await request('/api/h3-acceleration', { method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -740,6 +897,7 @@
           silent_audio: !guidedAudio, asset_auto_match: false, prompt_rewriter_enabled: false, lane: "scene",
           music_video: musicMetadata,
       };
+      omitUnusedMusicRefs(payload);
       const job = await request("/api/generate", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
       editTimeline.register(job, { id: crypto.randomUUID(), start: offset, duration, prompt, request: payload });
       editTimeline.setSubmitting(false);
@@ -1041,7 +1199,7 @@
   form.addEventListener("input", scheduleWorkspaceSave);
   form.addEventListener("change", scheduleWorkspaceSave);
   form.addEventListener("click", event => {
-    if (event.target.closest("button") && !event.target.closest("#music-video-project-save")) scheduleWorkspaceSave();
+    if (event.target.closest("button") && !event.target.closest("#music-video-project-save, #music-video-project-delete")) scheduleWorkspaceSave();
   });
   source.addEventListener("pause", scheduleWorkspaceSave);
   source.addEventListener("seeked", scheduleWorkspaceSave);
@@ -1066,9 +1224,7 @@
           previous.project_id = previousId; previous.project_name = name;
           await persistWorkspace(previousId, previous, name);
         }
-        const state = { version: 2, project_id: '', project_name: '', settings: {},
-          song: null, character: null, edit_timeline: { tracks: {} }, lyrics: '', direction: '', sections: [],
-          timeline_view: 'edit', stage_view: 'workspace', last_job: null, result: null };
+        const state = blankWorkspaceState();
         await restoreWorkspace({ id: 'draft', name: '', state });
         await persistWorkspace('draft', state, 'Yeni kayıt');
         await loadProjectList();
@@ -1110,6 +1266,34 @@
       $("project-name").value = name;
       await loadProjectList();
       $("project-status").textContent = strings().projectSaved;
+    } catch (error) { $("project-status").textContent = error.message; }
+    finally { projectSaveBusy = false; updateForm(); }
+  });
+  function blankWorkspaceState() {
+    return { version: 2, project_id: "", project_name: "", settings: {},
+      song: null, character: null, edit_timeline: { tracks: {} }, lyrics: "", direction: "", sections: [],
+      timeline_view: "edit", stage_view: "workspace", last_job: null, result: null };
+  }
+  $("project-delete").addEventListener("click", async () => {
+    if (restoringWorkspace || projectSaveBusy || busy || rewriting || !projectId) return;
+    const id = projectId;
+    const name = $("project-name").value.trim() || $("project-select").selectedOptions[0]?.textContent?.trim() || strings().deleteProject;
+    if (!window.confirm(strings().deleteProjectConfirm.replaceAll("{name}", name))) return;
+    projectSaveBusy = true;
+    clearTimeout(draftTimer);
+    ++workspaceVersion;
+    pausePreview();
+    updateForm();
+    $("project-status").textContent = strings().projectDeleting;
+    try {
+      await saveChain;
+      await request(`/api/music-workspace/projects/${encodeURIComponent(id)}`, { method: "DELETE" });
+      const state = blankWorkspaceState();
+      await restoreWorkspace({ id: "draft", name: "", state });
+      await persistWorkspace("draft", state, "Yeni kayıt");
+      projectId = "";
+      await loadProjectList();
+      $("project-status").textContent = strings().projectDeleted;
     } catch (error) { $("project-status").textContent = error.message; }
     finally { projectSaveBusy = false; updateForm(); }
   });
@@ -1157,6 +1341,22 @@
     const running = musicJobs.filter(job => job.status === "running").length;
     $("queue-count").textContent = [running ? `${running} ${copy.queueRunning.toLowerCase()}` : "",
       queued ? `${queued} ${copy.queueWaiting.toLowerCase()}` : ""].filter(Boolean).join(" · ") || String(musicJobs.length);
+    const order = { running: 0, queued: 1 };
+    const sorted = [...musicJobs].sort((a, b) => {
+      const difference = (order[a.status] ?? 2) - (order[b.status] ?? 2);
+      if (difference) return difference;
+      return a.status === "queued" ? (a.created_at || 0) - (b.created_at || 0)
+        : (b.created_at || 0) - (a.created_at || 0);
+    });
+    const signature = sorted.map(job => `${job.id}:${job.status}:${job.error || ""}`).join("|");
+    if (signature === holder.dataset.signature && holder.childElementCount) {
+      for (const job of sorted) {
+        const row = holder.querySelector(`[data-job-id="${CSS.escape(job.id)}"] progress`);
+        if (row) row.value = Math.min(100, Math.max(0, Number(job.progress) || 0));
+      }
+      return;
+    }
+    holder.dataset.signature = signature;
     holder.replaceChildren();
     if (!musicJobs.length) {
       const empty = document.createElement("p");
@@ -1165,13 +1365,6 @@
       holder.append(empty);
       return;
     }
-    const order = { running: 0, queued: 1 };
-    const sorted = [...musicJobs].sort((a, b) => {
-      const difference = (order[a.status] ?? 2) - (order[b.status] ?? 2);
-      if (difference) return difference;
-      return a.status === "queued" ? (a.created_at || 0) - (b.created_at || 0)
-        : (b.created_at || 0) - (a.created_at || 0);
-    });
     for (const job of sorted) {
       const metadata = job.music_video || {};
       const saved = musicJobRecords[job.id] || {};
@@ -1294,13 +1487,14 @@
     $("styles").append(button);
   }
   markChoice($("styles"), "[data-style]", style, "style");
-  for (const button of presetOptions) button.addEventListener("click", () => {
-    preset = button.dataset.preset;
-    $("quality").value = ({ draft: "480", medium: "736", high: "1088" })[preset];
-    $("steps").value = ({ draft: "6", medium: "14", high: "20" })[preset];
-    if (preset !== "draft") $("extendable").checked = false;
+  function applyPreset(name) {
+    preset = name;
+    $("quality").value = ({ draft: "480", medium: "736", high: "1088" })[name];
+    $("steps").value = ({ draft: "6", medium: "14", high: "20" })[name];
+    if (name !== "draft") $("extendable").checked = false;
     updateForm();
-  });
+  }
+  for (const button of presetOptions) button.addEventListener("click", () => applyPreset(button.dataset.preset));
   for (const button of $("aspects").querySelectorAll("[data-aspect]")) {
     button.addEventListener("click", () => {
       aspect = button.dataset.aspect;
@@ -1750,10 +1944,24 @@
     peaks: () => peaks,
     onChange: () => { updateForm(); scheduleWorkspaceSave(); },
     showWorkspace: () => { stageView = "workspace"; refreshStage(); },
+    onTick: () => paintStageBar(),
     onNext: () => {
       $("direction").value = "";
       for (const area of sections.querySelectorAll("textarea")) area.value = "";
       $("direction").focus(); scheduleWorkspaceSave();
+    },
+    productionLabel() {
+      const plan = musicRegeneratePlan(preset, $("steps").value);
+      const quality = $("quality").value;
+      const tr = document.documentElement.lang === "tr";
+      if (plan.speedLora) return tr ? `${quality}p · Pika Flex · ${plan.steps} adım` : `${quality}p · Pika Flex · ${plan.steps} steps`;
+      return tr ? `${quality}p · ${plan.steps} adım · Spectrum, Sol, Sage` : `${quality}p · ${plan.steps} steps · Spectrum, Sol, Sage`;
+    },
+    productionTarget() {
+      return { quality: $("quality").value, steps: musicRegeneratePlan(preset, $("steps").value).steps };
+    },
+    prepareQuality() {
+      if (!$("song").files[0]) throw Error(document.documentElement.lang === "tr" ? "Önce şarkıyı seç." : "Choose the original song first.");
     },
     async regenerate(scene, { singing = false } = {}) {
       if (busy || restoringWorkspace) throw Error("Wait for the current production to finish.");
@@ -1767,13 +1975,15 @@
       busy = true; updateForm();
       try {
         const audio = await upload("/api/refs/upload-audio", song, guidedAudio ? { start: scene.start, end: scene.start + renderDuration } : {});
-        const lora = await musicPresetLora();
+        const plan = musicRegeneratePlan(preset, $("steps").value);
+        await request('/api/h3-acceleration', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(plan.acceleration) });
+        const lora = plan.speedLora ? await window.H3MusicProduction.speedLora() : { lora_name: '', lora_strengths: {} };
         Object.assign(payload, {
-          quality: $("quality").value, steps: Number($("steps").value), aspect,
-          seed: Number($("seed").value), sampler: 'res_multistep', scheduler: 'simple',
-          ...lora,
+          quality: $("quality").value, aspect, seed: Number($("seed").value),
+          steps: plan.steps, sampler: plan.sampler, scheduler: plan.scheduler, ...lora,
         });
-        if (preset !== "draft" && isContinuum) payload.continuum_extendable = false;
+        if (isContinuum && !plan.speedLora) payload.continuum_extendable = false;
         // Older saved requests must not override the newly selected preset.
         delete payload.lora_id;
         delete payload.lora_strength;
@@ -1791,8 +2001,10 @@
         if (guidedAudio) { payload.scene_audio_file = audio.filename; payload.scene_audio_mode = 'reference'; payload.silent_audio = false; }
         payload.music_video = { song_name: song.name, start_sec: scene.start, duration_sec: renderDuration,
           audio_file: audio.filename, audio_offset: guidedAudio ? 0 : scene.start };
+        omitUnusedMusicRefs(payload);
         const job = await request("/api/generate", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
         editTimeline.register(job, { prompt: payload.prompt, request: payload, replacePrevious: true }, scene.id);
+        editTimeline.showScene(scene);
         lastJob = { id: job.id, audio: audio.url, offset: scene.start, audioOffset: guidedAudio ? 0 : scene.start };
         musicJobRecords[job.id] = { ...lastJob, song_name: song.name, duration_sec: renderDuration };
         updateMusicQueueJob(job); scheduleWorkspaceSave();

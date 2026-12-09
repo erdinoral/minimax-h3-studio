@@ -89,10 +89,11 @@ def planning_messages(current, template, story, count, clip, ui_lang, guidance="
         )
     if context["setup"].get("purpose") == "handmade":
         system += (
-            "\nHandmade ASMR: begin with hands working the material. Use a fixed close camera, "
-            "the same workbench, hands, tools and lighting, and one plausible action per section. "
-            "Carry the workpiece forward from each ending frame. Show the finished item in "
-            "the last section. Keep dialogue empty and describe only the sounds of the work."
+            "\nHandmade ASMR. Follow studio/skills/h3-studio-production/references/craft-process.md. "
+            "Open on the true raw material, not a finished piece. One adult pair of hands, "
+            "the same bench and light, one contact per section, and every critical stage through "
+            "to a real use of the finished object. A new angle is a new shot. Dialogue stays empty; "
+            "sound is only the visible contact."
         )
     if context["audio_policy"] == "silent" or context["setup"].get("purpose") == "music_video":
         system += "\nSilent production: dialogue and audio must be empty; music=N/A."

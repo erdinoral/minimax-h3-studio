@@ -31,6 +31,10 @@ class ContinuumVideoGraph(unittest.TestCase):
         self.assertEqual(sample["video_reference_mode"], "Follow Timeline")
         self.assertEqual(sample["video_reference_size"], "Match Output")
 
+    def test_strong_tail_is_thirty_nine_frames_of_the_swapped_scene(self):
+        graph = self.build(base_job(continuum_continuity="strong", continuum_ref_video="mcont-a.mp4"))
+        self.assertEqual(graph["c_sample"]["inputs"]["continuity"], "Strong — 39 frames (Experimental)")
+
     def test_plain_continuum_has_no_video_input(self):
         graph = self.build(base_job())
         self.assertNotIn("c_video_in", graph)
@@ -58,8 +62,9 @@ class MotionContinuumEndpoint(unittest.TestCase):
                              side_effect=lambda src, out, start, sec: slices.append((start, sec)) or out), \
                 patch.object(server.comfy, "upload_video", new_callable=AsyncMock, return_value="mcont-up.mp4"), \
                 patch.object(server, "generate", generate):
-            result = asyncio.run(server.motion_transfer_long(server.MotionTransferLongBody(
-                prompt="Dance", ref_videos=["src.mp4"], join_method="continuum", **body)))
+            payload = {"prompt": "Dance", "ref_videos": ["src.mp4"], "join_method": "continuum"}
+            payload.update(body)
+            result = asyncio.run(server.motion_transfer_long(server.MotionTransferLongBody(**payload)))
         return result, generate.await_args.args[0], slices
 
     def test_one_native_run_with_five_second_chunks(self):
@@ -75,24 +80,76 @@ class MotionContinuumEndpoint(unittest.TestCase):
         self.assertRegex(run._motion_original_audio, r"^mcont-[0-9a-f]{10}\.mp4$")
         self.assertNotEqual(run._motion_original_audio, "src.mp4")
         self.assertEqual(slices, [(0.0, 15.0)])
+        self.assertEqual(run.continuum_continuity, "strong")
+
+    def test_original_soundtrack_is_uploaded_for_the_mouth(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            source = folder / "mcont-up.mp4"
+            source.write_bytes(b"video")
+
+            def slice_reference(src, out, start, sec):
+                out.write_bytes(b"slice")
+                return out
+
+            generate = AsyncMock(side_effect=lambda run: {"id": "job1", "continuum_prompts": ["x"] * run.continuum_chunks})
+            with patch.object(server, "REF_VIDEOS", folder), \
+                    patch.object(server, "REF_AUDIOS", folder), \
+                    patch.object(server, "_ref_video_path", return_value=folder / "src.mp4"), \
+                    patch.object(server.motion_long, "probe_seconds", return_value=15.0), \
+                    patch.object(server.video_labels, "probe", return_value={"width": 1080, "height": 1920}), \
+                    patch.object(server.motion_long, "slice_reference", side_effect=slice_reference), \
+                    patch.object(server.motion_long, "has_audio", return_value=True), \
+                    patch.object(server, "extract_audio", return_value=folder / "drive.wav"), \
+                    patch.object(server.comfy, "upload_video", new_callable=AsyncMock, return_value="mcont-up.mp4"), \
+                    patch.object(server.comfy, "upload_audio", new_callable=AsyncMock, return_value="mcont-drive.wav"), \
+                    patch.object(server, "generate", generate):
+                asyncio.run(server.motion_transfer_long(server.MotionTransferLongBody(
+                    prompt="Dance", ref_videos=["src.mp4"], join_method="continuum", v2v_role="face_swap")))
+            run = generate.await_args.args[0]
+            self.assertEqual(run._motion_driving_audio, "mcont-drive.wav")
+            self.assertTrue(run._motion_original_audio.endswith(".mp4"))
+
+    def test_driving_audio_wins_and_the_raw_file_is_not_pasted_over_it(self):
+        fields = server._motion_continuum_audio("mcont-drive.wav", "mcont.mp4", True)
+        self.assertEqual(fields, {"continuum_driving_audio": "mcont-drive.wav"})
+        self.assertEqual(server._motion_continuum_audio(None, "mcont.mp4", True),
+                         {"motion_original_audio": "mcont.mp4"})
+        self.assertEqual(server._motion_continuum_audio("mcont-drive.wav", "mcont.mp4", False),
+                         {"motion_original_audio": "mcont.mp4"})
 
     def test_generated_audio_is_kept_when_original_audio_is_disabled(self):
         _, run, _ = self.queue(15.0, include_video_audio=False)
         self.assertIsNone(run._motion_original_audio)
 
-    def test_chunk_count_rounds_to_the_nearest_five_seconds(self):
-        _, run, slices = self.queue(16.0)
-        self.assertEqual(run.continuum_chunks, 3)
+    def test_fifteen_second_request_stays_three_five_second_sections(self):
+        result, run, slices = self.queue(15.0, segment_seconds=15, join_method="parts")
+        self.assertEqual(result["join_method"], "continuum")
+        self.assertEqual((run.duration, run.continuum_chunks), (5, 3))
+        self.assertIn("no cut, fade or jump", run.prompt)
         self.assertEqual(slices, [(0.0, 15.0)])
+
+    def test_chunk_count_follows_the_video_length(self):
+        _, run, slices = self.queue(16.0)
+        self.assertEqual(run.continuum_chunks, 4)
+        self.assertEqual(slices, [(0.0, 16.0)])
+        _, run, slices = self.queue(22.0)
+        self.assertEqual(run.continuum_chunks, 5)
+        self.assertEqual(slices, [(0.0, 22.0)])
+        _, run, slices = self.queue(30.0)
+        self.assertEqual(run.continuum_chunks, 6)
+        self.assertEqual(slices, [(0.0, 30.0)])
         _, run, slices = self.queue(13.0)
         self.assertEqual(run.continuum_chunks, 3)
         self.assertEqual(slices, [(0.0, 13.0)])
         _, run, _ = self.queue(4.0)
         self.assertEqual(run.continuum_chunks, 1)
+        self.assertEqual(run.continuum_continuity, "balanced")
 
     def test_timed_actions_stay_in_one_prompt(self):
         _, run, _ = self.queue(10.0, beats=[{"start": 0, "text": "walks"}, {"start": 6, "text": "jumps"}])
-        self.assertEqual(run.prompt, "Dance In this shot: walks. Then jumps.")
+        self.assertTrue(run.prompt.startswith("Dance In this shot: walks. Then jumps."))
+        self.assertIn("no cut, fade or jump", run.prompt)
         self.assertIsNone(run.continuum_segment_prompts)
 
     def test_unknown_join_method_is_refused(self):

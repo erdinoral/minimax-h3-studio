@@ -37,6 +37,29 @@ def signature(shot):
     return hashlib.sha256(json.dumps(data, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
+_TAKE_STATUSES = ("queued", "running", "done")
+
+
+def preferred_previous_take(previous, candidates):
+    """The take chosen for a shot, or the newest usable clip when none is chosen."""
+    if not isinstance(previous, dict):
+        previous = {}
+    usable = []
+    for job in candidates or []:
+        if not isinstance(job, dict):
+            continue
+        if str(job.get("status") or "done") not in _TAKE_STATUSES:
+            continue
+        usable.append(job)
+    usable.sort(key=lambda job: float(job.get("created_at") or job.get("done_at") or 0))
+    selected = str(previous.get("selected_job") or "").strip()
+    if selected:
+        for job in usable:
+            if str(job.get("id") or "") == selected:
+                return job
+    return usable[-1] if usable else None
+
+
 def resolve(shot, lib, exists, *, check_limit=True):
     """Resolve ONLY explicit selections; snapshots keep historical refs stable."""
     from lib import character_refs

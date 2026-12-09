@@ -14,7 +14,8 @@ Bu paket yerel üretim, referans hazırlama, Direktör, Motion, Continuum, kalit
 - [Yerel tercihler ve sık hatalar](h3-studio-production/references/local-profile.md): gerçek uygulama yolu, Taslak/kalite, beş saniyelik bölümler, kuyruk ve film koruma.
 - [Prompt yazımı](h3-studio-production/references/prompt-design.md): giriş türleri, kamera, diyalog ve ses alanları.
 - [Süreklilik](h3-studio-production/references/continuity.md): karakter, kıyafet, mekân ve devam zinciri.
-- [Üretim reçeteleri](h3-studio-production/references/recipes.md): tezgâh ASMR, bushcraft, mekanik dönüşüm, drama ve eğitim videoları.
+- [El işi süreç videoları](h3-studio-production/references/craft-process.md): tezgâh, atölye ve elde yapım. Yönetmen, Sahne veya Cinema ile bu türü yazmadan önce oku.
+- [Üretim reçeteleri](h3-studio-production/references/recipes.md): bushcraft, mekanik dönüşüm, drama ve eğitim videoları. El işi kuralı yukarıdaki dosyadadır.
 - [Fikirler ve durumları](h3-studio-production/references/ideas.md): öncelikler, yerel yönetmen/Rewrite, müzik stem kullanımı, oyun, topluluk kütüphanesi ve sınırlı/terk edilmiş denemeler.
 - [Kaynaklar](h3-studio-production/references/sources.md): hangi sohbetler ve dosyalar incelendi, incelemenin sınırları.
 - [Çalıştırma](h3-studio-production/references/runtime.md) ve [karşılaştırma](h3-studio-production/references/evaluation.md): gerçek API'yi keşfetme, işi kaydetme ve çıktıyı doğrulama.

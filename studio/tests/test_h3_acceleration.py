@@ -14,14 +14,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from fastapi import HTTPException
 from pydantic import BaseModel, Field, ValidationError
 from lib import h3_acceleration
-from lib.comfy import build_t2v_prompt
+from lib.comfy import apply_sage_attention, build_t2v_prompt
 
 
 class AccelerationSettingsTests(unittest.TestCase):
     def test_legacy_file_keeps_the_existing_default(self):
         self.assertEqual(h3_acceleration.clean_settings({'spectrum_enabled': True}),
                          dict(spectrum_enabled=True, spectrum_preset='balanced', spectrum_blend_weight=0.5,
-                              sparse_enabled=False, sage_enabled=True))
+                              sparse_enabled=False, sage_enabled=True,
+                              low_vram_enabled=False, low_vram_profile='low_vram', low_vram_prefetch='keep'))
 
     def test_sage_switch_persists_and_defaults_on(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -71,6 +72,51 @@ class AccelerationSettingsTests(unittest.TestCase):
         self.assertTrue(settings['spectrum_enabled'])
         self.assertTrue(settings['sparse_enabled'])
         self.assertEqual(settings['spectrum_blend_weight'], 0.5)
+        self.assertFalse(settings['low_vram_enabled'])
+
+    def test_low_vram_flag_persists_and_defaults_off(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'settings.json'
+            self.assertFalse(h3_acceleration.load_settings(path)['low_vram_enabled'])
+            h3_acceleration.save_settings(
+                h3_acceleration.update_settings({}, {
+                    'low_vram_enabled': True,
+                    'low_vram_profile': 'minimum_vram',
+                    'low_vram_prefetch': 'disable',
+                }),
+                path,
+            )
+            saved = h3_acceleration.load_settings(path)
+            self.assertTrue(saved['low_vram_enabled'])
+            self.assertEqual(saved['low_vram_profile'], 'minimum_vram')
+            self.assertEqual(saved['low_vram_prefetch'], 'disable')
+
+    def test_low_vram_node_is_inserted_closest_to_unet_loader(self):
+        with patch.object(
+            h3_acceleration,
+            'load_settings',
+            return_value=h3_acceleration.clean_settings({
+                'low_vram_enabled': True,
+                'low_vram_profile': 'low_vram',
+                'spectrum_enabled': False,
+                'sparse_enabled': False,
+                'sage_enabled': False,
+            }),
+        ):
+            graph = {
+                '6': {'class_type': 'UNETLoader', 'inputs': {'unet_name': 'minimax_h3_test.safetensors'}},
+                '7': {'class_type': 'BasicGuider', 'inputs': {'model': ['6', 0]}},
+                '8': {'class_type': 'BasicScheduler', 'inputs': {'model': ['6', 0]}},
+            }
+            apply_sage_attention(graph, mode='disabled')
+        low = next(n for n in graph.values() if n['class_type'] == 'MiniMaxH3LowVRAM')
+        self.assertEqual(low['inputs']['model'], ['6', 0])
+        self.assertEqual(low['inputs']['memory_profile'], 'low_vram')
+        self.assertEqual(low['inputs']['block_prefetch'], 'keep')
+        self.assertTrue(low['inputs']['enabled'])
+        node_id = next(k for k, n in graph.items() if n['class_type'] == 'MiniMaxH3LowVRAM')
+        self.assertEqual(graph['7']['inputs']['model'], [node_id, 0])
+        self.assertEqual(graph['8']['inputs']['model'], [node_id, 0])
 
     def test_custom_weight_reaches_the_native_graph_without_changing_audio_or_schedule(self):
         for weight in (0, 0.37, 1):
@@ -96,7 +142,7 @@ class AccelerationApiTests(unittest.TestCase):
         self.ns = dict(BaseModel=BaseModel, Field=Field, Optional=Optional, Literal=Literal,
                        DATA=self.data, COMFY_ROOT=self.data, COMFY_URL='http://comfy',
                        h3_acceleration=h3_acceleration, HTTPException=HTTPException,
-                       detect_sage_mode=lambda root: None)
+                       detect_sage_mode=lambda root: None, httpx=None)
         exec(compile(ast.Module(body=nodes, type_ignores=[]), 'acceleration_api', 'exec'), self.ns)
 
     def test_api_rejects_out_of_range_nan_and_unknown_presets(self):
@@ -137,4 +183,32 @@ class AccelerationApiTests(unittest.TestCase):
                 await self.ns['set_h3_acceleration'](self.ns['H3AccelerationBody'](spectrum_enabled=True))
             self.assertEqual(error.exception.status_code, 409)
             self.assertFalse((self.data / 'h3_acceleration.json').exists())
+        asyncio.run(run())
+
+    def test_missing_low_vram_node_does_not_save_enabled_settings(self):
+        class Client:
+            def __init__(self, **kwargs): pass
+            async def __aenter__(self): return self
+            async def __aexit__(self, *args): pass
+            async def get(self, url):
+                return SimpleNamespace(raise_for_status=lambda: None, json=lambda: {})
+        self.ns['httpx'] = SimpleNamespace(AsyncClient=Client)
+        async def run():
+            with self.assertRaises(HTTPException) as error:
+                await self.ns['set_h3_acceleration'](self.ns['H3AccelerationBody'](low_vram_enabled=True))
+            self.assertEqual(error.exception.status_code, 409)
+            self.assertFalse((self.data / 'h3_acceleration.json').exists())
+        asyncio.run(run())
+
+    def test_get_reports_low_vram_install_state(self):
+        async def run():
+            out = await self.ns['get_h3_acceleration']()
+            self.assertFalse(out['low_vram_installed'])
+            self.assertFalse(out['low_vram_enabled'])
+            self.assertIn('low_vram', out['low_vram_profiles'])
+            pack = self.data / 'custom_nodes' / 'ComfyUI-MiniMaxH3-LowVRAM'
+            pack.mkdir(parents=True)
+            (pack / '__init__.py').write_text('', encoding='utf8')
+            out = await self.ns['get_h3_acceleration']()
+            self.assertTrue(out['low_vram_installed'])
         asyncio.run(run())

@@ -50,7 +50,7 @@ Reuse existing tutorial clips, examples and transitions. Keep a deliverable inve
 
 ## Workshop idea seeds
 
-The local ASMR idea bank was also reviewed. Select a craft and one concrete product/action rather than blindly applying its old intake menu:
+The local ASMR idea bank was reviewed. Process rules are in [craft-process.md](craft-process.md). Select a craft and one concrete product rather than an old intake menu:
 
 - Turkish crafts: tile painting, copper forming, calligraphy, kilim weaving, mother-of-pearl inlay, marbling, glass forming and silver filigree.
 - Wood/metal: carving a figure, shaping a spoon, sharpening, forging, marquetry, progressive sanding, engraving and fitted wood joints.

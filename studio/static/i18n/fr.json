@@ -529,7 +529,7 @@
  "game.preset.balanced": "Équilibré",
  "game.preset.quality": "Qualité",
  "game.presetInfo": "H3 : {q}p · {steps} étapes. Sans LoRA de vitesse.",
- "game.accelOn": "Accélérations activées : Spectrum, attention sparse Sol-Attn.",
+ "game.accelOn": "Accélérations activées : Spectrum, Sol Attention.",
  "game.accelPending": "Activées lors de la mise en file : {list}.",
  "game.sageOn": "SageAttention activé.",
  "game.sageOff": "SageAttention désactivé.",

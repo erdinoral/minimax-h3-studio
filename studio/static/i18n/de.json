@@ -529,7 +529,7 @@
  "game.preset.balanced": "Ausgewogen",
  "game.preset.quality": "Qualität",
  "game.presetInfo": "H3: {q}p · {steps} Schritte. Keine Speed-LoRA.",
- "game.accelOn": "Beschleunigungen an: Spectrum, Sol-Attn Sparse Attention.",
+ "game.accelOn": "Beschleunigungen an: Spectrum, Sol Attention.",
  "game.accelPending": "Wird beim Einreihen eingeschaltet: {list}.",
  "game.sageOn": "SageAttention an.",
  "game.sageOff": "SageAttention aus.",

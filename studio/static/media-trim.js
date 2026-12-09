@@ -30,20 +30,54 @@ window.selectReferenceRange = function (file, kind, limits = {}) {
     for(const button of [use,full,cancel])button.className='btn-secondary';
     const quick=document.createElement('div');quick.className='row-btns';
     let duration=0, start=0, end=0, done=false;
+    // One 5 s part is 124 frames at 24 fps: 5.17 s. Three parts of a 15 s pick are 15.50 s.
+    function gridChunks(seconds) {
+      const total=Math.round(Math.min(seconds, 60)*24), step=120;
+      let chunks=Math.max(1, Math.ceil(total/step));
+      if(chunks>1 && total-(chunks-1)*step<24) chunks-=1;
+      return chunks;
+    }
+    function gridSeconds(nominal) { return gridChunks(nominal)*(124/24); }
+    function applyLength(nominal) {
+      if(!duration) return;
+      const length=Math.min(duration, gridSeconds(nominal));
+      start=Math.min(start, Math.max(0, duration-length));
+      end=Math.min(duration, start+length);
+      media.pause(); media.currentTime=start; sync();
+    }
     function sync() {
       const length=end-start;
       const inside=Number.isFinite(start)&&Number.isFinite(end)&&start>=0&&end<=duration;
       const valid=inside&&length>=minSec&&length<=maxSec;
       use.disabled=!valid;
-      if(duration)status.textContent=valid||!inside
+      if(duration && valid && kind==='video') {
+        const out=gridSeconds(length);
+        status.textContent=t('locked').replace('{sec}', length.toFixed(2)).replace('{out}', out.toFixed(2));
+      } else if(duration) status.textContent=valid||!inside
         ?`${duration.toFixed(2)}s · ${file.name}`
         :t('range').replace('{min}',String(minSec)).replace('{max}',String(maxSec)).replace('{sec}',length.toFixed(1));
       for(const key of ['start','end']) {const value=key==='start'?start:end;inputs[key].number.value=String(Math.round(value*100)/100);inputs[key].slider.value=String(value);}
     }
-    for(const seconds of [3,5,10].filter(s=>s>=minSec&&s<=maxSec)) {
-      const b=document.createElement('button');b.type='button';b.textContent=`${seconds}s`;
+    const presets=kind==='video' ? [5,10] : [3,5,10];
+    for(const seconds of presets.filter(s=>s>=minSec&&s<=maxSec)) {
+      const b=document.createElement('button');b.type='button';
+      b.textContent=kind==='video' ? `${seconds} → ${gridSeconds(seconds).toFixed(2)}s` : `${seconds}s`;
       b.className='btn-secondary';
-      b.onclick=()=>{if(!duration)return;start=Math.min(start,Math.max(0,duration-seconds));end=Math.min(duration,start+seconds);media.pause();media.currentTime=start;sync();};quick.append(b);
+      b.onclick=()=>{ if(kind==='video') applyLength(seconds); else { if(!duration)return; start=Math.min(start,Math.max(0,duration-seconds)); end=Math.min(duration,start+seconds); media.pause(); media.currentTime=start; sync(); } };
+      quick.append(b);
+    }
+    if(kind==='video') {
+      const menu=document.createElement('details'); menu.className='trim-seconds';
+      const summary=document.createElement('summary'); summary.textContent='☰'; summary.setAttribute('aria-label', t('seconds'));
+      const panel=document.createElement('div'); panel.className='trim-seconds-panel';
+      for(let seconds=5; seconds<=60; seconds+=5) {
+        if(seconds<minSec||seconds>maxSec) continue;
+        const b=document.createElement('button'); b.type='button'; b.className='btn-secondary';
+        b.textContent=`${seconds} → ${gridSeconds(seconds).toFixed(2)}s`;
+        b.onclick=()=>{ menu.open=false; applyLength(seconds); };
+        panel.append(b);
+      }
+      menu.append(summary, panel); quick.append(menu);
     }
     for(const key of ['start','end']) for(const input of Object.values(inputs[key])) {
       input.addEventListener('input',()=>{const value=Number(input.value);if(key==='start')start=value;else end=value;media.pause();if(Number.isFinite(start)&&start>=0&&start<=duration)media.currentTime=start;sync();});

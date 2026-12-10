@@ -162,6 +162,11 @@ def create_router(data_dir):
                   "updated_at": time.time(), "state": state}
         projects_root.mkdir(parents=True, exist_ok=True)
         with lock:
+            current = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
+            revision = int(current.get("revision", 0)) if current else 0
+            if current and body.get("expected_revision") != revision:
+                raise HTTPException(409, "Music project changed in another page. Reload before saving or generating; the newer project was preserved.")
+            record["revision"] = revision + 1
             _write_project_record(projects_root, path, record)
         return record
 

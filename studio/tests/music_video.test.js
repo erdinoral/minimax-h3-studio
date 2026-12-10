@@ -78,6 +78,71 @@ test('only a draft regenerate uses Pika; 768p stays LoRA-free with accelerators'
   assert.equal(quality.acceleration.sage_enabled, true);
 });
 
+test('regenerate follows current extendable choice instead of a saved Continuum flag', async () => {
+  const plan = readFunction('function musicRegeneratePlan', 'async function musicPresetLora');
+  for (const [preset, checked, saved, expected] of [
+    ['draft', false, true, false], ['draft', true, false, true], ['high', true, false, true], ['high', false, true, false],
+  ]) {
+    const sent = [];
+    const nodes = { song: { files: [{ name: 'song.wav' }] }, steps: { value: '20' },
+      extendable: { checked }, quality: { value: '480' }, seed: { value: '-1' } };
+    const scope = { busy: false, restoringWorkspace: false, preset, aspect: '16:9',
+      continuumSongAudio: true, source: { duration: 100 }, $: id => nodes[id],
+      assertWorkspaceCurrent: async () => {},
+      musicAudioWindow: readFunction('function musicAudioWindow', 'const $ = (id) => document.getElementById'),
+      upload: async () => ({ filename: 'audio.wav', url: '/audio.wav' }),
+      musicRegeneratePlan: plan, updateForm() {},
+      window: { H3MusicProduction: { speedLora: async () => ({ lora_name: 'pika', lora_strengths: { pika: 1 } }) } },
+      request: async (path, options) => { sent.push({ path, body: JSON.parse(options.body) }); return { id: 'test-job', status: 'queued' }; },
+      omitUnusedMusicRefs() {}, editTimeline: { register() {}, showScene() {} },
+      musicJobRecords: {}, updateMusicQueueJob() {}, scheduleWorkspaceSave() {}, watch() {},
+      finish() {},
+    };
+    const start = source.indexOf('async regenerate(scene,');
+    const end = source.indexOf('    async export(clips)', start);
+    vm.runInNewContext('this.run = ({' + source.slice(start, end) + '}).regenerate;', scope);
+    await scope.run({ id: 'scene', start: 150, prompt: 'Current prompt', request: {
+      continuation_method: 'continuum', continuum_extendable: saved,
+      continuum_chunks: 2, duration: 5, continuum_segment_prompts: ['Old first', 'Continue movement'],
+      music_video: { duration_sec: 10 },
+    } });
+    const payload = sent.find(x => x.path === '/api/generate').body;
+    assert.equal(payload.continuum_extendable, expected);
+    assert.equal(payload.continuum_chunks, 2);
+    assert.equal(payload.continuum_segment_prompts[1], 'Continue movement');
+    assert.equal(payload.continuum_segment_prompts[0], 'Current prompt');
+    assert.equal(payload.music_video.start_sec, 150);
+    assert.equal(payload.music_video.duration_sec, 10);
+    assert.equal(payload.music_video.audio_offset, 90);
+    const accel = sent.find(x => x.path === '/api/h3-acceleration').body;
+    assert.deepEqual(accel, { spectrum_enabled: true, sparse_enabled: true, sage_enabled: true });
+    assert.equal(payload.sampler, preset === 'draft' ? 'lcm' : 'res_multistep');
+    assert.equal(payload.lora_name, preset === 'draft' ? 'pika' : '');
+  }
+});
+
+test('visual footage may extend beyond the song while sung footage keeps exact timing', () => {
+  const window = readFunction('function musicAudioWindow', 'const $ = (id) => document.getElementById');
+  assert.equal(JSON.stringify(window(104, 130, 5)), JSON.stringify({ start: 99, end: 104 }));
+  assert.equal(JSON.stringify(window(104, 20, 5)), JSON.stringify({ start: 20, end: 25 }));
+  assert.throws(() => window(104, 130, 5, true), /singing scene/);
+});
+
+test('stale workspace save is rejected without retrying over a newer record', async () => {
+  const revisions = new Map([['film', 3]]);
+  let body;
+  const save = readFunction('async function persistWorkspace', 'async function assertWorkspaceCurrent', {
+    workspaceRevisions: revisions,
+    request: async (_url, options) => {
+      body = JSON.parse(options.body);
+      throw Object.assign(new Error('Reload'), { status: 409 });
+    },
+  });
+  await assert.rejects(save('film', { direction: 'Old prompt' }, 'Film'), /Reload/);
+  assert.equal(body.expected_revision, 3);
+  assert.equal(revisions.get('film'), 3);
+});
+
 test('music clips drop pictures the direction says are not used', () => {
   const omit = readFunction('function omitUnusedMusicRefs', 'const $ = (id) => document.getElementById');
   const binding = n => `<Picture ${n}> defines a separate character ${n}; preserve their own face and clothing, do not blend identities. `;

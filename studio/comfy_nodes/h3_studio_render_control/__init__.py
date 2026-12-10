@@ -66,8 +66,10 @@ class StudioPauseProgress(ProgressHandler):
 _reset_progress_state = execution.reset_progress_state
 
 
-def reset_studio_progress(prompt_id, dynprompt):
-    _reset_progress_state(prompt_id, dynprompt)
+def reset_studio_progress(prompt_id, dynprompt, *args, **kwargs):
+    # ComfyUI now passes client_id as a third argument. Forward optional
+    # arguments unchanged while retaining compatibility with older cores.
+    _reset_progress_state(prompt_id, dynprompt, *args, **kwargs)
     running, _ = PromptServer.instance.prompt_queue.get_current_queue()
     for item in running:
         if item[1] == prompt_id and len(item) > 3 and isinstance(item[3], dict):
@@ -80,4 +82,6 @@ def reset_studio_progress(prompt_id, dynprompt):
 # Register before the WebUI progress handler at each prompt reset. No graph,
 # model wrapper, RNG, tensor or native saved-prefix signature is modified.
 execution.reset_progress_state = reset_studio_progress
+from .worker_guard import install as _install_worker_guard
+_install_worker_guard()
 from .checkpoint import NODE_CLASS_MAPPINGS

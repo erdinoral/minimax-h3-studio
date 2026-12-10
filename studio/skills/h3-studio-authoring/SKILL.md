@@ -28,7 +28,7 @@ For local production, reference preparation or evaluation, use the [H3 Studio pr
 
 ## Cinematic techniques
 
-Before writing a film, storyboard, shot list or Cinema JSON, read the decision workflow and final checklist in the shared [cinematography reference](../h3-studio-production/references/cinematography.md), then the relevant technique sections. Choose techniques for story information and performance rather than stacking camera keywords. Keep its shot-planning worksheet separate from the actual import schema.
+Before writing a film, storyboard, shot list or Cinema JSON, read the decision workflow and final checklist in the shared [cinematography reference](../h3-studio-production/references/cinematography.md), then the relevant technique sections. For more than one camera setup, also read [shot coverage](../h3-studio-production/references/shot-coverage.md). Choose techniques for story information and performance rather than stacking camera keywords. Keep its shot-planning worksheet separate from the actual import schema.
 
 Describe the shot size, camera height and side, subject placement and intended movement. Use the structured camera fields when available. A static shot can hold an important expression or item. A physical push-in changes perspective, a zoom changes the lens framing, and a lateral tracking shot follows a moving subject. Choose a move that reveals a specific detail.
 

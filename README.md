@@ -2,6 +2,12 @@
 
 Optional H3 tools: [LightVAE decoder, ColorAnchor, Spectrum and Meridian prerequisites](studio/docs/OPTIONAL_H3_EXTRAS.md).
 
+## Update #3
+
+Queuing a second clip no longer stops Comfy at 10% with "Server got itself in trouble". A failed clip leaves the render worker open, and an independent clip releases the GPU before it starts. Writing Cinematic as the angle picks one prepared viewpoint.
+
+Update through Pinokio. Restart Studio and Comfy when the queue is empty, then reload the browser.
+
 ## Update #2
 
 Character cards send the separate face still with the body view and lock that face. A famous or generic version of the name does not replace the person in the picture. Motion **Character / Object** can scan the source and lock one character, the same way Face Swap locks one face. The music workspace keeps playing after the song ends, without audio, and MP4 export includes every scene; the tail after the song is silent. Gallery clips can be upscaled. The music workspace also has drag reordering, a confirmed remove button, and fullscreen playback.

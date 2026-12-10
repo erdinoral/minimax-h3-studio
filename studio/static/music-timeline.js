@@ -288,7 +288,7 @@
       if (!accepted) return;
       regenerating = true; render();
       try {
-        if (options.prepareQuality) options.prepareQuality();
+        if (options.prepareQuality) await options.prepareQuality();
         for (const scene of scenes) await options.regenerate(scene);
         status.textContent = text(
           `${scenes.length} sahne ${spec} olarak sıraya alındı. Her biri bitince seçili klip onunla değişir.`,

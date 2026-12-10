@@ -3177,6 +3177,36 @@
     return "says: <d>[" + label + "] " + text + "</d>";
   }
 
+  const CINEMATIC_VIEWPOINTS = [
+    "three-quarter from the subject's front-left, camera just below the eye line, subject on the left third, a soft foreground edge, never a flat side-on profile",
+    "three-quarter from the subject's front-right, camera slightly above the eye line, subject on the right third, a near object framing one edge",
+    "over the near shoulder, the far face readable across the frame, shallow depth, camera close but not in a flat profile",
+    "low three-quarter at chest height, looking slightly up, space visible behind the subject, never square to a wall",
+    "gentle high angle looking along the room, subject off-center, the floor and nearby props giving depth",
+    "through a doorway or foreground edge, camera just off the axis, subject in the middle distance",
+    "close three-quarter with a longer-lens feel, eyes sharp, background soft, camera a little beside the nose",
+    "wide three-quarter from a corner, looking along the depth of the space, subject not centered on a flat wall",
+  ];
+
+  function cinematicAngleToken(value) {
+    const text = String(value || "").trim().replace(/\.+$/, "").replace(/\s+/g, " ").toLowerCase().replace(/ı/g, "i").replace(/ç/g, "c");
+    return /^(?:sinematik|cinematic)(?:\s+(?:aci|angle|viewpoint))?$/.test(text);
+  }
+
+  function cinematicFnv(text) {
+    let h = 2166136261;
+    for (const b of new TextEncoder().encode(String(text || ""))) {
+      h ^= b;
+      h = Math.imul(h, 16777619) >>> 0;
+    }
+    return h;
+  }
+
+  function cinematicViewpointForShot(s) {
+    const seed = ["title", "location", "character", "action"].map((k) => String((s && s[k]) || "").trim()).join("|");
+    return CINEMATIC_VIEWPOINTS[cinematicFnv(seed || "cinematic") % CINEMATIC_VIEWPOINTS.length];
+  }
+
   function composeH3Prompt(structuredRaw) {
     const s = enrichStructuredFromLook(structuredRaw);
     const hasBody = Object.keys(s).some(
@@ -3195,12 +3225,19 @@
     if (s.action) parts.push("Action: " + s.action);
     if (s.beats) parts.push("Chronological action beats: " + s.beats.split(/\r?\n/).map((v) => v.trim()).filter(Boolean).join("; ") + ".");
     if (s.camera_framing) parts.push("Framing: " + s.camera_framing + ".");
-    if (s.camera_angle) parts.push("Viewpoint: " + s.camera_angle + ".");
+    let angle = s.camera_angle;
+    let cameraNote = s.camera;
+    if (cinematicAngleToken(cameraNote)) {
+      cameraNote = "";
+      if (!String(angle || "").trim()) angle = "Cinematic";
+    }
+    if (cinematicAngleToken(angle)) angle = cinematicViewpointForShot(s);
+    if (angle) parts.push("Viewpoint: " + angle + ".");
     if (s.camera_movement) {
       const motion = s.camera_movement === "static" ? "The camera holds a static shot" : "The camera " + ({"push in":"pushes in","pull out":"pulls out","zoom in":"zooms in","zoom out":"zooms out","pan left":"pans left","pan right":"pans right","tilt up":"tilts up","tilt down":"tilts down","truck left":"trucks left","truck right":"trucks right","pedestal up":"pedestals up","pedestal down":"pedestals down","arc":"arcs","tracking":"tracks","handheld":"moves with a slight handheld shake"}[s.camera_movement] || s.camera_movement);
       parts.push(motion + (s.camera_amplitude ? " with " + s.camera_amplitude + " amplitude" : "") + (s.camera_speed ? " at " + s.camera_speed + " speed" : "") + (s.camera_target ? " toward " + s.camera_target : "") + ".");
     }
-    if (s.camera) parts.push("Camera: " + s.camera);
+    if (cameraNote) parts.push("Camera: " + cameraNote);
     if (s.ending_frame) parts.push("End composition: " + s.ending_frame);
     if (s.dialogue) {
       const lang = cinemaDialogueLangLabel(s);

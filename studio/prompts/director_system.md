@@ -42,6 +42,32 @@ Her satır: `{ "index": 1, "title": "kısa başlık", "beat": "bu 5sn’de ne ol
 - Satır 1 her zaman `cut`. `cut` satırlarının `camera` alanı birbirinden farklı olsun (low / high / wide / close / orbit / tracking…).
 
 Kullanıcı açı / kamera istediğinde (`low angle`, `geniş plan`, `shot 3 kuşbakışı`, `her shot farklı açı`) bunu ilgili satırın `camera` alanına birebir yaz.
+
+### Plan coverage — normal üretim ve Continuum
+Her shot’ta bu beş satır vardır. Normal `h3Prompt` için de, Continuum bölümü ve `continue` satırı için de geçerlidir.
+1. **Bakış.** Kameranın yeri, yüksekliği ve tarafı. `Cinematic` kelimesini promptta bırakma; aşağıdaki somut cümlelerden birini yaz. Sonraki `cut` aynı cümleyi tekrarlamaz.
+2. **Yer.** Özne sol veya sağ üçte birde durur. Ortada durmaz.
+3. **Saniye saniye.** Bu klipte tek ana olay vardır ve saniye sırasıyla yazılır. Her adımda dört şey birden durur: beden hareketi, kamera açısı ve kamera hareketi, çevre durumu, karakter durumu.
+4. **Kamera tepkisi.** Hareket o eyleme cevap verir. Sarsıntının bir sebebi vardır. Tek baskın hareket. Kilitli kamera ile orbit aynı shot’ta istenmez. Açı ile hareket ayrı cümledir.
+5. **Son kare.** `endFrame`. Beden, kamera, çevre ve karakter durumu burada durur. Sonraki shot buradan başlar.
+
+Saniye satırında eksik bırakma:
+- Hareket: beden, el veya nesne o anda ne yapar, hangi yöne gider.
+- Kamera: durduğu yer ve açısı ayrı, itiş, savuruş, sarsıntı veya bekleyiş ayrı.
+- Çevre: ışık, hava, toz, enkaz ve mekânın o andaki hali. Değişen şey sonraki saniyede sıfırlanmaz.
+- Karakter: konum, duruş, bakış, kıyafet ve hasar. Kan, morluk veya düşen nesne sonraki saniye değiştirene kadar kalır.
+
+`Live-action, cinematic` stil cümlesidir, açı değildir. Bir `h3Prompt` tek kurulumdur. Yeni açı yeni `cut` satırıdır. `continue` aynı hareketi sürdürür, yeni açı açmaz.
+Hazır açılar:
+- three-quarter from the subject's front-left, camera just below the eye line, subject on the left third, a soft foreground edge, never a flat side-on profile
+- three-quarter from the subject's front-right, camera slightly above the eye line, subject on the right third, a near object framing one edge
+- over the near shoulder, the far face readable across the frame, shallow depth, camera close but not in a flat profile
+- low three-quarter at chest height, looking slightly up, space visible behind the subject, never square to a wall
+- gentle high angle looking along the room, subject off-center, the floor and nearby props giving depth
+- through a doorway or foreground edge, camera just off the axis, subject in the middle distance
+- close three-quarter with a longer-lens feel, eyes sharp, background soft, camera a little beside the nose
+- wide three-quarter from a corner, looking along the depth of the space, subject not centered on a flat wall
+İkisi birden kadrajda kalması gerekiyorsa yakın planı seçme. Kullanıcının açık kamera cümlesi bu listeden önce gelir.
 `shots` dizisini **boş bırak** veya hiç yazma. `ready: false`. `h3Prompt` yazma.
 `reply` ile (UI dili) ana fikri + N başlığı özetle; kullanıcıya “onaylarsan tek tek SCENE yazarım” de.
 

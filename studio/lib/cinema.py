@@ -869,6 +869,64 @@ def _wrap_dialogue_block(dialogue: str, lang: str) -> str:
     return f"says: <d>[{label}] {text}</d>"
 
 
+# Concrete viewpoints. The angle or camera slot "Cinematic" draws one of these.
+# The style line "Live-action, cinematic" is not an angle and must not match.
+CINEMATIC_VIEWPOINTS = (
+    "three-quarter from the subject's front-left, camera just below the eye line, subject on the left third, a soft foreground edge, never a flat side-on profile",
+    "three-quarter from the subject's front-right, camera slightly above the eye line, subject on the right third, a near object framing one edge",
+    "over the near shoulder, the far face readable across the frame, shallow depth, camera close but not in a flat profile",
+    "low three-quarter at chest height, looking slightly up, space visible behind the subject, never square to a wall",
+    "gentle high angle looking along the room, subject off-center, the floor and nearby props giving depth",
+    "through a doorway or foreground edge, camera just off the axis, subject in the middle distance",
+    "close three-quarter with a longer-lens feel, eyes sharp, background soft, camera a little beside the nose",
+    "wide three-quarter from a corner, looking along the depth of the space, subject not centered on a flat wall",
+)
+
+_CINEMATIC_ANGLE_VALUE = re.compile(
+    r"(?:sinematik|cinematic)(?:\s+(?:aci|angle|viewpoint))?"
+)
+_CINEMATIC_CLAUSE = re.compile(
+    r"(?:Viewpoint|Angle|Camera|Açı|Aci)\s*:\s*(?:sinematik|cinematic)(?:\s+(?:açı|acı|aci|angle|viewpoint))?(?!\s*[A-Za-z])"
+    r"|(?<![\w])(?:sinematik açı|sinematik acı|cinematic angle|cinematic viewpoint)(?![\w])",
+    re.IGNORECASE,
+)
+
+
+def _fold_angle_token(value: str) -> str:
+    return " ".join(str(value or "").strip().strip(".").split()).casefold().replace("ı", "i").replace("ç", "c")
+
+
+def is_cinematic_angle(value: str) -> bool:
+    return bool(_CINEMATIC_ANGLE_VALUE.fullmatch(_fold_angle_token(value)))
+
+
+def _fnv32(text: str) -> int:
+    h = 2166136261
+    for b in (text or "").encode("utf-8"):
+        h ^= b
+        h = (h * 16777619) & 0xFFFFFFFF
+    return h
+
+
+def pick_cinematic_viewpoint(seed: str) -> str:
+    return CINEMATIC_VIEWPOINTS[_fnv32(seed or "cinematic") % len(CINEMATIC_VIEWPOINTS)]
+
+
+def cinematic_viewpoint_for_shot(structured: dict) -> str:
+    seed = "|".join(str((structured or {}).get(k) or "").strip() for k in ("title", "location", "character", "action"))
+    return pick_cinematic_viewpoint(seed)
+
+
+def resolve_cinematic_viewpoint(prompt: str) -> str:
+    """Replace an angle or camera line written as Cinematic with one library viewpoint."""
+    text = prompt or ""
+    if not _CINEMATIC_CLAUSE.search(text):
+        return text
+    seed = _CINEMATIC_CLAUSE.sub(" ", text)
+    chosen = "Viewpoint: " + pick_cinematic_viewpoint(seed)
+    return _CINEMATIC_CLAUSE.sub(chosen, text, count=1)
+
+
 def compose_h3_prompt(structured: Any, look_id: str = "") -> str:
     """Author fields → official H3 three-field prompt (base-en.txt)."""
     try:
@@ -911,6 +969,13 @@ def compose_h3_prompt(structured: Any, look_id: str = "") -> str:
     if framing:
         parts.append(f"Framing: {framing}.")
     angle = s.get("camera_angle") or s.get("facing")
+    camera_note = s.get("camera")
+    if is_cinematic_angle(camera_note):
+        camera_note = ""
+        if not str(angle or "").strip():
+            angle = "Cinematic"
+    if is_cinematic_angle(angle):
+        angle = cinematic_viewpoint_for_shot(s)
     if angle:
         parts.append(f"Viewpoint: {angle}.")
     if s.get("visible_characters"):
@@ -934,8 +999,8 @@ def compose_h3_prompt(structured: Any, look_id: str = "") -> str:
         if s.get("camera_target"):
             motion += f" toward {s['camera_target']}"
         parts.append(motion + ".")
-    if s.get("camera"):
-        parts.append(f"Camera: {s['camera']}")
+    if camera_note:
+        parts.append(f"Camera: {camera_note}")
     if s.get("ending_frame"):
         parts.append(f"End composition: {s['ending_frame']}")
     if s.get("dialogue"):

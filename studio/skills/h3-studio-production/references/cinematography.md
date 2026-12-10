@@ -183,7 +183,7 @@ Her hareketi başlangıç, yön, hız, takip edilen konu, açığa çıkan bilgi
 
 1. Tekniğin adını değil görünen sonucunu da yaz: “slow push-in from a waist-up two-shot to a chest-up single of A; B leaves frame on the right.”
 2. Kamera ile oyuncu hareketini ayrı cümlelere koy. “Kamera sabit” ve “kamera çevresinde döner” gibi çelişkileri temizle.
-3. Kısa örnekte az özne, tek ana aksiyon, tek baskın kamera hareketi kullan. Bir klibe olay örgüsünün tamamını yükleme.
+3. Kısa örnekte az özne, tek ana aksiyon, tek baskın kamera hareketi kullan. Bir klibe olay örgüsünün tamamını yükleme. Birden fazla kurulum varsa [shot coverage](shot-coverage.md) kuralını kullan. Aynı beş satır normal promptta ve Continuum bölümünde geçerlidir.
 4. Yeni açı/mekân için yeni shot/kesme; aynı planın zamansal devamı için Continuum. Bir Continuum grubunun kullanıcıya tek nihai çıktı vermesi gerekir; ayrı videoları sonradan birleştirmek yerel Continuum üretimi değildir.
 5. Continuum bölümünün başlangıcı önceki bitişle uyuşsun; her bölüm aynı eylemi yeniden başlatmasın. İstemli kesmeler varsa grup anlamı ve şema ayrıca kontrol edilmeli.
 6. Görsel referans rolünü belirt: kimlik mi, kostüm mü, mekân mı, tam açılış kadrajı mı? Var olmayan Picture indeksine atıf yapma. Aynı yüzün yeni kıyafetini ayrı onaylı varyantla bağla.

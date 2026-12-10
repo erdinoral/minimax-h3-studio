@@ -217,19 +217,34 @@ class ComfyClient:
         if render_control_token:
             payload['extra_data'] = {'h3_studio_render_token': render_control_token}
         last_err: Exception | None = None
-        for attempt in range(4):
+        for attempt in range(3):
+            crashed = False
             try:
-                async with httpx.AsyncClient(timeout=60.0) as c:
+                async with httpx.AsyncClient(timeout=45.0) as c:
                     r = await c.post(f"{self.base_url}/prompt", json=payload)
+                    body = r.text or ""
+                    if r.status_code >= 500 or "got itself in trouble" in body.lower():
+                        crashed = True
+                        raise RuntimeError(
+                            "Comfy crashed while accepting the clip. Restart Comfy if the next clip does the same."
+                        )
                     if r.status_code >= 400:
-                        raise RuntimeError(r.text)
+                        raise RuntimeError(body)
                     data = r.json()
                     if "error" in data:
                         raise RuntimeError(json.dumps(data["error"]))
                     return data["prompt_id"]
+            except RuntimeError as e:
+                if not crashed:
+                    raise
+                last_err = e
             except Exception as e:
                 last_err = e
-                await asyncio.sleep(1.2 * (attempt + 1))
+            if attempt == 2:
+                break
+            if crashed:
+                await self.free_memory()
+            await asyncio.sleep(1.2 * (attempt + 1))
         raise RuntimeError(f"Comfy queue failed: {last_err}")
 
     async def history(self, prompt_id: str) -> dict:
@@ -385,6 +400,25 @@ class ComfyClient:
         if "out of memory" in compact.lower():
             return "VRAM yetersiz (CUDA OOM)"
         return (compact[-400:] if len(compact) > 400 else compact) or "Comfy execution error"
+
+    async def cancel_prompt(self, prompt_id: str) -> None:
+        """Remove this pending prompt or interrupt only this running prompt."""
+        async with httpx.AsyncClient(timeout=10.0) as c:
+            response = await c.post(f"{self.base_url}/queue", json={"delete": [prompt_id]})
+            response.raise_for_status()
+            response = await c.post(f"{self.base_url}/interrupt", json={"prompt_id": prompt_id})
+            response.raise_for_status()
+
+    async def queue_job(self, job: dict, graph: dict, **options):
+        """Close the Stop race while POST /prompt is awaiting its identifier."""
+        if job.get('status') == 'cancelled':
+            return None
+        prompt_id = await self.queue_prompt(graph, **options)
+        job['prompt_id'] = prompt_id
+        if job.get('status') == 'cancelled':
+            await self.cancel_prompt(prompt_id)
+            return None
+        return prompt_id
 
     async def interrupt(self) -> None:
         async with httpx.AsyncClient(timeout=10.0) as c:

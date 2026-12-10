@@ -88,6 +88,12 @@
     if (payload.continuum_segment_prompts) payload.continuum_segment_prompts = segments.map(rewrite);
     return payload;
   }
+  function musicAudioWindow(songDuration, start, duration, singing = false) {
+    if (!(songDuration > 0) || !(duration > 0)) throw Error('Invalid song or scene duration.');
+    if (singing && start + duration > songDuration + .001) throw Error('The song is shorter than this singing scene.');
+    const audioStart = Math.max(0, Math.min(start, songDuration - duration));
+    return { start: audioStart, end: Math.min(songDuration, audioStart + duration) };
+  }
   const $ = (id) => document.getElementById(`music-video-${id}`);
   const form = $("form");
   if (!form) return;
@@ -118,6 +124,7 @@
   let projectSaveBusy = false;
   let projectId = "";
   let workspaceVersion = 0;
+  const workspaceRevisions = new Map();
   let draftTimer;
   let saveChain = Promise.resolve();
   const projectFileCache = new WeakMap();
@@ -823,13 +830,13 @@
     }
   }
 
-  function musicRegeneratePlan(mode, steps) {
+  function musicRegeneratePlan(mode, steps, extendable = false) {
     // Draft keeps Pika Flex. Every other quality stays LoRA-free and turns the accelerators on.
-    // Extendable Continuum removes Spectrum, so a quality pass saves it in the graph.
+    // Extendable Continuum removes Spectrum at either quality; honor the visible choice.
     const acceleration = { spectrum_enabled: true, sparse_enabled: true, sage_enabled: true };
-    if (mode === 'draft') return { steps: 6, sampler: 'lcm', scheduler: 'simple', speedLora: true, continuum_extendable: true, acceleration };
+    if (mode === 'draft') return { steps: 6, sampler: 'lcm', scheduler: 'simple', speedLora: true, continuum_extendable: Boolean(extendable), acceleration };
     const count = Number(steps);
-    return { steps: count > 0 ? count : 20, sampler: 'res_multistep', scheduler: 'simple', speedLora: false, continuum_extendable: false, acceleration };
+    return { steps: count > 0 ? count : 20, sampler: 'res_multistep', scheduler: 'simple', speedLora: false, continuum_extendable: Boolean(extendable), acceleration };
   }
   async function musicPresetLora() {
     if (preset === 'draft') return window.H3MusicProduction.speedLora();
@@ -1007,10 +1014,21 @@
     };
   }
 
-  function persistWorkspace(id, state, name) {
-    return request(`/api/music-workspace/projects/${id}`, {
-      method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, state }),
+  async function persistWorkspace(id, state, name) {
+    const record = await request(`/api/music-workspace/projects/${id}`, {
+      method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, state, expected_revision: workspaceRevisions.get(id) ?? null }),
     });
+    workspaceRevisions.set(id, record.revision || 0);
+    return record;
+  }
+
+  async function assertWorkspaceCurrent() {
+    await saveChain;
+    if (!projectId) return;
+    const record = await request(`/api/music-workspace/projects/${projectId}`);
+    if ((record.revision || 0) !== workspaceRevisions.get(projectId)) {
+      throw Error('Çalışma başka bir sayfada değişti. Yeni kaydı korumak için üretim başlatılmadı; sayfayı yenile.');
+    }
   }
 
   async function saveWorkspaceDraft(version) {
@@ -1068,6 +1086,7 @@
   }
 
   async function restoreWorkspace(record) {
+    workspaceRevisions.set(record.id, record.revision || 0);
     const state = record.state;
     if (!state || ![1, 2].includes(state.version)) throw Error("Unsupported music project version");
     restoringWorkspace = true;
@@ -1186,7 +1205,15 @@
       let draft;
       try { draft = await request("/api/music-workspace/projects/draft"); }
       catch (error) { if (error.status !== 404) throw error; }
-      if (draft) await restoreWorkspace(draft);
+      if (draft) {
+        workspaceRevisions.set('draft', draft.revision || 0);
+        let latest = draft;
+        if (draft.state?.project_id) {
+          try { latest = await request(`/api/music-workspace/projects/${draft.state.project_id}`); }
+          catch (error) { if (error.status !== 404) throw error; }
+        }
+        await restoreWorkspace(latest);
+      }
       else {
         try { lastJob = JSON.parse(sessionStorage.getItem("h3.musicVideoJob") || "null"); } catch {}
         if (lastJob?.id && lastJob.audio) { void watch(lastJob); }
@@ -1491,7 +1518,6 @@
     preset = name;
     $("quality").value = ({ draft: "480", medium: "736", high: "1088" })[name];
     $("steps").value = ({ draft: "6", medium: "14", high: "20" })[name];
-    if (name !== "draft") $("extendable").checked = false;
     updateForm();
   }
   for (const button of presetOptions) button.addEventListener("click", () => applyPreset(button.dataset.preset));
@@ -1960,22 +1986,28 @@
     productionTarget() {
       return { quality: $("quality").value, steps: musicRegeneratePlan(preset, $("steps").value).steps };
     },
-    prepareQuality() {
+    async prepareQuality() {
       if (!$("song").files[0]) throw Error(document.documentElement.lang === "tr" ? "Önce şarkıyı seç." : "Choose the original song first.");
+      clearTimeout(draftTimer);
+      ++workspaceVersion;
+      await saveChain;
+      await assertWorkspaceCurrent();
+      if (projectId) await persistWorkspace(projectId, await captureWorkspace(), $("project-name").value);
     },
     async regenerate(scene, { singing = false } = {}) {
       if (busy || restoringWorkspace) throw Error("Wait for the current production to finish.");
+      await assertWorkspaceCurrent();
       const song = $("song").files[0]; if (!song) throw Error("Choose the original song first.");
       const payload = JSON.parse(JSON.stringify(scene.request));
       const isContinuum = payload.continuation_method === "continuum";
       if (isContinuum && singing && !continuumSongAudio) throw Error('Şarkı desteği için kuyruk bittikten sonra Studio yeniden başlatılmalı.');
       const guidedAudio = !isContinuum || singing || Boolean(payload.scene_audio_file);
-      const renderDuration = payload.music_video?.duration_sec || payload.duration * (payload.continuum_chunks || 1);
-      if (scene.start + renderDuration > source.duration + .001) throw Error("The song is shorter than this scene's render duration.");
+      const renderDuration = payload.duration * (isContinuum ? (payload.continuum_chunks || 1) : 1);
+      const audioWindow = musicAudioWindow(source.duration, scene.start, renderDuration, singing);
       busy = true; updateForm();
       try {
-        const audio = await upload("/api/refs/upload-audio", song, guidedAudio ? { start: scene.start, end: scene.start + renderDuration } : {});
-        const plan = musicRegeneratePlan(preset, $("steps").value);
+        const audio = await upload("/api/refs/upload-audio", song, guidedAudio ? audioWindow : {});
+        const plan = musicRegeneratePlan(preset, $("steps").value, $("extendable").checked);
         await request('/api/h3-acceleration', { method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(plan.acceleration) });
         const lora = plan.speedLora ? await window.H3MusicProduction.speedLora() : { lora_name: '', lora_strengths: {} };
@@ -1983,7 +2015,8 @@
           quality: $("quality").value, aspect, seed: Number($("seed").value),
           steps: plan.steps, sampler: plan.sampler, scheduler: plan.scheduler, ...lora,
         });
-        if (isContinuum && !plan.speedLora) payload.continuum_extendable = false;
+        // Match new production: today's extendable choice, not the saved take's.
+        if (isContinuum) payload.continuum_extendable = plan.continuum_extendable;
         // Older saved requests must not override the newly selected preset.
         delete payload.lora_id;
         delete payload.lora_strength;
@@ -2000,12 +2033,12 @@
         } else { payload.scene_audio_file = audio.filename; payload.scene_audio_mode = "reference"; }
         if (guidedAudio) { payload.scene_audio_file = audio.filename; payload.scene_audio_mode = 'reference'; payload.silent_audio = false; }
         payload.music_video = { song_name: song.name, start_sec: scene.start, duration_sec: renderDuration,
-          audio_file: audio.filename, audio_offset: guidedAudio ? 0 : scene.start };
+          audio_file: audio.filename, audio_offset: guidedAudio ? 0 : audioWindow.start };
         omitUnusedMusicRefs(payload);
         const job = await request("/api/generate", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
         editTimeline.register(job, { prompt: payload.prompt, request: payload, replacePrevious: true }, scene.id);
         editTimeline.showScene(scene);
-        lastJob = { id: job.id, audio: audio.url, offset: scene.start, audioOffset: guidedAudio ? 0 : scene.start };
+        lastJob = { id: job.id, audio: audio.url, offset: scene.start, audioOffset: guidedAudio ? 0 : audioWindow.start };
         musicJobRecords[job.id] = { ...lastJob, song_name: song.name, duration_sec: renderDuration };
         updateMusicQueueJob(job); scheduleWorkspaceSave();
         busy = false; updateForm(); void watch(lastJob);

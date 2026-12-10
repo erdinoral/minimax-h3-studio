@@ -31,9 +31,23 @@ class MusicWorkspaceProjectTests(unittest.TestCase):
     def save(self, key, name, **state):
         body = {"version": 2, "project_id": key if key != "draft" else state.get("project_id", ""), "project_name": name}
         body.update(state)
-        response = self.client.put(f"/api/music-workspace/projects/{key}", json={"name": name, "state": body})
+        current = self.client.get(f"/api/music-workspace/projects/{key}")
+        revision = current.json().get('revision', 0) if current.status_code == 200 else None
+        response = self.client.put(f"/api/music-workspace/projects/{key}", json={"name": name, "state": body, "expected_revision": revision})
         self.assertEqual(response.status_code, 200, response.text)
         return response.json()
+
+    def test_stale_page_and_legacy_client_cannot_overwrite_newer_prompts(self):
+        key = 'abc123def456'
+        first = self.save(key, 'Film', direction='old')
+        newest = self.save(key, 'Film', direction='new driver prompt')
+        for fields in ({'expected_revision': first['revision']}, {}):
+            response = self.client.put(f'/api/music-workspace/projects/{key}', json={
+                'name': 'Film', 'state': first['state'], **fields})
+            self.assertEqual(response.status_code, 409)
+            kept = self.client.get(f'/api/music-workspace/projects/{key}').json()
+            self.assertEqual(kept['revision'], newest['revision'])
+            self.assertEqual(kept['state']['direction'], 'new driver prompt')
 
     def test_delete_removes_project_and_resets_only_the_matching_draft(self):
         project_id = "abc123def456"

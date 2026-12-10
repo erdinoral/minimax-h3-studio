@@ -10,6 +10,8 @@ The official base guide uses `integrated_multimodal_description`, `overall_sound
 
 Camera motion is physical language: a push moves the camera; a zoom changes focal length. Pick a readable movement that serves the action. Do not require a locked camera and orbit in the same shot. Time beats when pacing matters, but do not claim timestamps are hard animation keyframes.
 
+For a camera angle or more than one setup, follow [shot coverage](shot-coverage.md) in both places: numbered shots inside a normal prompt, and the same five lines in each Continuum section when that mode is on. Keep the subject off center, and write a concrete viewpoint instead of the bare word Cinematic. The style phrase "Live-action, cinematic" is not an angle.
+
 ## Original first-frame example
 
 The following is a starting example, not a validated quality preset. If the installed Studio rejects a Picture label without a separate reference list, use an ordinary opening-image instruction while retaining the first-frame API input. Do not duplicate the image as a subject reference merely to satisfy a text validator.

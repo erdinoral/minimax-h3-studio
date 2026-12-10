@@ -9,6 +9,7 @@ Bu paket yerel üretim, referans hazırlama, Direktör, Motion, Continuum, kalit
 ## Ne için hangi dosya?
 
 - **Film/storyboard/çekim listesi hazırlamadan önce:** [Sinematografi rehberi](h3-studio-production/references/cinematography.md). Önce karar sırası ve son kontrol listesini, sonra gereken tekniği oku. Kadraj, lens, hareket, aks, coverage, ışık, ses ve kurgu kararlarını birlikte ele alır.
+- **Açı, birden fazla kurulum veya çekim listesi:** [Plan coverage kuralı](h3-studio-production/references/shot-coverage.md). Aynı beş satır normal promptta ve Continuum bölümünde geçerlidir.
 
 - [Bölümler ve doğru kullanım](h3-studio-production/references/workspaces.md): Sahne/Direktör, H3 Image karakter referansları, FaceSwap/Character Swap ayrımı, müzik ve Sprites.
 - [Yerel tercihler ve sık hatalar](h3-studio-production/references/local-profile.md): gerçek uygulama yolu, Taslak/kalite, beş saniyelik bölümler, kuyruk ve film koruma.
@@ -32,6 +33,6 @@ Bu paket yerel üretim, referans hazırlama, Direktör, Motion, Continuum, kalit
 
 ## Başka AI'a verilecek kısa talimat
 
-> Önce `studio/skills/h3-studio-production/SKILL.md` dosyasını oku; yalnızca görevle ilgili referansları aç. Mevcut planları uygulanmış özellik sayma. Üretim için çalışan Studio'yu ve API şemasını doğrula; aktif filmi ve kuyruğu koru. İstenen hazır ayarı LoRA dahil uygula ve gerçekten kullanılan ayarları iş kaydından kontrol et.
+> Önce `studio/skills/h3-studio-production/SKILL.md` dosyasını oku; yalnızca görevle ilgili referansları aç. Birden fazla kamera kurulumu, çekim listesi veya sinematik açı dizisinde `studio/skills/h3-studio-production/references/shot-coverage.md` dosyasını da oku. Mevcut planları uygulanmış özellik sayma. Üretim için çalışan Studio'yu ve API şemasını doğrula; aktif filmi ve kuyruğu koru. İstenen hazır ayarı LoRA dahil uygula ve gerçekten kullanılan ayarları iş kaydından kontrol et.
 
 Paket dosya okuyabilen AI'lar için taşınabilirdir. Codex'te `h3-studio-production` kişisel beceri kopyası da güncellenmiştir; başka bir sistemde otomatik keşif o sistemin beceri kurulumuna bağlıdır. Bu derleme uygulamanın iç LLM prompt'una kendiliğinden enjekte edilmez.

@@ -2732,14 +2732,17 @@ async def cancel_job(job_id: str):
 
         # Keep the queue from starting a successor while the engine processes
         # Stop. A completed job must not be overwritten after the HTTP await.
-        try:
-            await comfy.interrupt()
-        except Exception as e:
-            raise HTTPException(500, str(e))
-        if job.get('status') != 'running':
-            return {'ok': True, 'id': job_id, 'status': job.get('status')}
         _mark_user_cancelled(job, 'job_stop')
         _save_jobs()
+        try:
+            # No prompt id yet means the submission handshake is in flight.
+            # queue_job will cancel that exact id as soon as Comfy returns it.
+            if job.get('prompt_id'):
+                await comfy.cancel_prompt(job['prompt_id'])
+        except Exception as e:
+            raise HTTPException(500, str(e))
+        if job.get('status') != 'cancelled':
+            return {'ok': True, 'id': job_id, 'status': job.get('status')}
     slog.info_job(job, "running job cancelled")
     return {"ok": True, "id": job_id, "status": "cancelled"}
 
@@ -2767,6 +2770,17 @@ async def _free_llm_for_production() -> list[str]:
     except Exception as e:
         slog.warn("ollama unload skip", err=e)
         return []
+
+
+def _keeps_loaded_weights(job: dict) -> bool:
+    """A continue shot and a later Continuum chunk reuse the weights already on the GPU."""
+    mode = str(job.get("mode") or "").strip().lower()
+    if mode in ("continue", "devam", "face_continue", "audio_continue"):
+        return True
+    try:
+        return int(job.get("continuum_prefix_chunks") or 0) > 0
+    except (TypeError, ValueError):
+        return False
 
 
 async def _free_comfy_if_idle(*, reason: str) -> None:
@@ -2851,6 +2865,7 @@ async def generate(body: GenerateBody):
         raise HTTPException(503, "ComfyUI is not running — start it with Start in Pinokio")
 
     lora_bits = _lora_fields(body)
+    body.prompt = cinema.resolve_cinematic_viewpoint(body.prompt)
 
     if body.prompt_rewriter_enabled:
         if not await llm.healthy():
@@ -2863,9 +2878,13 @@ async def generate(body: GenerateBody):
         )
         if rewritten and rewritten.strip():
             body.prompt = rewritten.strip()
+        body.prompt = cinema.resolve_cinematic_viewpoint(body.prompt)
     body.prompt = chroma_backdrop.apply(body.prompt, body.backdrop)
     if body.continuum_segment_prompts:
-        body.continuum_segment_prompts = [chroma_backdrop.apply(p, body.backdrop) for p in body.continuum_segment_prompts]
+        body.continuum_segment_prompts = [
+            chroma_backdrop.apply(cinema.resolve_cinematic_viewpoint(p), body.backdrop)
+            for p in body.continuum_segment_prompts
+        ]
 
     mode = (body.mode or "").strip().lower()
     reference_plan = None if body.sheet_job else _asset_plan(
@@ -3737,7 +3756,7 @@ async def batch(body: BatchBody):
     purpose = (body.purpose or "").strip() or None
     lora_bits = _lora_fields(body)
     silent = bool(body.silent_audio) or bool(body.music_id)
-    prompts = [p.strip() for p in body.prompts if p.strip()]
+    prompts = [cinema.resolve_cinematic_viewpoint(p.strip()) for p in body.prompts if p.strip()]
     if not prompts:
         raise HTTPException(400, "no prompt")
     if body.prompt_rewriter_enabled:
@@ -3749,7 +3768,7 @@ async def batch(body: BatchBody):
                 context=f"batch shot {i + 1}/{len(prompts)}",
                 require=True,
             )
-            rewritten_prompts.append((rp or p).strip() or p)
+            rewritten_prompts.append(cinema.resolve_cinematic_viewpoint((rp or p).strip() or p))
         prompts = rewritten_prompts
     prompts = [chroma_backdrop.apply(p, getattr(body, "backdrop", None)) for p in prompts]
     shot_modes = [str(m or "").strip().lower() for m in (body.modes or [])]
@@ -10832,6 +10851,7 @@ async def _run_upscale_job(job: dict):
     job["progress"] = 10
     job["progress_label"] = "Queued in Comfy"
     _save_jobs()
+    await comfy.free_memory()
     prompt_id = await comfy.queue_prompt(prompt)
     job["prompt_id"] = prompt_id
     job["progress"] = 12
@@ -11305,8 +11325,12 @@ async def _run_job_impl(job: dict):
         # Freeze inputs before output last-frame extraction mutates job fields.
         job['reproduction_snapshot'] = shot_reproduce.snapshot(job)
         await render_control.prepare(COMFY_URL, prompt, job)
-        prompt_id = await comfy.queue_prompt(prompt, render_control_token=job.get('render_control_token'))
-        job["prompt_id"] = prompt_id
+        if not _keeps_loaded_weights(job):
+            await comfy.free_memory()
+        prompt_id = await comfy.queue_job(job, prompt, render_control_token=job.get('render_control_token'))
+        if prompt_id is None:
+            _save_jobs()
+            return
         job["progress"] = 12
         job["progress_label"] = "Comfy is running"
         _save_jobs()

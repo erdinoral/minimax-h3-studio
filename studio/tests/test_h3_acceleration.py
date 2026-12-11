@@ -21,7 +21,7 @@ class AccelerationSettingsTests(unittest.TestCase):
     def test_legacy_file_keeps_the_existing_default(self):
         self.assertEqual(h3_acceleration.clean_settings({'spectrum_enabled': True}),
                          dict(spectrum_enabled=True, spectrum_preset='balanced', spectrum_blend_weight=0.5,
-                              sparse_enabled=False, sage_enabled=True,
+                              sparse_enabled=True, sage_enabled=True,
                               low_vram_enabled=False, low_vram_profile='low_vram', low_vram_prefetch='keep'))
 
     def test_sage_switch_persists_and_defaults_on(self):
@@ -65,6 +65,13 @@ class AccelerationSettingsTests(unittest.TestCase):
             self.assertEqual(h3_acceleration.load_settings(path)['spectrum_blend_weight'], 0)
             path.write_text('null', encoding='utf8')
             self.assertFalse(h3_acceleration.load_settings(path)['spectrum_enabled'])
+
+    def test_empty_settings_object_defaults_spectrum_and_sage_on(self):
+        settings = h3_acceleration.clean_settings({})
+        self.assertTrue(settings['spectrum_enabled'])
+        self.assertTrue(settings['sage_enabled'])
+        self.assertTrue(settings['sparse_enabled'])
+        self.assertFalse(h3_acceleration.clean_settings({'spectrum_enabled': False})['spectrum_enabled'])
 
     def test_fresh_install_without_saved_settings_enables_every_accelerator(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -153,11 +160,19 @@ class AccelerationApiTests(unittest.TestCase):
             self.ns['H3AccelerationBody'](spectrum_preset='fastest')
 
     def test_partial_api_updates_keep_enabled_state_and_custom_value(self):
+        class Client:
+            def __init__(self, **kwargs): pass
+            async def __aenter__(self): return self
+            async def __aexit__(self, *args): pass
+            async def get(self, url):
+                return SimpleNamespace(raise_for_status=lambda: None, json=lambda: {
+                    "SpectrumApplyMiniMaxH3": {}, "BlockSparseAttention": {}})
+        self.ns['httpx'] = SimpleNamespace(AsyncClient=Client)
         (self.data / 'h3_acceleration.json').write_text('{}', encoding='utf8')
         async def run():
             Model = self.ns['H3AccelerationBody']
             first = await self.ns['set_h3_acceleration'](Model(spectrum_blend_weight=0.41))
-            self.assertFalse(first['spectrum_enabled'])
+            self.assertTrue(first['spectrum_enabled'])
             self.assertEqual(first['spectrum_preset'], 'custom')
             second = await self.ns['set_h3_acceleration'](Model(spectrum_enabled=False))
             self.assertEqual(second['spectrum_blend_weight'], 0.41)

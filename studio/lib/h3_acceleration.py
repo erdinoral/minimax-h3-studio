@@ -11,6 +11,17 @@ LOW_VRAM_PROFILES = ("balanced", "low_vram", "minimum_vram", "maximum_speed", "c
 _render_settings = contextvars.ContextVar('h3_render_acceleration', default=None)
 
 
+def _default_on(raw, key, *, when_missing=True):
+    """Missing switch means on. An explicit false stays off.
+
+    A non-object file (null, a broken read already replaced with {}) does not
+    invent an on switch unless when_missing says so.
+    """
+    if key not in raw:
+        return when_missing
+    return raw.get(key) is True
+
+
 @contextmanager
 def render_settings(settings):
     """Per-render replay settings; never change the application's global controls."""
@@ -51,7 +62,8 @@ def sparse_graph_settings(graph):
 
 
 def clean_settings(raw):
-    raw = raw if isinstance(raw, dict) else {}
+    trusted = isinstance(raw, dict)
+    raw = raw if trusted else {}
     preset = raw.get("spectrum_preset", "balanced")
     preset = preset if preset in (*PRESETS, "custom") else "balanced"
     weight = raw.get("spectrum_blend_weight", PRESETS.get(preset, 0.5))
@@ -68,9 +80,9 @@ def clean_settings(raw):
     low_vram_profile = raw.get("low_vram_profile", "low_vram")
     if low_vram_profile not in LOW_VRAM_PROFILES:
         low_vram_profile = "low_vram"
-    return {"spectrum_enabled": raw.get("spectrum_enabled") is True,
+    return {"spectrum_enabled": _default_on(raw, "spectrum_enabled", when_missing=trusted),
             "spectrum_preset": preset, "spectrum_blend_weight": weight,
-            "sparse_enabled": raw.get("sparse_enabled") is True,
+            "sparse_enabled": _default_on(raw, "sparse_enabled", when_missing=trusted),
             # Missing means on: SageAttention ran automatically before it became switchable.
             "sage_enabled": raw.get("sage_enabled") is not False,
             # Driven by hardware setup (lowMemory), not a default accelerator.
@@ -88,7 +100,8 @@ def load_settings(path=None):
         # Nothing saved yet: run with every accelerator; Sol-Attn falls back to dense on unsupported GPUs.
         return clean_settings({"spectrum_enabled": True, "sparse_enabled": True})
     except (OSError, ValueError, TypeError):
-        return clean_settings({})
+        # A broken file is not a saved "on". A real {} file still defaults on.
+        return clean_settings(None)
 
 
 def update_settings(current, changes):

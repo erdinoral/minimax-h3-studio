@@ -21,7 +21,7 @@ class SpectrumTests(unittest.TestCase):
     def test_all_native_builders_insert_one_patch_and_preserve_non_model_inputs(self):
         for builder, kwargs in ((build_t2v_prompt, {'text': 'test'}),
                                 (build_ref2va_prompt, {'text': 'test', 'ref_image_names': ['portrait.png']})):
-            with patch.object(Path, 'read_text', return_value='{}'):
+            with patch.object(Path, 'read_text', return_value='{"spectrum_enabled": false}'):
                 baseline = builder(**kwargs)
             with patch.object(Path, 'read_text', return_value='{"spectrum_enabled": true}'):
                 accelerated = builder(**kwargs)
@@ -52,13 +52,13 @@ class SpectrumTests(unittest.TestCase):
                     self.assertEqual(node['inputs']['model'], [patches[0][0], 0])
 
     def test_multishot_custom_sampler_is_left_unchanged(self):
-        with patch.object(Path, 'read_text', return_value='{}'):
+        with patch.object(Path, 'read_text', return_value='{"spectrum_enabled": false}'):
             baseline = build_multishot_prompt(script='test')
         with patch.object(Path, 'read_text', return_value='{"spectrum_enabled": true}'):
             self.assertEqual(build_multishot_prompt(script='test'), baseline)
 
     def test_patch_follows_three_lora_chain(self):
-        with patch.object(Path, 'read_text', return_value='{}'):
+        with patch.object(Path, 'read_text', return_value='{"spectrum_enabled": false, "sparse_enabled": false}'):
             graph = build_t2v_prompt(text='test', lora_name='a.safetensors|b.safetensors|c.safetensors')
         apply_spectrum(graph)
         node = next(n for n in graph.values() if n['class_type'] == 'SpectrumApplyMiniMaxH3')
@@ -76,7 +76,7 @@ class SpectrumTests(unittest.TestCase):
         self.assertEqual(sage['inputs']['sage_attention'], 'auto')
         self.assertEqual(sparse['inputs']['model'], [sage_key, 0])
         with patch('lib.comfy.detect_sage_mode', return_value=None), \
-                patch.object(Path, 'read_text', return_value='{}'):
+                patch.object(Path, 'read_text', return_value='{"spectrum_enabled": false}'):
             graph = build_t2v_prompt(text='test')
         self.assertFalse(any(n['class_type'] == 'PathchSageAttentionKJ' for n in graph.values()))
 

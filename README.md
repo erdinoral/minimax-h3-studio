@@ -969,7 +969,7 @@ API: `GET /api/h3-enhancements` returns `refmod_enabled`, `refmod_ready`, `hyper
 
 ### Optional Spectrum acceleration
 
-Settings → Video engine includes an opt-in Spectrum switch. It is off by default. See [setup, local API and comparison notes](docs/spectrum-acceleration.md).
+Settings → Video engine turns Sage, Spectrum, and Sol-Attn on unless a saved setting turned one off. If the Spectrum node or the SageAttention package is missing, the next start downloads it. Sol-Attn ships inside ComfyUI and falls back to dense attention on unsupported GPUs. See [setup, local API and comparison notes](docs/spectrum-acceleration.md).
 
 ### Protected Continuum decoding
 

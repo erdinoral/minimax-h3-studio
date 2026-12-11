@@ -2316,7 +2316,7 @@ async def set_h3_acceleration(body: H3AccelerationBody):
     required = []
     if settings["spectrum_enabled"]:
         required.append(("SpectrumApplyMiniMaxH3", "Spectrum"))
-    if changes.get("sparse_enabled"):
+    if settings["sparse_enabled"]:
         required.append(("BlockSparseAttention", "Sol-Attn"))
     if settings.get("low_vram_enabled"):
         required.append(("MiniMaxH3LowVRAM", "Low VRAM"))

@@ -1,6 +1,6 @@
 {
-  "number": 3,
+  "number": 4,
   "label_tr": "Güncelleme var",
   "label_en": "Update available",
-  "notes": "Update #3: Comfy stays up when the next clip is queued. A Cinematic angle uses a prepared viewpoint."
+  "notes": "Update #4: Sage, Spectrum, and Sol-Attn stay on unless a saved setting turned one off. A missing Spectrum node or SageAttention package downloads on the next start."
 }

@@ -114,7 +114,7 @@ class Enhancements(unittest.TestCase):
 
     def test_hyperflow_uses_patch_and_trained_sigmas_instead_of_plain_lora(self):
         spec = loras.find_spec(lora_id='hyperflow-8step')
-        with patch('lib.comfy.h3_acceleration.load_settings', return_value=h3_acceleration.clean_settings({'sparse_enabled': True})):
+        with patch('lib.comfy.h3_acceleration.load_settings', return_value=h3_acceleration.clean_settings({'sparse_enabled': True, 'spectrum_enabled': False})):
             graph = build_t2v_prompt(text='A cloud', width=864, height=480, length=121,
                                     lora_name=spec['file'], lora_strength=1.0, sage_attention='disabled')
         self.assertEqual(graph['7']['class_type'], 'ApplyHyperFlowH3')

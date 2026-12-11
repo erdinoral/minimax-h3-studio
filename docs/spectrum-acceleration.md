@@ -26,7 +26,7 @@ disabled. Native CUDA kernels, DynamicVRAM and async offloading are unchanged.
 
 In Scene or Studio settings, under Video engine, use the **Spectrum** ON/OFF
 switch marked **Experimental**. The control supports English and Turkish.
-The default is off. It applies to newly built native MiniMax H3 graphs, after
+The default is on. A saved off switch stays off. It applies to newly built native MiniMax H3 graphs, after
 LoRAs, before the guider and scheduler. Non-H3 graphs and the custom multishot
 sampler are left unchanged. Video blend weight is fixed at 0.50; audio blend
 weight is 0.0. Motion and speech can differ from unpatched output.

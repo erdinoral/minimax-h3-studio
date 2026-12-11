@@ -38,7 +38,15 @@ def main() -> None:
     for module in source.glob('*.py'):
         shutil.copy2(module, destination / module.name)
     sys.path.insert(0, str(app_dir))
+    sys.path.insert(0, str(app_dir.parent / "studio"))
     sys.argv[0] = str(app_dir / "main.py")
+    # Sage and Spectrum default on. Download them before ComfyUI scans custom nodes
+    # and before the Sage flag is decided. A failed download still starts ComfyUI.
+    try:
+        from lib.accelerator_setup import ensure_default_accelerators
+        ensure_default_accelerators(app_dir)
+    except Exception as exc:
+        print(f"[H3] accelerator setup skipped: {exc}", file=sys.stderr, flush=True)
     # torch.js installs SageAttention 2 only where it has kernels (RTX 20 and newer);
     # ComfyUI exits at startup if the flag is passed without the package.
     if importlib.util.find_spec("sageattention") and "--use-sage-attention" not in sys.argv:

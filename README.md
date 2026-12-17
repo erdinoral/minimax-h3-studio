@@ -2,6 +2,12 @@
 
 Optional H3 tools: [LightVAE decoder, ColorAnchor, Spectrum and Meridian prerequisites](studio/docs/OPTIONAL_H3_EXTRAS.md).
 
+## Update #5
+
+After Update #4, Comfy could fail at start with `module 'server' has no attribute 'PromptServer'`. That was Studio's `server.py` being imported instead of Comfy's. The boot path order is fixed so Comfy's own server module loads first.
+
+Update through Pinokio, then stop and start Studio so Comfy boots again.
+
 ## Update #3
 
 Queuing a second clip no longer stops Comfy at 10% with "Server got itself in trouble". A failed clip leaves the render worker open, and an independent clip releases the GPU before it starts. Writing Cinematic as the angle picks one prepared viewpoint.

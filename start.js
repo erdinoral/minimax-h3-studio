@@ -99,6 +99,14 @@ module.exports = {
           // first so this cannot latch onto Comfy (Comfy runs in the other shell).
           event: "/(http:\\/\\/[0-9.:]+)/",
           done: true
+        }, {
+          // Pinokio aborts a shell that prints `error:`. A caught Comfy miss
+          // (ConnectError:) must not close Studio after the http line detaches.
+          event: "/errno/i",
+          break: false
+        }, {
+          event: "/error:/i",
+          break: false
         }]
       }
     },

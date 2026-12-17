@@ -37,8 +37,9 @@ def main() -> None:
     destination.mkdir(parents=True, exist_ok=True)
     for module in source.glob('*.py'):
         shutil.copy2(module, destination / module.name)
-    sys.path.insert(0, str(app_dir))
     sys.path.insert(0, str(app_dir.parent / "studio"))
+    # ComfyUI's `import server` must resolve app/server.py, not Studio's API.
+    sys.path.insert(0, str(app_dir))
     sys.argv[0] = str(app_dir / "main.py")
     # Sage and Spectrum default on. Download them before ComfyUI scans custom nodes
     # and before the Sage flag is decided. A failed download still starts ComfyUI.

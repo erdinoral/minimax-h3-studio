@@ -1,6 +1,6 @@
 {
-  "number": 4,
+  "number": 5,
   "label_tr": "Güncelleme var",
   "label_en": "Update available",
-  "notes": "Update #4: Sage, Spectrum, and Sol-Attn stay on unless a saved setting turned one off. A missing Spectrum node or SageAttention package downloads on the next start."
+  "notes": "Update #5: Comfy starts again after Update #4. Studio's server module no longer hides Comfy's PromptServer."
 }

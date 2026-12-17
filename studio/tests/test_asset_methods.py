@@ -17,7 +17,7 @@ class AssetMethodTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(queue.call_args.kwargs['ref_image'], 'source.png', (method, provider))
 
     def test_qwen_edit_generates_separate_views_from_the_original_source(self):
-        for kind, count in [('character',3), ('vehicle',4), ('location',4)]:
+        for kind, count in [('character',1), ('vehicle',4), ('location',4)]:
             graph=qwen_still.build_reference_views(kind=kind,notes='same identity',style_line='realistic',source_image='source.png',steps=20,seed=8,width=480,height=864)
             self.assertEqual(graph['10']['inputs']['unet_name'],qwen_still.EDIT_MODEL)
             self.assertEqual(len([n for n in graph if n.startswith('70_')]),count)

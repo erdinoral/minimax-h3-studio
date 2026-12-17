@@ -17,6 +17,12 @@ def state_path(comfy_root, key):
 
 
 def capture(graph, job, frames):
+    # Full Continuum runs own their prefix state; native child graphs already
+    # save the final bounded AV tail. Neither has the normal sampler node 14.
+    if 'c_sample' in graph:
+        return graph
+    if graph.get('tail_save', {}).get('class_type') == 'H3StudioSaveContinuationResult':
+        return graph
     if '14' not in graph:
         raise ValueError('Native tail capture requires a normal H3 sampler')
     samples = ['studio_quality_refine', 0] if 'studio_quality_refine' in graph else ['14', 0]

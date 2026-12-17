@@ -103,6 +103,14 @@ def build_reference_views(*, kind, notes, style_line, source_image, steps=STEPS,
     """One independent image per view, each conditioned on the original; panels are never cropped."""
     views, identity = reference_view_plan(kind)
     width, height = canvas(width, height)
+    if not source_image and len(views) == 1:
+        text = ("Single subject, front full body, face clearly visible, neutral studio background, generous margin. "
+                "One image, no collage, no panels, no text. " + style_line + " " + notes)
+        graph = build_graph(prompt=text, aspect="9:16", seed=seed, clip_name=clip_name)
+        saved = graph.pop("70")
+        saved["inputs"]["filename_prefix"] = "H3_Studio_H3Image_Edit/front_full-body"
+        graph["70_0"] = saved
+        return graph
     if source_image:
         graph = build_graph(prompt="", aspect="16:9", seed=seed, clip_name=clip_name)
         for key in ("30", "31", "50", "60", "70"):

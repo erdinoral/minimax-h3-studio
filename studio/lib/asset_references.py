@@ -37,32 +37,9 @@ def _fit_automatic_views(rows, automatic_ids, fixed_files, limit):
 
 
 def _attach_face_locks(ordered, limit, reasons):
-    """Add a card's face still when the shot used the body and a slot remains.
-
-    The full-body view does not carry enough facial detail. A famous name then
-    replaces the card. The face still stays a reference, not the opening frame.
-    """
-    manual = {item.get("asset_id") for item in reasons or [] if item.get("reason") == "manual_files"}
-    present = {row.get("file") for row in ordered}
-    extra = []
-    seen = set()
-    for row in ordered:
-        asset = row.get("asset") or {}
-        asset_id = asset.get("id")
-        if asset.get("kind") not in ("character", "creature") or not asset_id or asset_id in seen or asset_id in manual:
-            continue
-        seen.add(asset_id)
-        if any(character_refs.classify_view(item) == "face_close"
-               for item in ordered if (item.get("asset") or {}).get("id") == asset_id):
-            continue
-        face = character_refs.face_lock_image(asset.get("images") or [], row.get("file"), character_refs.classify_view(row) or "")
-        if not face or face["file"] in present:
-            continue
-        if len(ordered) + len(extra) + 1 > limit:
-            break
-        present.add(face["file"])
-        extra.append({**face, "asset": asset})
-    return [*ordered, *extra]
+    """Keep one still per card. A second face image doubles the reference load."""
+    del limit, reasons
+    return ordered
 
 
 def resolve(text, bindings, lib, exists, existing=(), continuation=False, shot=None):

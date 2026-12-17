@@ -594,7 +594,8 @@
       if (position.textContent !== clockLabel) position.textContent = clockLabel;
       options.onTick?.();
       if (!visible) { if (!preview.paused) preview.pause(); return; }
-      if (!tail && playing && (audio.currentTime || 0) >= model.end() - .01 && model.end() <= songLength() + 0.001) {
+      const sequence = model.end();
+      if (!tail && playing && sequence > 0 && (audio.currentTime || 0) >= sequence - .01 && sequence <= songLength() + 0.001) {
         playing = false; holdPause = true; audio.pause(); holdPause = false; paintTransport(); return;
       }
       const previewTime = !playing && model.end() > 0 && Math.abs(playhead() - model.end()) < .05
@@ -643,7 +644,13 @@
     }
     audio.addEventListener('timeupdate', () => { if (!tail && !holdPause && !audio.paused) parked = null; sync(); });
     audio.addEventListener('seeked', () => { if (!tail && !holdPause && parked != null && (audio.currentTime || 0) < songLength() - 0.05) parked = null; sync(); });
-    audio.addEventListener('play', () => { if (!holdPause) stopTail(); parked = null; playing = true; paintTransport(); sync(); });
+    audio.addEventListener('play', () => {
+      if (!holdPause) stopTail();
+      parked = null;
+      playing = model.end() > 0;
+      paintTransport();
+      sync();
+    });
     audio.addEventListener('pause', () => {
       if (holdPause || tail) { paintTransport(); return; }
       const song = songLength();

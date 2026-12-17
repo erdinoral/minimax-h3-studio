@@ -21,6 +21,8 @@ from fastapi.responses import FileResponse
 
 ROOT = Path(__file__).resolve().parents[1]
 STEMS = ("vocals", "drums", "bass", "guitar", "piano", "other")
+# A 10-minute 48 kHz 24-bit stereo WAV is about 165 MB. 40 MB rejected ordinary songs.
+SONG_LIMIT_BYTES = 200 * 1024 * 1024
 PROFILES = {
     "fast": {"bundle": "HDEMUCS_HIGH_MUSDB", "model": "HDemucs MUSDB", "overlap": 1, "shifts": 1},
     "quality": {"bundle": "HDEMUCS_HIGH_MUSDB_PLUS", "model": "HDemucs MUSDB+", "overlap": 2.5, "shifts": 2},
@@ -103,9 +105,9 @@ def create_router(data_dir):
         suffix = Path(name).suffix.lower()
         if suffix not in {".mp3", ".wav", ".flac", ".ogg", ".m4a", ".aac", ".png", ".jpg", ".jpeg", ".webp"}:
             raise HTTPException(400, "Unsupported music project file")
-        raw = await file.read(40 * 1024 * 1024 + 1)
-        if not raw or len(raw) > 40 * 1024 * 1024:
-            raise HTTPException(413, "Project file must be between 1 byte and 40 MB")
+        raw = await file.read(SONG_LIMIT_BYTES + 1)
+        if not raw or len(raw) > SONG_LIMIT_BYTES:
+            raise HTTPException(413, "Project file must be between 1 byte and 200 MB")
         key = hashlib.sha256(raw).hexdigest() + suffix
         project_files.mkdir(parents=True, exist_ok=True)
         target = project_files / key
@@ -232,9 +234,9 @@ def create_router(data_dir):
         suffix = Path(file.filename or "").suffix.lower()
         if suffix not in {".mp3", ".wav", ".flac", ".ogg", ".m4a", ".aac"}:
             raise HTTPException(400, "Unsupported audio format")
-        raw = await file.read(40 * 1024 * 1024 + 1)
-        if not raw or len(raw) > 40 * 1024 * 1024:
-            raise HTTPException(413, "Song must be between 1 byte and 40 MB")
+        raw = await file.read(SONG_LIMIT_BYTES + 1)
+        if not raw or len(raw) > SONG_LIMIT_BYTES:
+            raise HTTPException(413, "Song must be between 1 byte and 200 MB")
         cache_version = f"htdemucs-6s-v1:{device}:{preset}:" if channels == 6 else f"hdemucs-v2:{device}:{preset}:"
         key = hashlib.sha256(cache_version.encode() + raw).hexdigest()[:24]
         root.mkdir(parents=True, exist_ok=True)
@@ -266,9 +268,9 @@ def create_router(data_dir):
         suffix = Path(file.filename or "").suffix.lower()
         if suffix not in {".mp3", ".wav", ".flac", ".ogg", ".m4a", ".aac"}:
             raise HTTPException(400, "Unsupported audio format")
-        raw = await file.read(40 * 1024 * 1024 + 1)
-        if not raw or len(raw) > 40 * 1024 * 1024:
-            raise HTTPException(413, "Song must be between 1 byte and 40 MB")
+        raw = await file.read(SONG_LIMIT_BYTES + 1)
+        if not raw or len(raw) > SONG_LIMIT_BYTES:
+            raise HTTPException(413, "Song must be between 1 byte and 200 MB")
         vocals = None
         if re.fullmatch(r"[0-9a-f]{24}", stem_job):
             stem_folder = root / stem_job

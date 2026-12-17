@@ -489,7 +489,7 @@ def build_creature_sheet_prompt(
     if has_ref:
         identity = (
             "IDENTITY LOCK: <Picture 1> is the exact entity reference. "
-            "Keep silhouette, materials, colors, and proportions consistent across panels. "
+            "Keep silhouette, materials, colors, and proportions of Picture 1. "
         )
     return (
         f"Unique ENTITY identity sheet for '{who}'. "
@@ -498,12 +498,9 @@ def build_creature_sheet_prompt(
         "This must look like THIS named entity alone — different from any other creature sheet. "
         "Do not copy a previous monster design. Do not add traits absent from the authority text "
         "(no extra wings, horns, scales, legs, or faces unless the authority text requires them). "
-        "A single wide photographic frame divided into three equal vertical panels on a seamless "
-        "medium-grey studio backdrop, soft even light, no text, no logos, no watermark. "
-        f"Left: readable close detail of '{who}'. "
-        f"Center: front or three-quarter view of '{who}'. "
-        f"Right: alternate angle of the same '{who}'. "
-        "All three panels show the identical unique entity. "
+        "ONE full-body photograph on a seamless medium-grey studio backdrop, soft even light, "
+        "no text, no logos, no watermark, no panels, no collage, no grid. "
+        f"Front view of '{who}', entire body visible, face or head clearly readable. "
         f"Visual craft: {style}. Clean production reference, not a story scene, no unrelated figures."
     )
 
@@ -567,7 +564,7 @@ def build_character_sheet_prompt(
     has_face_ref: bool = False,
     force_creature: bool = False,
 ) -> str:
-    """H3 / Qwen prompt for a 3-panel character or entity reference still."""
+    """H3 / Qwen prompt for one full-body character or entity still."""
     who = (name or "character").strip() or "character"
     look = (notes or "").strip()
     creature = bool(force_creature) or _sheet_is_creature(who, look)
@@ -585,19 +582,15 @@ def build_character_sheet_prompt(
     if has_face_ref:
         identity = (
             "IDENTITY LOCK: <Picture 1> is the face / identity reference for this character. "
-            "All three panels must show the same person as Picture 1 — identical face shape, "
+            "The still must show the same person as Picture 1 — identical face shape, "
             "eyes, nose, mouth, age, skin tone, and hair. Do not invent a different face. "
         )
     return (
-        f"Locked static character reference sheet for {who}. "
+        f"Locked static character reference still for {who}. "
         f"{identity}"
-        "One continuous shot, no cuts, camera completely locked, no pan, no zoom, no dialogue, silent. "
-        "A single wide photographic frame divided into three equal vertical panels side by side "
-        "on a seamless medium-grey studio backdrop with soft even studio lighting, no text, no logos, no watermark. "
-        "Left panel: close-up head-and-shoulders portrait facing camera, neutral expression, sharp facial detail. "
-        "Center panel: full-body front standing pose, arms relaxed at sides, head-to-toe visible, same identity and wardrobe. "
-        "Right panel: full-body back view, identical stance and clothing, same hair and proportions. "
-        "All three panels show the exact same person with consistent face, body, and outfit. "
+        "One photograph, no cuts, no panels, no collage, no grid, no text, no logos, no watermark. "
+        "Front full-body standing pose on a seamless medium-grey studio backdrop, soft even studio lighting. "
+        "Head-to-toe visible, face clearly readable, arms relaxed at sides, same identity and wardrobe. "
         f"Subject appearance: {look}. "
         f"Visual craft: {style}. "
         "Clean production reference plate, not a story scene, no props clutter, bare studio floor."

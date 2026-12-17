@@ -10,6 +10,31 @@ CHILD = '22222222-2222-2222-2222-222222222222'
 
 
 class NativeContinuation(unittest.TestCase):
+    def test_full_continuum_keeps_its_own_state_and_decode_path(self):
+        graph = {
+            'c_sample': {'class_type': 'H3ContinuumSamplerV39', 'inputs': {}},
+            'c_video': {'class_type': 'VAEDecode', 'inputs': {'samples': ['c_sample', 0]}},
+            'c_audio': {'class_type': 'VAEDecodeAudio', 'inputs': {'samples': ['c_sample', 1]}},
+        }
+        before = copy.deepcopy(graph)
+        job = {'id': SOURCE, 'save_continuation_tail': True, 'continuum_run': 'studio_test'}
+        self.assertIs(native_continuation.capture(graph, job, 124), graph)
+        self.assertEqual(graph, before)
+        self.assertNotIn('continuation_state_key', job)
+
+    def test_native_child_keeps_its_existing_final_state_writer(self):
+        job = self.job()
+        with patch('lib.comfy.apply_spectrum', side_effect=lambda g, **kw: g):
+            graph = native_continuation.build(job)
+        before = copy.deepcopy(graph)
+        self.assertIs(native_continuation.capture(graph, job, 124), graph)
+        self.assertEqual(graph, before)
+        self.assertEqual(job['continuation_state_key'], CHILD)
+
+    def test_unknown_graph_still_fails_closed(self):
+        with self.assertRaisesRegex(ValueError, 'normal H3 sampler'):
+            native_continuation.capture({}, {'id': SOURCE}, 124)
+
     def job(self):
         return dict(id=CHILD, continuation_source_key=SOURCE, width=864, height=480,
                     duration=5, seed=42, steps=18, h3_models=DEFAULT_MODELS,

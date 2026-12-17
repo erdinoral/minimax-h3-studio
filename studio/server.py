@@ -782,7 +782,7 @@ from lib.review_api import create_router as create_review_router
 app.include_router(create_review_router(llm, lambda: _jobs))
 from lib.build_planner_api import create_router as create_build_planner_router
 app.include_router(create_build_planner_router(llm, jobs=lambda: _jobs))
-from lib.music_workspace import create_router as create_music_workspace_router
+from lib.music_workspace import SONG_LIMIT_BYTES, create_router as create_music_workspace_router
 app.include_router(create_music_workspace_router(DATA))
 from lib.music_edit import create_router as create_music_edit_router
 app.include_router(create_music_edit_router(DATA, lambda: _jobs))
@@ -2168,7 +2168,10 @@ async def startup():
                 live_pids.add(item[1])
         slog.info("comfy queue peek", running=len(q.get("queue_running") or []), pending=len(q.get("queue_pending") or []))
     except Exception as e:
-        slog.exception("startup Comfy queue peek failed", e)
+        # Comfy is often still booting. The full traceback stays in the log file.
+        # Printing it here contains "Error:" and Pinokio then kills this shell.
+        slog.warn("comfy not reachable yet", kind=type(e).__name__)
+        slog.exception("startup Comfy queue peek failed", e, console=False)
     for j in _jobs:
         pid = j.get("prompt_id")
         if await _reattach_completed_legacy_cancel(j):
@@ -4594,11 +4597,11 @@ async def upload_ref_audio(file: UploadFile = File(...), start: Optional[float] 
     """Upload a voice clip to Studio + Comfy input/ for LoadAudio / Multishot voice_ref."""
     if not await comfy.healthy():
         raise HTTPException(503, "ComfyUI is not running — audio cannot be uploaded")
-    raw = await file.read()
+    raw = await file.read(SONG_LIMIT_BYTES + 1)
     if not raw:
         raise HTTPException(400, "empty file")
-    if len(raw) > 40 * 1024 * 1024:
-        raise HTTPException(400, "audio is too large (max 40 MB)")
+    if len(raw) > SONG_LIMIT_BYTES:
+        raise HTTPException(400, "audio is too large (max 200 MB)")
     orig = Path(file.filename or "voice.wav").name
     ext = orig.rsplit(".", 1)[-1].lower() if "." in orig else "wav"
     if ext not in ("wav", "mp3", "flac", "ogg", "m4a", "aac"):
@@ -6032,10 +6035,9 @@ async def _maybe_attach_sheet_still(job: dict) -> None:
         REFS.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, dest)
         panel_paths = [dest]
-        if kind in ("character", "creature", "vehicle"):
+        if kind == "vehicle":
             try:
-                splitter = cinema.split_vehicle_still if kind == "vehicle" else cinema.split_tripanel_still
-                panel_paths = splitter(dest, REFS, f"h3_sheet_{rid}")
+                panel_paths = cinema.split_vehicle_still(dest, REFS, f"h3_sheet_{rid}")
             except Exception as e:
                 slog.warn_job(job, "sheet still split", err=e)
                 panel_paths = [dest]
@@ -6577,7 +6579,7 @@ async def _generate_cinema_image_studio_sheet(
         if not ref_path:
             raise HTTPException(400, "Source reference image not found")
         source_name = await comfy.upload_image(ref_path, f"h3_qwen_source_{uuid.uuid4().hex[:12]}.png")
-    separate_views = bool(source_name) or kind == "character"
+    separate_views = bool(source_name) or kind in ("character", "creature")
     if separate_views:
         w, h = resolve_size("9:16" if kind in ("character", "creature") else aspect, normalize_quality(quality))
         graph = _build_still("build_reference_views", kind=kind, notes=notes, style_line=style_line,
@@ -6604,7 +6606,7 @@ async def _generate_cinema_image_studio_sheet(
                 return
             if separate_views:
                 views = look_sheets.view_count(kind)
-                anchor = not bool(source_name)
+                anchor = not bool(source_name) and views > 1
                 count = views + int(anchor)
                 if meta and meta.get("comfy_step") is not None:
                     step = meta["comfy_step"]
@@ -6668,9 +6670,8 @@ async def _generate_cinema_image_studio_sheet(
             dest = REFS / f"{sheet_source.stem}_view{index + 1}.png"
             await comfy.download_view(meta["filename"], meta.get("subfolder") or "", meta.get("type") or "output", dest)
             paths.append(dest)
-    elif kind != "location":
-        splitter = cinema.split_vehicle_still if kind == "vehicle" else cinema.split_tripanel_still
-        paths = splitter(sheet_source, REFS, sheet_source.stem)
+    elif kind == "vehicle":
+        paths = cinema.split_vehicle_still(sheet_source, REFS, sheet_source.stem)
     uploaded = []
     for path in paths:
         comfy_name = await comfy.upload_image(path, path.name)
@@ -10306,11 +10307,11 @@ async def music_status(music_id: Optional[str] = None):
 @app.post("/api/music/upload")
 async def music_upload(file: UploadFile = File(...)):
     MUSIC.mkdir(parents=True, exist_ok=True)
-    raw = await file.read()
+    raw = await file.read(SONG_LIMIT_BYTES + 1)
     if not raw or len(raw) < 64:
         raise HTTPException(400, "empty file")
-    if len(raw) > 80 * 1024 * 1024:
-        raise HTTPException(400, "the song cannot exceed 80 MB")
+    if len(raw) > SONG_LIMIT_BYTES:
+        raise HTTPException(400, "the song cannot exceed 200 MB")
     try:
         meta = save_upload(MUSIC, filename=file.filename or "track.mp3", data=raw)
     except ValueError as e:

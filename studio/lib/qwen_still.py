@@ -35,7 +35,7 @@ def missing_models(comfy_root: Path, *, edit=False, available_models=()) -> list
 def reference_view_plan(kind):
     """The views of a reference sheet and what each must preserve from the source image.
 
-    Characters/creatures: front_full, back_full, face_close (3). Vehicles/locations stay at 4.
+    Characters/creatures: one front full-body still. Vehicles/locations stay at 4.
     """
     from lib.character_refs import reference_view_phrases
     return reference_view_phrases(kind)

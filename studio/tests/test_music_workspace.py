@@ -4,7 +4,7 @@ import unittest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from lib.music_workspace import create_router
+from lib.music_workspace import SONG_LIMIT_BYTES, create_router
 
 
 class MusicWorkspaceProjectTests(unittest.TestCase):
@@ -82,3 +82,8 @@ class MusicWorkspaceProjectTests(unittest.TestCase):
         draft = self.client.get("/api/music-workspace/projects/draft").json()
         self.assertEqual(draft["state"]["project_id"], kept_id)
         self.assertEqual(draft["state"]["direction"], "stay")
+
+    def test_song_limit_holds_a_ten_minute_wav(self):
+        ten_minute_wav = 48_000 * 3 * 2 * 600
+        self.assertGreaterEqual(SONG_LIMIT_BYTES, ten_minute_wav)
+        self.assertEqual(SONG_LIMIT_BYTES, 200 * 1024 * 1024)

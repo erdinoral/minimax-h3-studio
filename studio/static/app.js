@@ -14433,7 +14433,7 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
         names = [];
       }
     }
-    setDonorRoll(["Diamond204a", "Corey", "Jürgen", ...names], update);
+    setDonorRoll(["Diamond204a", "Corey", "Jürgen", "Robert Schock", "John Carstarphen", ...names], update);
   }
 
   $("btn-donor-ticker")?.addEventListener("click", () => $("btn-support")?.click());

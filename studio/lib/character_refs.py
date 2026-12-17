@@ -49,14 +49,14 @@ _SIDE = re.compile(
 
 
 def character_view_plan() -> list[tuple[str, str]]:
-    """Ordered (view_role, generation prompt phrase) for new character/creature sheets."""
-    return [(role, VIEW_PROMPTS[role]) for role in VIEW_ROLES]
+    """One still per new character/creature sheet. Extra angles multiply video references."""
+    return [("front_full", VIEW_PROMPTS["front_full"])]
 
 
 def reference_view_phrases(kind: str) -> tuple[list[str], str]:
     """Drop-in replacement shape for qwen_still.reference_view_plan."""
     if kind in ("character", "creature"):
-        views = [VIEW_PROMPTS[r] for r in VIEW_ROLES]
+        views = [VIEW_PROMPTS["front_full"]]
         identity = (
             "identity, face, hair, body proportions, clothing and accessories"
             if kind == "character"
@@ -76,7 +76,7 @@ def reference_view_phrases(kind: str) -> tuple[list[str], str]:
 
 def view_count(kind: str) -> int:
     if kind in ("character", "creature"):
-        return len(VIEW_ROLES)
+        return 1
     if kind in ("vehicle", "location"):
         return 4
     return 3
@@ -307,10 +307,15 @@ def narrow_binding(
                 out["view_pref"] = VIEW_PREF_AUTO
                 out["selection_reason"] = "auto_first_non_character"
             return out
-        role = choose_view_role(ctx, pref if pref else VIEW_PREF_AUTO)
-        if pref in VIEW_ROLES:
+        if pref not in VIEW_ROLES:
+            role = "front_full"
+            reason_prefix = "single_sheet"
+        else:
             role = pref
+            reason_prefix = ""
         picked, reason = pick_image_for_role(images, role, fallback=True)
+        if reason_prefix:
+            reason = reason_prefix
         if picked and picked.get("file"):
             out["files"] = [picked["file"]]
             out["view_pref"] = pref if pref in VIEW_PREFS else VIEW_PREF_AUTO
@@ -370,8 +375,7 @@ def select_mentioned_images(text: str, asset: dict[str, Any], shot: dict[str, An
     if kind in ("character", "creature"):
         if not character_visible(asset, ctx, bindings_explicit=False):
             return []
-        role = choose_view_role(ctx, VIEW_PREF_AUTO)
-        picked, _ = pick_image_for_role(imgs, role, fallback=True)
+        picked, _ = pick_image_for_role(imgs, "front_full", fallback=True)
         return [picked] if picked else []
     # Non-character: if a specific image name is mentioned keep those; else first only
     specific = [im for im in imgs if im.get("name") and str(im["name"]).casefold() in text.casefold()]

@@ -94,6 +94,92 @@
     const audioStart = Math.max(0, Math.min(start, songDuration - duration));
     return { start: audioStart, end: Math.min(songDuration, audioStart + duration) };
   }
+  function musicWavTools() {
+    const text = (bytes, offset) => String.fromCharCode(bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3]);
+    function layout(bytes, fileSize = bytes.length) {
+      if (!bytes || bytes.length < 44 || text(bytes, 0) !== "RIFF" || text(bytes, 8) !== "WAVE") return null;
+      const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      let offset = 12, format = 0, channels = 0, rate = 0, bits = 0, block = 0, dataOffset = 0, dataSize = 0;
+      while (offset + 8 <= bytes.length) {
+        const id = text(bytes, offset);
+        const size = view.getUint32(offset + 4, true);
+        const body = offset + 8;
+        if (id === "data") {
+          if (body > fileSize) return null;
+          dataOffset = body;
+          dataSize = Math.min(size, fileSize - body);
+          break;
+        }
+        if (size > bytes.length - body) return null;
+        if (id === "fmt " && size >= 16) {
+          format = view.getUint16(body, true);
+          channels = view.getUint16(body + 2, true);
+          rate = view.getUint32(body + 4, true);
+          block = view.getUint16(body + 12, true);
+          bits = view.getUint16(body + 14, true);
+          if (format === 0xFFFE && size >= 40) format = view.getUint16(body + 24, true);
+        }
+        offset += 8 + size + (size & 1);
+      }
+      if (!format || !channels || !rate || !bits || !block || !dataSize) return null;
+      const frames = Math.floor(dataSize / block);
+      const width = bits >> 3;
+      const playable = format === 1 && (bits === 8 || bits === 16) && channels <= 2 && width && block === channels * width;
+      return { format, channels, rate, bits, block, dataOffset, dataSize, frames, playable };
+    }
+    function sample(view, offset, info) {
+      let value = 0;
+      if (info.format === 3 && info.bits === 32) {
+        const unit = Math.max(-1, Math.min(1, view.getFloat32(offset, true)));
+        value = unit < 0 ? Math.round(unit * 32768) : Math.round(unit * 32767);
+      } else if (info.bits === 8) value = (view.getUint8(offset) - 128) << 8;
+      else if (info.bits === 16) value = view.getInt16(offset, true);
+      else if (info.bits === 24) {
+        const raw = view.getUint8(offset) | (view.getUint8(offset + 1) << 8) | (view.getUint8(offset + 2) << 16);
+        value = (raw & 0x800000 ? raw | ~0xffffff : raw) >> 8;
+      } else if (info.bits === 32 && info.format === 1) value = view.getInt32(offset, true) >> 16;
+      else return null;
+      return Math.max(-32768, Math.min(32767, value));
+    }
+    function header(channels, rate, frames) {
+      const data = frames * channels * 2;
+      const out = new Uint8Array(44);
+      const view = new DataView(out.buffer);
+      out.set([0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x57, 0x41, 0x56, 0x45, 0x66, 0x6d, 0x74, 0x20], 0);
+      view.setUint32(4, 36 + data, true);
+      view.setUint32(16, 16, true);
+      view.setUint16(20, 1, true);
+      view.setUint16(22, channels, true);
+      view.setUint32(24, rate, true);
+      view.setUint32(28, rate * channels * 2, true);
+      view.setUint16(32, channels * 2, true);
+      view.setUint16(34, 16, true);
+      out.set([0x64, 0x61, 0x74, 0x61], 36);
+      view.setUint32(40, data, true);
+      return out;
+    }
+    function pcm16(bytes) {
+      const info = layout(bytes);
+      if (!info) return null;
+      if (info.playable) return bytes;
+      const channels = Math.min(info.channels, 2);
+      const width = info.bits >> 3;
+      if (!width || sample(new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), info.dataOffset, info) === null) return null;
+      const out = new Uint8Array(44 + info.frames * channels * 2);
+      out.set(header(channels, info.rate, info.frames));
+      const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      const dest = new DataView(out.buffer);
+      for (let frame = 0; frame < info.frames; frame++) {
+        for (let ch = 0; ch < channels; ch++) {
+          const value = sample(view, info.dataOffset + frame * info.block + ch * width, info);
+          if (value === null) return null;
+          dest.setInt16(44 + (frame * channels + ch) * 2, value, true);
+        }
+      }
+      return out;
+    }
+    return { layout, sample, header, pcm16 };
+  }
   const $ = (id) => document.getElementById(`music-video-${id}`);
   const form = $("form");
   if (!form) return;
@@ -130,7 +216,7 @@
   const projectFileCache = new WeakMap();
   const sections = $("sections");
   const presetOptions = [...$("presets").querySelectorAll("[data-preset]")];
-  const audioLimit = 40 * 1024 * 1024;
+  const audioLimit = 200 * 1024 * 1024;
   const source = $("source");
   const video = $("result");
   const original = $("original");
@@ -173,7 +259,8 @@
       medium: "Orta · 736p", high: "Kaliteli · 1088p", generate: "Performans klibi üret",
       preview: "Performans Önizlemesi", original: "Orijinal şarkıyla dinle",
       empty: "Şarkını seçip sahneyi anlat. Karakter görseli isteğe bağlıdır.",
-      tooShort: "Şarkı en az 5 saniye olmalı.", tooLarge: "Şarkı en fazla 40 MB olabilir.",
+      tooShort: "Şarkı en az 5 saniye olmalı.", tooLarge: "Şarkı en fazla 200 MB olabilir.",
+      preparing: "Şarkı oynatıcıya hazırlanıyor…",
       badAudio: "Bu ses dosyası tarayıcıda açılamadı.", uploading: "Referanslar hazırlanıyor…",
       queued: "Üretim sırada…", rendering: "Performans üretiliyor", done: "Klip hazır. Orijinal şarkıyla senkronu kontrol et.",
       cancelled: "Üretim iptal edildi.", failed: "Üretim tamamlanamadı.",
@@ -188,7 +275,8 @@
       medium: "Medium · 736p", high: "Quality · 1088p", generate: "Generate performance",
       preview: "Performance preview", original: "Play with original song",
       empty: "Choose a song and describe the scene. A character image is optional.",
-      tooShort: "The song must be at least 5 seconds long.", tooLarge: "The song must be 40 MB or smaller.",
+      tooShort: "The song must be at least 5 seconds long.", tooLarge: "The song must be 200 MB or smaller.",
+      preparing: "Preparing the song for playback…",
       badAudio: "This audio file could not be opened in the browser.", uploading: "Preparing references…",
       queued: "Waiting in the queue…", rendering: "Generating performance", done: "Clip ready. Check the sync with the original song.",
       cancelled: "Generation cancelled.", failed: "Generation did not complete.",
@@ -287,6 +375,10 @@
   let statusDetail = "";
   let busy = false;
   let sourceUrl;
+  let songToken = 0;
+  let activeWav = null;
+  let ignoreSongError = false;
+  const wavFile = musicWavTools();
   let characterUrl;
   let characterFiles = [];
   let lastJob;
@@ -355,8 +447,10 @@
 
   async function readWave(file, url) {
     let context;
-    showWaveStatus("loadingWave");
+    const heavy = file.size > 32 * 1024 * 1024;
+    if (!heavy) showWaveStatus("loadingWave");
     try {
+      if (heavy) return;
       context = new OfflineAudioContext(1, 1, 8000);
       const audio = await context.decodeAudioData(await file.arrayBuffer());
       if (sourceUrl !== url) return;
@@ -564,7 +658,8 @@
     stageScrub.max = String(end || 0);
     if (!stageScrubbing) stageScrub.value = String(now);
     stageTime.textContent = `${timestamp(now)} / ${timestamp(end || 0)}`;
-    const paused = editTimeline?.isPlaying ? !editTimeline.isPlaying() : source.paused;
+    const clips = editTimeline?.model.scenes.length;
+    const paused = clips ? !editTimeline.isPlaying() : source.paused;
     stagePlay.textContent = paused ? "▶" : "Ⅱ";
     stagePlay.setAttribute("aria-label", paused ? copy.transportPlay : copy.transportPause);
     stageBack.setAttribute("aria-label", copy.transportBack);
@@ -572,11 +667,11 @@
     stageScrub.setAttribute("aria-label", copy.transportPlay);
   }
   stagePlay.addEventListener("click", () => {
-    if (editTimeline?.togglePlay) { editTimeline.togglePlay(); return; }
-    if (!source.paused) { source.pause(); return; }
-    const end = sequenceEnd();
-    if (end && source.currentTime >= end - 0.01) source.currentTime = 0;
-    void source.play().catch(() => {});
+    if (editTimeline?.model.scenes.length) { editTimeline.togglePlay(); return; }
+    if (!sourceUrl || !Number.isFinite(source.duration)) return;
+    if (!source.paused) { source.pause(); paintStageBar(); return; }
+    if (source.currentTime >= source.duration - 0.01) source.currentTime = 0;
+    void source.play().then(paintStageBar).catch(() => showStatus("badAudio"));
   });
   stageBack.addEventListener("click", () => stageSeek(Math.max(0, stageNow() - 5)));
   stageForward.addEventListener("click", () => stageSeek(Math.min(sequenceEnd() || source.duration || 0, stageNow() + 5)));
@@ -630,6 +725,7 @@
     $("lyrics-status").textContent = "";
     $("stem-status").textContent = "";
     renderStems();
+    ignoreSongError = true;
     if (sourceUrl) URL.revokeObjectURL(sourceUrl);
     sourceUrl = undefined;
     peaks = undefined;
@@ -646,23 +742,131 @@
     try { $("lyrics-input").value = lyricKey ? localStorage.getItem(lyricKey) || "" : ""; } catch {}
     parseLyrics();
 
+    const token = ++songToken;
+    activeWav = null;
     if (file?.size > audioLimit) {
       $("song").value = "";
       showStatus("tooLarge");
+      ignoreSongError = false;
     } else if (file) {
-      sourceUrl = URL.createObjectURL(file);
-      source.src = sourceUrl;
-      showStatus("empty");
-      decoding = readWave(file, sourceUrl);
-    }
+      decoding = loadSong(file, token);
+    } else ignoreSongError = false;
     $("song-name").textContent = $("song").files[0]?.name || strings().none;
     updateForm();
   });
+  async function probeWav(file) {
+    if (!/\.wav$/i.test(file.name || "") && !/wav/i.test(file.type || "")) return null;
+    const slice = new Uint8Array(await file.slice(0, Math.min(file.size, 8 * 1024 * 1024)).arrayBuffer());
+    return wavFile.layout(slice, file.size);
+  }
+  async function wavPeaks(file, info, token) {
+    const peaksOut = new Float32Array(2400);
+    const framesPerBin = Math.max(1, info.frames / peaksOut.length);
+    const width = info.bits >> 3;
+    const chunkFrames = Math.max(1, Math.floor(262144 / info.block));
+    for (let frame = 0; frame < info.frames; frame += chunkFrames) {
+      if (token !== songToken) return;
+      const count = Math.min(chunkFrames, info.frames - frame);
+      const view = new DataView(await file.slice(info.dataOffset + frame * info.block, info.dataOffset + (frame + count) * info.block).arrayBuffer());
+      const channels = Math.min(info.channels, 2);
+      for (let i = 0; i < count; i++) {
+        let peak = 0;
+        for (let ch = 0; ch < channels; ch++) peak = Math.max(peak, Math.abs(wavFile.sample(view, i * info.block + ch * width, info) || 0));
+        const bin = Math.min(peaksOut.length - 1, Math.floor((frame + i) / framesPerBin));
+        peaksOut[bin] = Math.max(peaksOut[bin], peak / 32768);
+      }
+      await new Promise(resolve => setTimeout(resolve, 0));
+    }
+    if (token !== songToken) return;
+    const max = Math.max(...peaksOut);
+    if (max > 0) for (let i = 0; i < peaksOut.length; i++) peaksOut[i] /= max;
+    peaks = peaksOut;
+    showWaveStatus("");
+    drawWave();
+  }
+  async function convertedSong(file, info) {
+    const channels = Math.min(info.channels, 2);
+    const width = info.bits >> 3;
+    const parts = [wavFile.header(channels, info.rate, info.frames)];
+    const peaksOut = new Float32Array(2400);
+    const framesPerBin = Math.max(1, info.frames / peaksOut.length);
+    const chunkFrames = Math.max(1, Math.floor(262144 / Math.max(1, info.block)));
+    for (let frame = 0; frame < info.frames; frame += chunkFrames) {
+      const count = Math.min(chunkFrames, info.frames - frame);
+      const view = new DataView(await file.slice(info.dataOffset + frame * info.block, info.dataOffset + (frame + count) * info.block).arrayBuffer());
+      const pcm = new Uint8Array(count * channels * 2);
+      const dest = new DataView(pcm.buffer);
+      for (let i = 0; i < count; i++) {
+        let peak = 0;
+        for (let ch = 0; ch < channels; ch++) {
+          const value = wavFile.sample(view, i * info.block + ch * width, info);
+          if (value === null) throw Error("unsupported wav");
+          dest.setInt16((i * channels + ch) * 2, value, true);
+          peak = Math.max(peak, Math.abs(value));
+        }
+        const bin = Math.min(peaksOut.length - 1, Math.floor((frame + i) / framesPerBin));
+        peaksOut[bin] = Math.max(peaksOut[bin], peak / 32768);
+      }
+      parts.push(pcm);
+      await new Promise(resolve => setTimeout(resolve, 0));
+    }
+    const max = Math.max(...peaksOut);
+    if (max > 0) for (let i = 0; i < peaksOut.length; i++) peaksOut[i] /= max;
+    return { blob: new Blob(parts, { type: "audio/wav" }), peaks: peaksOut };
+  }
+  async function loadSong(file, token, force = false) {
+    ignoreSongError = true;
+    try {
+      const info = force ? activeWav : await probeWav(file);
+      if (token !== songToken) return;
+      activeWav = info;
+      if (info && (!info.playable || force)) {
+        showStatus("preparing");
+        const made = await convertedSong(file, info);
+        if (token !== songToken) return;
+        if (sourceUrl) URL.revokeObjectURL(sourceUrl);
+        sourceUrl = URL.createObjectURL(made.blob);
+        peaks = made.peaks;
+        activeWav = { ...info, playable: true, converted: true };
+        showWaveStatus("");
+        drawWave();
+      } else {
+        sourceUrl = URL.createObjectURL(file);
+        if (info) void wavPeaks(file, info, token);
+        else decoding = readWave(file, sourceUrl);
+      }
+      if (token !== songToken) return;
+      ignoreSongError = false;
+      source.src = sourceUrl;
+      source.preload = "auto";
+      showStatus("empty");
+      source.load();
+    } catch {
+      if (token === songToken) {
+        if (activeWav) activeWav = { ...activeWav, failed: true };
+        showStatus("badAudio");
+      }
+    } finally {
+      if (token === songToken) {
+        ignoreSongError = false;
+        decoding = undefined;
+        updateForm();
+      }
+    }
+  }
   source.addEventListener("loadedmetadata", () => {
     if (source.duration < duration) showStatus("tooShort");
     updateForm();
   });
+  source.addEventListener("durationchange", updateForm);
   source.addEventListener("error", () => {
+    if (ignoreSongError) return;
+    const file = $("song").files[0];
+    if (sourceUrl && file && activeWav && !activeWav.converted && !activeWav.failed) {
+      activeWav = { ...activeWav, playable: false };
+      decoding = loadSong(file, songToken, true);
+      return;
+    }
     if (sourceUrl) showStatus("badAudio");
     updateForm();
   });

@@ -21,18 +21,18 @@ def char_asset(aid="ada", images=None):
 
 
 class CharacterRefUnitTests(unittest.TestCase):
-    def test_new_sheet_plan_is_three_views(self):
+    def test_new_sheet_plan_is_one_view(self):
         views, _ = qwen_still.reference_view_plan("character")
-        self.assertEqual(len(views), 3)
-        self.assertEqual(look_sheets.view_count("character"), 3)
-        self.assertEqual([r for r, _ in character_refs.character_view_plan()], list(character_refs.VIEW_ROLES))
+        self.assertEqual(len(views), 1)
+        self.assertEqual(look_sheets.view_count("character"), 1)
+        self.assertEqual([r for r, _ in character_refs.character_view_plan()], ["front_full"])
 
-    def test_h3_image_builds_three_views(self):
+    def test_h3_image_builds_one_view(self):
         g = h3_image.build_reference_views(
             kind="character", notes="hoodie", style_line="realistic",
             source_image="src.png", seed=1, width=480, height=864,
         )
-        self.assertEqual(len([k for k in g if k.startswith("70_")]), 3)
+        self.assertEqual(len([k for k in g if k.startswith("70_")]), 1)
 
     def test_choose_face_front_back(self):
         self.assertEqual(
@@ -86,7 +86,7 @@ class CharacterRefUnitTests(unittest.TestCase):
             lambda f: True,
             shot={"structured": {"camera_framing": "close-up face", "visible_characters": "Ada"}},
         )
-        self.assertEqual(plan["ref_images"], ["ada_face.png", "road.png"])
+        self.assertEqual(plan["ref_images"], ["ada_front.png", "road.png"])
         self.assertTrue(plan["budget"]["ok"])
 
     def test_wide_shot_adds_the_face_still_without_replacing_the_body(self):
@@ -98,11 +98,10 @@ class CharacterRefUnitTests(unittest.TestCase):
             lambda f: True,
             shot={"structured": {"camera_framing": "full body wide shot"}},
         )
-        self.assertEqual(plan["ref_images"], ["ada_front.png", "ada_face.png"])
+        self.assertEqual(plan["ref_images"], ["ada_front.png"])
         text = asset_references.prompt("Ada walks.", plan["rows"], new_scene=True)
-        self.assertIn("FACIAL IDENTITY LOCK", text)
+        self.assertNotIn("ada_face.png", plan["ref_images"])
         self.assertIn("famous version", text)
-        self.assertIn("Do not display, animate or transition out of", text)
         self.assertTrue(text.startswith("SCENE FROM FRAME ZERO:"))
 
     def test_explicit_multi_files_preserved(self):
@@ -158,7 +157,6 @@ class CharacterRefLegacyAssetTests(unittest.TestCase):
         plan = asset_references.resolve("Move", bindings, lib, lambda f: True, continuation=True)
         self.assertEqual(plan["ref_images"], [
             "characters_0.png", "creatures_0.png", "locations_0.png",
-            "characters_2.png", "creatures_2.png",
         ])
         self.assertEqual({r["asset"]["id"] for r in plan["rows"]}, {"characters", "creatures", "locations"})
 

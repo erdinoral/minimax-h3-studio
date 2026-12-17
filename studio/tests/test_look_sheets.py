@@ -10,7 +10,7 @@ from lib.comfy import build_ref2va_prompt
 
 class LookSheetsTests(unittest.TestCase):
     def test_real_frame_batch_and_sheet_outputs_are_separate(self):
-        for kind, count in [('character', 5), ('vehicle', 4), ('location', 4)]:
+        for kind, count in [('character', 1), ('vehicle', 4), ('location', 4)]:
             graph = build_ref2va_prompt(text=look_sheets.prompt(kind), ref_image_names=['source.png'], silent_audio=True)
             look_sheets.add_nodes(graph, kind, 'test')
             self.assertEqual(graph['look_frames']['inputs']['saved_frame_count'], count)
@@ -32,7 +32,7 @@ class LookSheetsEndpointTests(unittest.IsolatedAsyncioTestCase):
     async def test_selected_views_attach_without_cropping_and_deleted_cards_stay_deleted(self):
         import server
         actor = {'id':'a', 'kind':'character', 'name':'Ada', 'source_ref':'source.png', 'images':[]}
-        outputs = [{'filename':f'view{i}.png'} for i in range(5)]
+        outputs = [{'filename':'view1.png'}]
         job = {'sheet_view_outputs':outputs, 'sheet_overview_outputs':[{'filename':'sheet.png'}]}
         async def download(filename, subfolder, kind, dest):
             dest.write_bytes(b'image')
@@ -42,7 +42,7 @@ class LookSheetsEndpointTests(unittest.IsolatedAsyncioTestCase):
             await server._attach_look_sheet_views(job, 'character', 'a')
         split.assert_not_called()
         fields = update.call_args.args[2]
-        self.assertEqual(len(fields['images']), 5)
+        self.assertEqual(len(fields['images']), 1)
         self.assertEqual(fields['source_ref'], 'source.png')
         self.assertTrue(job['sheet_attached'])
         with patch.object(server.cinema, 'load', return_value={}), patch.object(server.cinema, 'update_asset') as update:
@@ -52,8 +52,8 @@ class LookSheetsEndpointTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_manual_images_are_not_silently_discarded(self):
         import server
-        job = {'sheet_view_outputs':[{'filename':f'v{i}.png'} for i in range(5)]}
-        actor = {'id':'a', 'kind':'character', 'images':[{'file':'manual.png'}]}
+        job = {'sheet_view_outputs':[{'filename':'v1.png'}]}
+        actor = {'id':'a', 'kind':'character', 'images':[{'file':f'manual{i}.png'} for i in range(5)]}
         with patch.object(server.cinema, 'load', return_value={'characters':[actor]}), patch.object(server.comfy, 'download_view', AsyncMock()) as download:
             with self.assertRaisesRegex(ValueError, 'image slots'):
                 await server._attach_look_sheet_views(job, 'character', 'a')

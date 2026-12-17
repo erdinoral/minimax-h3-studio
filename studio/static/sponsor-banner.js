@@ -2,7 +2,7 @@
   const banner = document.getElementById("sponsor-banner");
   if (!banner) return;
   const text = banner.querySelector("span");
-  const defaults = ["Diamond204a", "Corey", "Jürgen"];
+  const defaults = ["Diamond204a", "Corey", "Jürgen", "Robert Schock", "John Carstarphen"];
   const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
   let names = defaults;
   let supportTurn = false;

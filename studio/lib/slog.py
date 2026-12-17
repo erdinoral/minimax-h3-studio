@@ -2,15 +2,37 @@
 from __future__ import annotations
 
 import logging
+import re
 import sys
 import traceback
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any, Optional
 
+# Pinokio aborts Start when a shell prints "error:" (case-insensitive).
+# Exception names such as ConnectError: match that rule and close Studio.
+_PINOKIO_ABORT = re.compile(r"error:", re.IGNORECASE)
+
+_LOG_FMT = "%(asctime)s | %(levelname)-5s | %(message)s"
+_LOG_DATE = "%Y-%m-%d %H:%M:%S"
 _LOG_DIR: Optional[Path] = None
 _READY = False
 _logger = logging.getLogger("h3.studio")
+
+
+def pinokio_safe(text: str) -> str:
+    """Rewrite the token Pinokio treats as a fatal shell event."""
+    return _PINOKIO_ABORT.sub(lambda match: match.group(0)[:-1] + ".", text)
+
+
+class _ConsoleFormatter(logging.Formatter):
+    def format(self, record: logging.LogRecord) -> str:
+        return pinokio_safe(super().format(record))
+
+
+class _ConsoleFilter(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        return not getattr(record, "h3_file_only", False)
 
 
 def setup(log_dir: Path, *, level: int = logging.INFO) -> Path:
@@ -27,10 +49,7 @@ def setup(log_dir: Path, *, level: int = logging.INFO) -> Path:
     _logger.handlers.clear()
     _logger.propagate = False
 
-    fmt = logging.Formatter(
-        fmt="%(asctime)s | %(levelname)-5s | %(message)s",
-        datefmt="%Y-%m-%d %H:%M:%S",
-    )
+    fmt = logging.Formatter(fmt=_LOG_FMT, datefmt=_LOG_DATE)
 
     main = RotatingFileHandler(
         log_dir / "studio.log",
@@ -56,7 +75,8 @@ def setup(log_dir: Path, *, level: int = logging.INFO) -> Path:
     err.setLevel(logging.WARNING)
 
     console = logging.StreamHandler(sys.stdout)
-    console.setFormatter(fmt)
+    console.setFormatter(_ConsoleFormatter(fmt=_LOG_FMT, datefmt=_LOG_DATE))
+    console.addFilter(_ConsoleFilter())
     console.setLevel(level)
 
     _logger.addHandler(main)
@@ -99,11 +119,14 @@ def error(msg: str, **ctx: Any) -> None:
 
 
 def exception(msg: str, exc: BaseException | None = None, **ctx: Any) -> None:
+    # console=False keeps the traceback in the log files and off the Pinokio terminal.
+    file_only = not bool(ctx.pop("console", True))
+    extra = {"h3_file_only": True} if file_only else None
     if exc is not None:
         tb = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
-        _logger.error("%s\n%s", _fmt(msg, **ctx), tb.rstrip())
+        _logger.error("%s\n%s", _fmt(msg, **ctx), tb.rstrip(), extra=extra)
     else:
-        _logger.exception(_fmt(msg, **ctx))
+        _logger.exception(_fmt(msg, **ctx), extra=extra)
 
 
 def job_line(job: dict, msg: str, **ctx: Any) -> str:

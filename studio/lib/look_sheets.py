@@ -15,7 +15,7 @@ def prompt(kind, notes="", style_line="", outfit=False):
         "vehicle": "the same vehicle's geometry, color, wheels and details",
         "location": "the same location's architecture, materials and spatial layout",
     }[kind]
-    views = ("front full body, back full body, face close-up"
+    views = ("front full body, face clearly visible"
              if kind in ("character", "creature") else
              "front, rear, right side, left side" if kind == "vehicle" else
              "wide establishing view, left viewpoint, right viewpoint, reverse viewpoint")

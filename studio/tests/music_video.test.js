@@ -186,3 +186,37 @@ test('player progress reflects real job state, including completion and failure'
   progress({ status: 'running', progress: 10 });
   assert.equal($('progress-track').parentElement.hidden, false);
 });
+
+test('24-bit and float wav become 16-bit audio the browser can play', () => {
+  const tools = readFunction('function musicWavTools', 'const $ = (id) => document.getElementById')();
+  function wav(format, bits, sampleBytes) {
+    const bytes = new Uint8Array(44 + sampleBytes.length);
+    const view = new DataView(bytes.buffer);
+    bytes.set([0x52, 0x49, 0x46, 0x46], 0);
+    view.setUint32(4, 36 + sampleBytes.length, true);
+    bytes.set([0x57, 0x41, 0x56, 0x45, 0x66, 0x6d, 0x74, 0x20], 8);
+    view.setUint32(16, 16, true);
+    view.setUint16(20, format, true);
+    view.setUint16(22, 1, true);
+    view.setUint32(24, 48000, true);
+    view.setUint32(28, 48000 * sampleBytes.length, true);
+    view.setUint16(32, sampleBytes.length, true);
+    view.setUint16(34, bits, true);
+    bytes.set([0x64, 0x61, 0x74, 0x61], 36);
+    view.setUint32(40, sampleBytes.length, true);
+    bytes.set(sampleBytes, 44);
+    return bytes;
+  }
+  const sixteen = wav(1, 16, Uint8Array.of(0x34, 0x12));
+  assert.equal(tools.layout(sixteen).playable, true);
+  assert.equal(tools.pcm16(sixteen), sixteen);
+  const wide = wav(1, 24, Uint8Array.of(0xff, 0xff, 0x7f));
+  assert.equal(tools.layout(wide).playable, false);
+  const playable = tools.pcm16(wide);
+  assert.equal(tools.layout(playable).bits, 16);
+  assert.equal(tools.layout(playable).playable, true);
+  assert.equal(new DataView(playable.buffer, playable.byteOffset, playable.byteLength).getInt16(44, true), 32767);
+  const quiet = wav(3, 32, new Uint8Array(4));
+  new DataView(quiet.buffer).setFloat32(44, -1, true);
+  assert.equal(new DataView(tools.pcm16(quiet).buffer).getInt16(44, true), -32768);
+});

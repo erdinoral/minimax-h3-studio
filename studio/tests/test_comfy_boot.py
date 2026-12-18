@@ -1,11 +1,121 @@
+import sys
+import tempfile
 import unittest
 from pathlib import Path
+import importlib.util
+
+
+def _load_comfy_boot():
+    path = Path(__file__).resolve().parents[2] / "comfy_boot.py"
+    spec = importlib.util.spec_from_file_location("comfy_boot", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 class ComfyBootPathTests(unittest.TestCase):
-    def test_app_stays_ahead_of_studio_so_comfy_imports_its_own_server(self):
+    def test_boot_does_not_put_studio_on_sys_path(self):
         text = (Path(__file__).resolve().parents[2] / "comfy_boot.py").read_text(encoding="utf-8")
-        studio = text.index('sys.path.insert(0, str(app_dir.parent / "studio"))')
-        app = text.index("sys.path.insert(0, str(app_dir))")
-        # insert(0) puts the last call at the front. App must be inserted after Studio.
-        self.assertLess(studio, app)
+        self.assertNotIn('sys.path.insert(0, str(app_dir.parent / "studio"))', text)
+        self.assertNotIn('sys.path.insert(0, str(root / "studio"))', text)
+        self.assertIn("prefer_comfy_server", text)
+        self.assertIn("load_accelerator_setup", text)
+
+    def test_repo_root_has_no_server_py_shadow(self):
+        root = Path(__file__).resolve().parents[2]
+        self.assertFalse((root / "server.py").exists(), "root server.py shadows Comfy PromptServer")
+
+
+class ComfyBootPreferServerTests(unittest.TestCase):
+    def test_drops_cached_empty_or_studio_server(self):
+        boot = _load_comfy_boot()
+        with tempfile.TemporaryDirectory() as tmp:
+            app = Path(tmp) / "app"
+            app.mkdir()
+            comfy_server = app / "server.py"
+            comfy_server.write_text("class PromptServer:\n    pass\n", encoding="utf-8")
+            fake = type(sys)("server")
+            fake.__file__ = str(Path(tmp) / "server.py")
+            sys.modules["server"] = fake
+            try:
+                boot.prefer_comfy_server(app)
+                self.assertNotIn("server", sys.modules)
+                self.assertEqual(sys.path[0], str(app.resolve()))
+            finally:
+                sys.modules.pop("server", None)
+
+    def test_keeps_comfy_server_cache(self):
+        boot = _load_comfy_boot()
+        with tempfile.TemporaryDirectory() as tmp:
+            app = Path(tmp) / "app"
+            app.mkdir()
+            (app / "server.py").write_text("class PromptServer:\n    pass\n", encoding="utf-8")
+            good = type(sys)("server")
+            good.__file__ = str(app / "server.py")
+            good.PromptServer = object
+            sys.modules["server"] = good
+            try:
+                boot.prefer_comfy_server(app)
+                self.assertIs(sys.modules["server"], good)
+            finally:
+                sys.modules.pop("server", None)
+
+
+class ComfyBootManagerSkipTests(unittest.TestCase):
+    def test_manager_is_renamed_not_deleted_and_restored(self):
+        boot = _load_comfy_boot()
+        with tempfile.TemporaryDirectory() as tmp:
+            custom = Path(tmp) / "custom_nodes"
+            manager = custom / boot.MANAGER_NAME
+            manager.mkdir(parents=True)
+            (manager / "__init__.py").write_text("# manager", encoding="utf-8")
+            disabled = boot.disable_manager_for_session(custom)
+            self.assertIsNotNone(disabled)
+            self.assertFalse(manager.exists())
+            self.assertTrue(disabled.is_dir())
+            self.assertTrue((disabled / "__init__.py").is_file())
+            boot.restore_manager(disabled)
+            self.assertTrue(manager.is_dir())
+            self.assertFalse(disabled.exists())
+            self.assertTrue((manager / "__init__.py").is_file())
+
+    def test_already_disabled_manager_is_kept_and_restorable(self):
+        boot = _load_comfy_boot()
+        with tempfile.TemporaryDirectory() as tmp:
+            custom = Path(tmp) / "custom_nodes"
+            disabled = custom / boot.MANAGER_DISABLED
+            disabled.mkdir(parents=True)
+            (disabled / "prestartup_script.py").write_text("pass", encoding="utf-8")
+            path = boot.disable_manager_for_session(custom)
+            self.assertEqual(path, disabled)
+            self.assertTrue(disabled.is_dir())
+            boot.restore_manager(path)
+            self.assertTrue((custom / boot.MANAGER_NAME).is_dir())
+            self.assertFalse(disabled.exists())
+
+    def test_missing_manager_is_a_noop(self):
+        boot = _load_comfy_boot()
+        with tempfile.TemporaryDirectory() as tmp:
+            custom = Path(tmp) / "custom_nodes"
+            custom.mkdir()
+            self.assertIsNone(boot.disable_manager_for_session(custom))
+            boot.restore_manager(None)
+
+
+class StudioStartupDeferTests(unittest.TestCase):
+    def test_startup_schedules_housekeeping_in_background(self):
+        source = (Path(__file__).resolve().parents[1] / "server.py").read_text(encoding="utf-8")
+        self.assertIn("async def _startup_housekeeping", source)
+        self.assertIn('asyncio.create_task(_startup_housekeeping(), name="h3-startup-housekeeping")', source)
+        critical = source.split("async def startup()", 1)[1].split("@app.on_event(\"shutdown\")", 1)[0]
+        self.assertNotIn("_archive_job_to_gallery", critical)
+        self.assertNotIn("_sweep_orphaned_media()", critical)
+        self.assertNotIn("await llm.probe()", critical)
+        house = source.split("async def _startup_housekeeping", 1)[1].split("@app.on_event(\"startup\")", 1)[0]
+        self.assertIn("_archive_job_to_gallery", house)
+        self.assertIn("_sweep_orphaned_media()", house)
+        self.assertIn("await llm.probe()", house)
+
+
+if __name__ == "__main__":
+    unittest.main()

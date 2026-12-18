@@ -4,7 +4,7 @@ Optional H3 tools: [LightVAE decoder, ColorAnchor, Spectrum and Meridian prerequ
 
 ## Update #5
 
-After Update #4, Comfy could fail at start with `module 'server' has no attribute 'PromptServer'`. That was Studio's `server.py` being imported instead of Comfy's. The boot path order is fixed so Comfy's own server module loads first.
+After Update #4, Comfy could fail at start with `module 'server' has no attribute 'PromptServer'`. That was another `server.py` (Studio, or an empty file at the launcher root) being imported instead of Comfy's. Boot no longer puts Studio on Comfy's import path, clears a wrong cached `server` module, and the empty root shim is removed.
 
 Update through Pinokio, then stop and start Studio so Comfy boots again.
 

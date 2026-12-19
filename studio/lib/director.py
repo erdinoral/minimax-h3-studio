@@ -55,6 +55,7 @@ ALLOWED_PURPOSES = (
     "short_film",
     "music_video",
     "ad",
+    "product_demo",
     "trailer",
     "social",
     "documentary",
@@ -96,6 +97,29 @@ def style_craft_line(style: Any) -> str:
     return VISUAL_STYLES.get(key, VISUAL_STYLES["realistic"])
 
 
+def purpose_direction_line(purpose: Any) -> str:
+    """Short FAZ B lock for cinematic, ad, and product-demo purposes."""
+    key = normalize_purpose(purpose) if purpose else ""
+    lines = {
+        "short_film": (
+            "purpose craft: open on a specific action or withheld fact; "
+            "each cut delivers a new fact, reaction, or changed place; "
+            "hold the end frame. Follow ad-direction cinematic pacing."
+        ),
+        "ad": (
+            "purpose craft: one claim, product visible in the first two seconds, "
+            "one connected use, held result. No invented brand, price, or claim. "
+            "Diegetic contact sound only. Follow ad-direction.md."
+        ),
+        "product_demo": (
+            "purpose craft: product leads; recognize, start state, one operation, "
+            "held result. One task per shot. Lock shape and color from the reference. "
+            "Follow ad-direction.md."
+        ),
+    }
+    return lines.get(key, "")
+
+
 def normalize_purpose(value: Any = None, raw: str = "") -> str:
     v = str(value or "").lower().strip().replace("-", "_")
     if v in ALLOWED_PURPOSES:
@@ -110,7 +134,10 @@ def normalize_purpose(value: Any = None, raw: str = "") -> str:
         ("intro", ("açılış",)),
         ("outro", ("kapanış", "jenerik")),
         ("trailer", ("fragman",)),
-        ("ad", ("reklam",)),
+        ("product_demo", ("product_demo", "product demo", "ürün demo", "urun demo", "ürün demosu",
+                          "urun demosu", "démo produit", "demo de producto", "produktdemo",
+                          "demo produktu")),
+        ("ad", ("reklam", "advert", "commercial")),
         ("social", ("sosyal", "reels")),
         ("short_film", ("kısa film", "short_film")),
     )
@@ -2219,7 +2246,7 @@ def opening_message(lang: Any = None) -> str:
             "→ then each shot is written as a full **cinematic SCENE** one by one "
             "(character card, micro-action, camera — not keyword soup).\n"
             "**music video** = silent picture + song mux at the end.\n"
-            "Type: short film / ad / trailer / social / documentary / how it works / handmade / intro / outro.\n"
+            "Type: short film / ad / product demo / trailer / social / documentary / how it works / handmade / intro / outro.\n"
             "Look: realistic, anime, disney, game, 3D CGI, comic, illustration, oil paint, clay, found footage.\n"
             "Give duration + story + character/location; say when the idea is locked.\n"
             "The **Plan** tab lets you read and edit every shot.\n\n"
@@ -2232,7 +2259,7 @@ def opening_message(lang: Any = None) -> str:
         "→ sonra her shot’u **tek tek** sinematik SCENE olarak yazarım "
         "(karakter kartı, mikro eylem, kamera — keyword soup yok).\n"
         "**müzik klibi** = sessiz görüntü + finalde şarkı mux.\n"
-        "Tür: kısa film / reklam / trailer / sosyal / belgesel / nasıl çalışır / el yapımı / intro / outro.\n"
+        "Tür: kısa film / reklam / ürün demosu / trailer / sosyal / belgesel / nasıl çalışır / el yapımı / intro / outro.\n"
         "Tarz: gerçekçi, anime, disney, oyun, 3D CGI, çizgi roman, illüstrasyon, yağlı boya, kil, found footage.\n"
         "Süre + hikâye + karakter/lokasyon ver; “tamam / N shot / fikrimiz bu” de.\n"
         "**Plan** sekmesinde tüm shot metinlerini görüp düzenleyebilirsin.\n\n"
@@ -2358,6 +2385,9 @@ def format_project_bible(brief: dict[str, Any]) -> str:
                 lines.append(f"- {loc}")
     else:
         lines.append("- (derive from logline; keep identical)")
+    purpose_line = purpose_direction_line(brief.get("purpose"))
+    if purpose_line:
+        lines.append(purpose_line)
     return "\n".join(lines)
 
 

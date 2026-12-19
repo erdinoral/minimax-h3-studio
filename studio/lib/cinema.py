@@ -129,7 +129,8 @@ SETUP_HINTS: dict[str, dict[str, str]] = {
     "purpose": {
         "short_film": "narrative short-film pacing and blocking",
         "music_video": "music-video performance energy, rhythmic visual beats, lip-sync-ready framing",
-        "ad": "advertising-spot pacing, product-clear hero shots",
+        "ad": "advertising-spot pacing, product visible in the first seconds, one connected use, held product-clear result",
+        "product_demo": "product-demo pacing, recognize the product, one operation, held changed state, product leads the frame",
         "trailer": "trailer pacing, hook shots, escalating energy",
         "social": "social-clip pacing, punchy short-form framing",
         "documentary": "documentary observational pacing",

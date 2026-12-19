@@ -2,6 +2,8 @@
 
 Read this before planning a cinematic short, an advertisement, or a product demonstration in Director, Scene, or Cinema. Shot language still follows [cinematography.md](cinematography.md) and [shot-coverage.md](shot-coverage.md). When [film-direction.md](film-direction.md) is present, use it for performance, reveal timing, and continuous versus cut staging. This file chooses what the seconds are for. It does not add Studio fields, authorize a render, or replace the H3 prompt guide.
 
+This file is for an assistant that can open local files. The in-app Director and Cinema planner do not open it. Their short rules for `ad`, `product_demo`, and `short_film` are written in `studio/prompts/director_system.md` and in the Cinema planner system text.
+
 These rules were adapted for MiniMax H3 from motion-design practice: start in action, prove one claim with one connected example, cut on a visible change, and hold the result long enough to read. H3 generates picture and local sound. It does not typeset, composite layers, or mix a score. On-screen words, logos, and CTA cards stay short, quoted, and checked after the render. If exact lettering is required, plan a later Labels or edit pass.
 
 Use the duration, clip length, and purpose the user or Studio already chose. A 15-second suggestion is only a starting point when the user gave no duration.

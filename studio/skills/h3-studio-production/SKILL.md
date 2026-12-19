@@ -11,7 +11,7 @@ Turn a video brief into a reviewable production plan and, when requested, execut
 
 - Before film/storyboard/shot-list planning, read the decision workflow and final checklist in [Cinematography](references/cinematography.md), then only the relevant technique sections. It covers framing, lenses, movement, coverage, lighting, editing and their AI translation.
 - Before a camera angle, more than one setup, or a shot list, read [shot coverage](references/shot-coverage.md). Use the same five lines in a normal prompt and, when Continuum is on, in each section.
-- For a cinematic short, an advertisement, or a product demonstration, read [ad direction](references/ad-direction.md) before the shot list.
+- For a cinematic short, an advertisement, or a product demonstration, read [ad direction](references/ad-direction.md) before the shot list. The in-app Director already carries the short form of those rules in `studio/prompts/director_system.md`.
 
 - Start with [Studio workspace routing](references/workspaces.md) when choosing Scene, Director, Motion, H3 Image, Music Video or Sprites.
 - For this installation's preferences and common failures, read [local production decisions](references/local-profile.md). These are project conventions, not universal model requirements.

@@ -29,16 +29,23 @@ class AdDirectionTests(unittest.TestCase):
         self.assertIn("held", cinema.SETUP_HINTS["purpose"]["ad"])
         prompt = (ROOT / "prompts" / "director_system.md").read_text(encoding="utf-8")
         self.assertIn("`product_demo`", prompt)
-        self.assertIn("ad-direction.md", prompt)
+        self.assertIn("sesi kapalı izleyen", prompt)
+        self.assertIn("gerçek bir kullanım", prompt)
+        self.assertIn("dokunulacak parça", prompt)
+        self.assertNotIn("ad-direction.md", prompt)
+        self.assertNotIn("craft-process.md", prompt)
         guide = (SKILLS / "h3-studio-production" / "references" / "ad-direction.md").read_text(encoding="utf-8")
         self.assertIn("first two seconds", guide)
         self.assertIn("Product demonstration", guide)
+        self.assertIn("do not open it", guide)
         self.assertNotIn("Remotion", guide)
 
     def test_bible_carries_the_purpose(self):
         bible = format_project_bible({"purpose": "ad", "visualStyle": "realistic", "logline": "A kettle"})
         self.assertIn("one connected use", bible)
-        self.assertIn("held result", purpose_direction_line("product_demo"))
+        self.assertIn("muted viewer", purpose_direction_line("ad"))
+        self.assertNotIn("ad-direction.md", purpose_direction_line("ad"))
+        self.assertIn("held changed state", purpose_direction_line("product_demo"))
         self.assertEqual(purpose_direction_line(""), "")
 
     def test_schema_and_ui_expose_product_demo(self):
@@ -62,8 +69,20 @@ class AdDirectionTests(unittest.TestCase):
         }
         messages = planner.planning_messages(current, {}, "show the kettle pouring", 3, 5, "tr")
         system = messages[0]["content"]
-        self.assertIn("ad-direction.md", system)
+        self.assertNotIn("ad-direction.md", system)
         self.assertIn("Product demo", system)
+        self.assertIn("part the user will touch", system)
+        handmade = planner.planning_messages(
+            {**current, "setup": {"purpose": "handmade"}},
+            {},
+            "shape a clay cup",
+            3,
+            5,
+            "tr",
+        )[0]["content"]
+        self.assertNotIn("craft-process.md", handmade)
+        self.assertIn("true raw material", handmade)
+        self.assertIn("do not drop a stage", handmade)
 
 
 if __name__ == "__main__":

@@ -2,6 +2,8 @@
 
 Read this before planning or prompting a handmade, workshop, tezgâh, or hands-only making video in Director, Scene, or Cinema. It is the general rule for this kind of video. Subject ideas stay in [ideas.md](ideas.md). Shot language still follows [cinematography.md](cinematography.md) and the H3 prompt guide.
 
+This file is for an assistant that can open local files. The in-app Director and Cinema planner do not open it. Their short handmade rules are written in `studio/prompts/director_system.md` and in the Cinema planner system text.
+
 Use the duration, clip length, and purpose the user or Studio already chose. Do not invent a fixed package, an intake menu, or a mandatory overhead-only template. These rules do not authorize a render, a cancellation, or a restart.
 
 ## What the video is

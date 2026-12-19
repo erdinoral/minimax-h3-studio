@@ -6515,6 +6515,26 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
     }
   }
 
+  function paintPlayerFullscreen() {
+    const button = $("btn-player-fullscreen");
+    const stage = $("player-stage");
+    if (!button || !stage) return;
+    const open = document.fullscreenElement === stage;
+    const label = window.t?.(open ? "motion.exitFullscreen" : "motion.fullscreen") || (open ? "Küçült" : "Tam ekran");
+    button.textContent = label;
+    button.title = label;
+    button.setAttribute("aria-label", label);
+    button.setAttribute("aria-pressed", String(open));
+    button.disabled = !stage.classList.contains("has-video");
+  }
+
+  async function togglePlayerFullscreen() {
+    const stage = $("player-stage");
+    if (!stage?.classList.contains("has-video")) return;
+    if (document.fullscreenElement === stage) await document.exitFullscreen?.();
+    else await stage.requestFullscreen?.();
+  }
+
   function clearPlayer(opts) {
     const quiet = !!(opts && opts.quiet);
     const player = $("player");
@@ -6528,6 +6548,8 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
     stage?.classList.remove("has-video");
     $("btn-player-close")?.classList.add("hidden");
     $("btn-player-delete")?.classList.add("hidden");
+    if (document.fullscreenElement === stage) void document.exitFullscreen?.();
+    paintPlayerFullscreen();
     $("btn-reproduce")?.classList.add("hidden");
     $("btn-player-next")?.classList.add("hidden");
     $("btn-player-prev")?.classList.add("hidden");
@@ -6569,6 +6591,7 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
     stage?.classList.add("has-video");
     $("btn-player-close")?.classList.remove("hidden");
     $("btn-player-delete")?.classList.remove("hidden");
+    paintPlayerFullscreen();
     const playUrl = url.split("?")[0];
     player.src = playUrl + (playUrl.includes("?") ? "&" : "?") + "t=" + Date.now();
     if (autoplay) void player.play().catch((error) => {
@@ -13370,6 +13393,11 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
   });
   $("btn-player-next")?.addEventListener("click", () => void navigatePlayerVideo("next"));
   $("btn-player-prev")?.addEventListener("click", () => void navigatePlayerVideo("previous"));
+  $("btn-player-fullscreen")?.addEventListener("click", () => { void togglePlayerFullscreen(); });
+  $("player")?.addEventListener("dblclick", () => { void togglePlayerFullscreen(); });
+  document.addEventListener("fullscreenchange", paintPlayerFullscreen);
+  document.addEventListener("h3-lang", paintPlayerFullscreen);
+  paintPlayerFullscreen();
   $("btn-open-prompt")?.addEventListener("click", () => openPromptView());
   $("btn-clip-prompt-close")?.addEventListener("click", () => closePromptView());
   $("view-clip-prompt")?.addEventListener("click", (e) => {

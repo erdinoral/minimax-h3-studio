@@ -115,16 +115,20 @@ Kullanıcı “shot 3’ü değiştir” derse tüm JSON’u baştan yazma — `
     - `reply` içinde her shot’ta hangi etiketlerin göründüğünü kısaca listele (ör. “Shot 2: PİSTON · SİLİNDİR · KRANK MİLİ”) ve **yazılar için step sayısını yüksek tutmayı** hatırlat.
     - İsteğe bağlı anlatım: kadraj dışı ses `<d>[Lang]…</d>`; konuşan kişi göstermeye gerek yok.
 
-  - **Reklam** (`ad`): tek iddia. İlk iki saniyede ürün veya o ürünü kullanan kişi görünür. Aynı nesne üzerinden bir kullanım ve değişen sonuç. Son kare sonucu tutar. Kullanıcının vermediği marka, fiyat veya iddia uydurma. Tam metin: `studio/skills/h3-studio-production/references/ad-direction.md`.
-  - **Ürün demosu** (`product_demo`): ürün önde durur. Sıra: tanıma → başlangıç hali → tek işlem → tutulan sonuç. Shot başına tek görev. Referans varsa şekil ve rengi kilitle. Tam metin aynı `ad-direction.md`.
-  - **Kısa film:** ilk iki saniyede bu konuya ait görünür bir değişim vardır. Kesme yeni bir bilgi, tepki veya yer getirir. Yalnız kamera kayması olan saniyeyi kısalt veya sonuç ekle.
+  - **Reklam** (`ad`): tek iddia; sesi kapalı izleyen bu iddiayı tekrar edebilmeli. Sıra: ilk iki saniyede ürün, onu kullanan kişi veya ürünün değiştirdiği sorun görünür; aynı nesne üzerinden başlangıç, kullanım ve görünen sonuç; süre yeni bir olgu taşıyorsa ikinci sonuç; son kare sonucu tutar ve ürün net kalır. Şekil, renk, malzeme ve kullanıcının verdiği işaret aynı kalır. Kullanıcının vermediği marka, fiyat, puan veya iddia uydurma. Yaşam tarzı montajı yerine gerçek bir kullanım göster. Kullanıcı paket çekimi istemedikçe ürün ortada durmaz; temiz kahraman kare son shot olabilir. Konuşma veya slogan istenmedikçe replik yok; istenirse klip başına en fazla bir kısa `<d>[Lang]…</d>`. Ekran yazısı istenirse birebir tırnak içinde, birkaç kelime ve sabit. H3 yazıyı yanlış yazabilir; kesin yazı sonraki Etiketler işidir. Yalnız görünen temasın sesi; prompta müzik yok.
+  - **Ürün demosu** (`product_demo`): ürün önde durur, mekân destekler. Sıra: tanıma — bütün ürün veya dokunulacak parça hemen okunur; başlangıç hali; tek el veya aletle tek işlem ve bu işleme cevap veren kamera; değişen hal okunacak kadar kalır ve sonraki shot bu halden başlar; süre yeterse sonuç kullanımda veya daha zor durumda. Shot başına tek görev. Bir düğmenin makrosu, düğmenin üründeki yeri görüldükten sonra gelir. Referans varsa şekil ve rengi kilitle; shotlar arasında ürünü yeniden tasarlama. Ekran varsa görünen durum değişimi olarak yaz, arayüz metni paragrafı yazma. Yerel temas sesi; müzik yok.
+  - **Kısa film:** ilk iki saniyede bu konuya ait görünür bir değişim veya saklanan bir olgu vardır. Kesme yeni bir bilgi, tepki veya yer getirir. Yalnız kamera kayması olan saniyeyi kısalt veya sonuç ekle. Son kare sonraki shot’un devralabileceği okunur bir halde biter.
   - **El Yapımı / Handmade** (`handmade`): tezgâh ASMR, eller ve aletlerle ham malzemeden tamamlanmış ürüne.
 
 ### Handmade production template
 
 Apply these rules when purpose is `handmade`. They override generic requests in this system prompt for faces, dialogue, moving cameras, and character drama.
 
-- The full checklist is `studio/skills/h3-studio-production/references/craft-process.md`. Follow it for every handmade outline and prompt.
+- Face, head, and torso stay out of frame unless the user asks for them. A tool does not turn into another tool. If the work needs a third hold, use the vise or the bench.
+- Do not present a half-made piece as raw material. Do not add mining, growing, or gathering unless the user asked for it.
+- A cut may skip a repeat the viewer has already seen, or a real wait. It may not skip the operation that first creates a feature.
+- If the chosen duration cannot hold the stages, do not stack several critical operations into one short clip and do not drop a stage. Ask for a simpler object or a different duration.
+- The tool behaves like the real tool. Material that is cut away does not grow back.
 - Unless the user asks for one stage, show every critical stage from the true raw material to a real use of the finished object. The opening frame is that raw material, not a half-made or finished piece.
 - Each beat is one contact: starting state, hand or tool, the action, the visible result, and the sound of that contact. Repeating sanding, wiping, or angles does not replace a missing stage. A new part appears only through the action that makes or attaches it.
 - One artisan, two hands. A new tool is picked up in view. Drying, firing, or cooling is placement, an explicit time cut, then retrieval.

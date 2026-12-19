@@ -90,27 +90,44 @@ def planning_messages(current, template, story, count, clip, ui_lang, guidance="
     purpose = context["setup"].get("purpose")
     if purpose in ("ad", "product_demo", "short_film"):
         system += (
-            "\nFollow studio/skills/h3-studio-production/references/ad-direction.md. "
-            "Open on a visible change that belongs to this subject. One main event per section. "
+            "\nOpen on a visible change that belongs to this subject. One main event per section. "
             "Hold the result. Local contact sound only; no score in the prompt."
         )
         if purpose == "ad":
             system += (
-                " Ad: one claim, product visible in the first two seconds, one connected use, "
-                "held product-clear ending. Do not invent a brand, price, or claim."
+                " Ad: one claim a muted viewer can repeat. Product, the person using it, or the "
+                "problem it changes is visible in the first two seconds. One connected use on the "
+                "same object: start state, action, visible result. A second consequence only if the "
+                "duration carries a new fact. End on a held, product-clear frame. Keep shape, color, "
+                "material, and any mark the user supplied. Do not invent a brand, price, rating, or "
+                "claim. Prefer a real use over a montage. Place the product off-center unless a pack "
+                "shot was asked. At most one short spoken line, and only if speech or a tagline was "
+                "asked. On-screen words, if asked, are quoted exactly, short, and held still."
             )
         elif purpose == "product_demo":
             system += (
-                " Product demo: the product leads. Show recognize, start state, one operation, "
-                "and the held changed state. Keep shape and color from the reference."
+                " Product demo: the product leads. Show the whole product or the part the user will "
+                "touch, then the start state, one operation by one hand or tool, and the held changed "
+                "state the next section starts from. One task per section. A macro follows a view where "
+                "that part's place on the product was already clear. Keep shape and color from the "
+                "reference; do not redesign the product. Describe screen content as a visible state "
+                "change, not a paragraph of UI copy."
+            )
+        else:
+            system += (
+                " Short film: open on a specific action or a withheld fact. Each cut delivers a new "
+                "fact, a reaction, or a changed place. End the section on a readable state the next "
+                "section can inherit."
             )
     if context["setup"].get("purpose") == "handmade":
         system += (
-            "\nHandmade ASMR. Follow studio/skills/h3-studio-production/references/craft-process.md. "
-            "Open on the true raw material, not a finished piece. One adult pair of hands, "
-            "the same bench and light, one contact per section, and every critical stage through "
-            "to a real use of the finished object. A new angle is a new shot. Dialogue stays empty; "
-            "sound is only the visible contact."
+            "\nHandmade ASMR. Open on the true raw material, not a half-made or finished piece. "
+            "One adult pair of hands, the same bench and light, one contact per section, and every "
+            "critical stage through to a real use of the finished object. Face, head, and torso stay "
+            "out of frame unless asked. A tool does not become another tool. A cut may skip a seen "
+            "repeat or a real wait, not the operation that first creates a feature. If the duration "
+            "cannot hold the stages, do not stack them into one short section and do not drop a stage. "
+            "A new angle is a new shot. Dialogue stays empty; sound is only the visible contact."
         )
     if context["audio_policy"] == "silent" or context["setup"].get("purpose") == "music_video":
         system += "\nSilent production: dialogue and audio must be empty; music=N/A."

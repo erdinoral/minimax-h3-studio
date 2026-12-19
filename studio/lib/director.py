@@ -104,17 +104,24 @@ def purpose_direction_line(purpose: Any) -> str:
         "short_film": (
             "purpose craft: open on a specific action or withheld fact; "
             "each cut delivers a new fact, reaction, or changed place; "
-            "hold the end frame. Follow ad-direction cinematic pacing."
+            "hold the end frame in a readable state the next shot can inherit."
         ),
         "ad": (
-            "purpose craft: one claim, product visible in the first two seconds, "
-            "one connected use, held result. No invented brand, price, or claim. "
-            "Diegetic contact sound only. Follow ad-direction.md."
+            "purpose craft: one claim a muted viewer can repeat; product, user, or "
+            "the problem it changes visible in the first two seconds; one connected use "
+            "on the same object; held product-clear result. Keep shape, color, and material. "
+            "No invented brand, price, rating, or claim. Real use over a montage. "
+            "Product off-center unless a pack shot was asked. At most one short spoken line, "
+            "and only if speech or a tagline was asked. On-screen words, if asked, are quoted, "
+            "short, and held still. Diegetic contact sound only; no score."
         ),
         "product_demo": (
             "purpose craft: product leads; recognize, start state, one operation, "
-            "held result. One task per shot. Lock shape and color from the reference. "
-            "Follow ad-direction.md."
+            "held changed state the next shot starts from. One task per shot. "
+            "A macro follows a view where that part's place was already clear. "
+            "Lock shape and color from the reference; do not redesign the product. "
+            "Screen content is a visible state change, not a paragraph of UI copy. "
+            "Local contact sound only; no score."
         ),
     }
     return lines.get(key, "")

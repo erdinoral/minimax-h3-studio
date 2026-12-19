@@ -4375,8 +4375,9 @@
   ];
 
   // fr/es/de live in /static/i18n/<lang>.json and load on demand; missing keys fall back to English.
-  const LANGS = ["en", "tr", "fr", "es", "de"];
-  const PACK_VERSION = "8";
+  // fr/es/de/pl live in /static/i18n/<lang>.json and load on demand; missing keys fall back to English.
+  const LANGS = ["en", "tr", "fr", "es", "de", "pl"];
+  const PACK_VERSION = "9";
 
   function pickLang(value) {
     const s = String(value || "").toLowerCase();

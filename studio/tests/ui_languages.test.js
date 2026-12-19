@@ -24,9 +24,9 @@ function boot({ stored = null, browser = [] } = {}) {
 
 const holes = (s) => (String(s).match(/\{\w+\}/g) || []).sort().join(",");
 
-test("French, Spanish and German packs cover every English key with the same placeholders", () => {
+test("French, Spanish, German and Polish packs cover every English key with the same placeholders", () => {
   const { en } = boot().window.H3_I18N;
-  for (const lang of ["fr", "es", "de"]) {
+  for (const lang of ["fr", "es", "de", "pl"]) {
     const pack = JSON.parse(fs.readFileSync(path.join(STATIC, "i18n", `${lang}.json`), "utf8"));
     assert.deepEqual(Object.keys(pack).sort(), Object.keys(en).sort(), lang);
     for (const [key, value] of Object.entries(en)) assert.equal(holes(pack[key]), holes(value), `${lang}: ${key}`);
@@ -99,7 +99,7 @@ test("language menu opens from the toggle and closes after a choice or an outsid
 
 test("every language has a switch chip and inline checks treat non-Turkish as English", () => {
   const html = fs.readFileSync(path.join(STATIC, "index.html"), "utf8");
-  for (const lang of ["en", "tr", "fr", "es", "de"]) assert.match(html, new RegExp(`data-lang="${lang}"`));
+  for (const lang of ["en", "tr", "fr", "es", "de", "pl"]) assert.match(html, new RegExp(`data-lang="${lang}"`));
   for (const file of fs.readdirSync(STATIC).filter((f) => f.endsWith(".js"))) {
     const code = fs.readFileSync(path.join(STATIC, file), "utf8");
     assert.doesNotMatch(code, /(h3Lang\?\.\(\)|h3Lang\(\)|uiLang\(\)|documentElement\.lang)\s*[!=]==\s*["']en["']/, file);

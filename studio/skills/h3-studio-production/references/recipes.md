@@ -2,6 +2,10 @@
 
 Recipes capture creative intent and review criteria, not universally successful prompts or fixed render presets. Select only the recipe relevant to the current brief.
 
+## Ads, product demos, and cinematic pacing
+
+Before an advertisement, a product demonstration, or a cinematic short, read [ad direction](ad-direction.md). Open on a subject-specific change, prove one action, and hold the result. Do not invent claims, prices, or brand names.
+
 ## Workshop and handmade
 
 Hands-only making videos follow [craft process](craft-process.md). Read that file before Director, Scene, or Cinema work for this kind of video. Do not use the old desktop pack's intake menu or its fixed 15-second overhead template.

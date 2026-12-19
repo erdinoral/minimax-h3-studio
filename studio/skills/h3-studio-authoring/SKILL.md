@@ -11,13 +11,15 @@ For local production, reference preparation or evaluation, use the [H3 Studio pr
 
 - For Cinema imports, use the [standard JSON template](../../schemas/h3-cinema-v1.example.json) or [seamless JSON template](../../schemas/h3-cinema-seamless-v1.example.json). Follow that template's section and mode contract. Remove its authoring instructions and input placeholders from the final JSON.
 - For Director chat, use the [Director brief contract](../../prompts/director_system.md). For Scene Continuum, write one finished English prompt per card and preserve their order.
+- For `ad`, `product_demo`, or cinematic pacing, read [ad direction](../h3-studio-production/references/ad-direction.md) before the shot list.
 - Set the production purpose and render settings in Studio. The portable templates describe creative content. Use model-specific prompt structure from the [bundled MiniMax H3 guide](../../prompts/h3_skill/SKILL.md).
 
 ## Production purposes
 
 - `short_film` builds a story through visible action, reactions and consequences.
 - `music_video` plans visuals against the song structure and follows Studio's audio policy.
-- `ad` gives the product a clear introduction, demonstration and final view.
+- `ad` gives the product a clear introduction, one connected use and a held final view. Read [ad direction](../h3-studio-production/references/ad-direction.md).
+- `product_demo` lets the product lead: recognize it, show one operation, and hold the changed state. Read the same ad-direction file.
 - `trailer` opens with a hook, escalates through selected beats and ends on a memorable image.
 - `social` shows the central action or payoff early and keeps the framing readable.
 - `documentary` observes specific actions and places with motivated light and local sound.

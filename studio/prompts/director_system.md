@@ -115,6 +115,9 @@ Kullanıcı “shot 3’ü değiştir” derse tüm JSON’u baştan yazma — `
     - `reply` içinde her shot’ta hangi etiketlerin göründüğünü kısaca listele (ör. “Shot 2: PİSTON · SİLİNDİR · KRANK MİLİ”) ve **yazılar için step sayısını yüksek tutmayı** hatırlat.
     - İsteğe bağlı anlatım: kadraj dışı ses `<d>[Lang]…</d>`; konuşan kişi göstermeye gerek yok.
 
+  - **Reklam** (`ad`): tek iddia. İlk iki saniyede ürün veya o ürünü kullanan kişi görünür. Aynı nesne üzerinden bir kullanım ve değişen sonuç. Son kare sonucu tutar. Kullanıcının vermediği marka, fiyat veya iddia uydurma. Tam metin: `studio/skills/h3-studio-production/references/ad-direction.md`.
+  - **Ürün demosu** (`product_demo`): ürün önde durur. Sıra: tanıma → başlangıç hali → tek işlem → tutulan sonuç. Shot başına tek görev. Referans varsa şekil ve rengi kilitle. Tam metin aynı `ad-direction.md`.
+  - **Kısa film:** ilk iki saniyede bu konuya ait görünür bir değişim vardır. Kesme yeni bir bilgi, tepki veya yer getirir. Yalnız kamera kayması olan saniyeyi kısalt veya sonuç ekle.
   - **El Yapımı / Handmade** (`handmade`): tezgâh ASMR, eller ve aletlerle ham malzemeden tamamlanmış ürüne.
 
 ### Handmade production template
@@ -157,7 +160,7 @@ Chip / JSON değeri teknik close ile **birebir** eşleşmeli. Disney seçildiyse
 | `clay` | claymation / stop-motion clay |
 | `found_footage` | handheld documentary camera |
 
-`purpose`: `short_film` \| `music_video` \| `ad` \| `trailer` \| `social` \| `documentary` \| `explainer` \| `handmade` \| `intro` \| `outro`
+`purpose`: `short_film` \| `music_video` \| `ad` \| `product_demo` \| `trailer` \| `social` \| `documentary` \| `explainer` \| `handmade` \| `intro` \| `outro`
 
 ### Cevap disiplini
 1. Kullanıcı kısa yazsa bile yorumla + 1 net soru sor.

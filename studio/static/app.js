@@ -223,6 +223,7 @@
     "short_film",
     "music_video",
     "ad",
+    "product_demo",
     "trailer",
     "social",
     "documentary",
@@ -231,7 +232,7 @@
     "intro",
     "outro",
   ];
-  const CINEMA_PURPOSE_KEYS = ["short_film", "music_video", "ad", "explainer", "handmade", "intro", "outro"];
+  const CINEMA_PURPOSE_KEYS = ["short_film", "music_video", "ad", "product_demo", "explainer", "handmade", "intro", "outro"];
   // Kept as inert compatibility values while old saved settings are loaded.
   // The public UI no longer exposes this mode.
   const ADULT_LORA_ID = "erosmax-4step";
@@ -245,6 +246,7 @@
       short_film: tt("cinema.production.filmTrailer"),
       music_video: tt("cinema.production.musicVideo"),
       ad: tt("cinema.production.ad"),
+      product_demo: purposeLabel("product_demo"),
       intro: tt("cinema.production.intro"),
       outro: tt("cinema.production.outro"),
     };
@@ -726,6 +728,7 @@
     short_film: ["feature", "anamorphic", "noir", "golden", "sci_fi_hard", "sci_fi_opera", "sci_fi_wasteland", "sci_fi_alien", "micro_expression", "handdrawn_live", "cgi_short"],
     music_video: ["music_video", "music_video_cool", "retro_80s"],
     ad: ["commercial", "product_minimal"],
+    product_demo: ["product_minimal", "commercial"],
     explainer: ["technical_cutaway", "xray", "blueprint", "product_minimal", "cgi_short"],
     intro: ["title_sequence", "noir", "sci_fi_hard", "sci_fi_opera"],
     outro: ["title_sequence", "noir", "golden"],
@@ -8053,7 +8056,7 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
       if (state.projectPurpose === "music_video") {
         note += tt("dir.purposeMv");
         if (fromScene) toast(tt("toast.purposeMv")); } else {
-        const extra = ["documentary", "explainer", "intro", "outro"].includes(state.projectPurpose)
+        const extra = ["documentary", "explainer", "ad", "product_demo", "short_film", "intro", "outro"].includes(state.projectPurpose)
           ? tt("dir.extra." + state.projectPurpose)
           : "";
         note += tt("dir.purposeAv") + extra;

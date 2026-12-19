@@ -87,6 +87,23 @@ def planning_messages(current, template, story, count, clip, ui_lang, guidance="
             "then climb the first rocks. Do not jump directly from watching the mountain to climbing elsewhere. "
             "Do not repeat that example unless it matches the user's story."
         )
+    purpose = context["setup"].get("purpose")
+    if purpose in ("ad", "product_demo", "short_film"):
+        system += (
+            "\nFollow studio/skills/h3-studio-production/references/ad-direction.md. "
+            "Open on a visible change that belongs to this subject. One main event per section. "
+            "Hold the result. Local contact sound only; no score in the prompt."
+        )
+        if purpose == "ad":
+            system += (
+                " Ad: one claim, product visible in the first two seconds, one connected use, "
+                "held product-clear ending. Do not invent a brand, price, or claim."
+            )
+        elif purpose == "product_demo":
+            system += (
+                " Product demo: the product leads. Show recognize, start state, one operation, "
+                "and the held changed state. Keep shape and color from the reference."
+            )
     if context["setup"].get("purpose") == "handmade":
         system += (
             "\nHandmade ASMR. Follow studio/skills/h3-studio-production/references/craft-process.md. "

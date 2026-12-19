@@ -175,7 +175,7 @@ Her hareketi başlangıç, yön, hız, takip edilen konu, açığa çıkan bilgi
 - **Aksiyon:** okunur genel coğrafya → tek hamle ve net temas → sonuç/tepki → yeni konum. Hız için her an yakın plan veya sallantı kullanma.
 - **Duygusal kırılma:** önce davranış → kontrollü yaklaşma veya sabit yakın plan → tepkiye alan. Ağlamayı tek duygu göstergesi yapma.
 - **El işi / ASMR:** eller ve malzeme birlikte okunur → kritik işlem ayrıntısı → değişmiş malzemenin sonucu. Kamera ve ışık sabitliği, temas sesleri ve el/alet sürekliliği öncelikli.
-- **Ürün:** mekân içinde tanıtım → işlevi gösteren eylem → malzeme/ayrıntı → temiz sonuç. Yazı/logo doğruluğu gerekiyorsa sonradan grafik ekleme planı yap.
+- **Ürün / reklam / demo:** ilk iki saniyede ürün veya kullanım görünür → tek bağlı işlem → tutulan sonuç. Ayrıntı [ad-direction.md](ad-direction.md) içindedir. Yazı/logo doğruluğu gerekiyorsa sonradan grafik ekleme planı yap.
 - **Anime:** çizgi kalınlığı, gölge sınırı, boyalı arka plan, efekt katmanı ve hareketin akıcılık tercihlerini belirt. 2D görünüm otomatik olarak düşük kare hızına veya 3D kullanılmadığına kanıt değildir.
 - **Müzik klibi:** verse/chorus/bridge farkı, performans ve anlatı dengesi, aynı kimlik/kostüm varyantları. Şarkı düzenini ve görsel parçaların zaman aralığını beraber planla.
 

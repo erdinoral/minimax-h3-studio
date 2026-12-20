@@ -23,6 +23,7 @@
   <link rel="stylesheet" href="/static/film-workspace.css?v=takes1" />
   <link rel="stylesheet" href="/static/music-video.css?v=mv-full2" />
   <link rel="stylesheet" href="/static/prompt-library.css?v=4" />
+  <link rel="stylesheet" href="/static/audio-sync.css?v=studio3" />
 </head>
 <body>
   <header class="topbar">
@@ -32,6 +33,7 @@
       <button type="button" class="chip chip-director" data-ws="director" id="ws-director" role="tab" aria-selected="false">Direktör</button>
       <button type="button" class="chip" data-ws="motion" id="ws-motion" role="tab" aria-selected="false">Motion</button>
       <button type="button" class="chip" data-ws="music" id="ws-music" role="tab" aria-selected="false" aria-controls="view-music-video">Müzik Klibi</button>
+      <button type="button" class="chip" data-ws="audio" id="ws-audio-sync" role="tab" aria-selected="false" aria-controls="view-audio-sync">Audio Sync</button>
       <button type="button" class="chip" data-ws="game" id="ws-game" role="tab" aria-selected="false">Oyun / Sprites</button>
       <button type="button" class="chip" data-ws="influencer" id="ws-influencer" role="tab" aria-selected="false" aria-controls="view-influencer">AI Influencer</button>
     </nav>
@@ -1118,6 +1120,156 @@
     <h1 data-i18n="influencer.inDevelopment">Geliştirme aşamasında</h1>
   </main>
 
+  <main id="view-audio-sync" class="workspace audio-sync hidden" role="tabpanel" aria-labelledby="ws-audio-sync">
+    <form id="sync-form" class="audio-sync-form">
+      <section class="panel">
+        <h2 data-audio-text="performer">Oyuncu</h2>
+        <div class="audio-sync-character">
+          <label class="audio-sync-image" for="character">
+            <img id="character-preview" alt="" hidden>
+            <span id="character-placeholder" data-audio-text="addCharacter">Karakter görseli seç</span>
+            <input id="character" type="file" accept="image/*">
+          </label>
+          <div>
+            <label for="image-role" data-audio-text="imageRole">Bu görseli şöyle kullan</label>
+            <select id="image-role">
+              <option value="start" data-audio-text="roleStart">Başlangıç görseli</option>
+              <option value="reference" data-audio-text="roleReference">Karakter referansı</option>
+            </select>
+            <p id="role-hint" class="muted" data-audio-text="roleStartHint">Görseldeki açılış kadrajını korur.</p>
+            <p id="image-name" class="muted" data-audio-text="noImage">Görsel seçilmedi</p>
+          </div>
+        </div>
+        <div class="audio-sync-fields">
+          <label><span data-audio-text="lora">LoRA ekle</span>
+            <select id="character-lora"><option value="" data-audio-text="loraNone">Yok — karakter görselini kullan</option></select>
+          </label>
+          <label><span data-audio-text="loraStrength">LoRA gücü</span>
+            <input id="character-lora-strength" type="number" min="0" max="2" step="0.05" value="1" disabled>
+          </label>
+        </div>
+        <button class="btn-secondary" type="button" id="refresh-loras" data-audio-text="refreshLoras">LoRA listesini yenile</button>
+        <p class="muted" id="lora-hint" data-audio-text="loraHint">Kurulu bir karakter LoRA seç veya görsel kullan. Tetik kelimesini aşağıdaki yöne yaz.</p>
+      </section>
+
+      <section class="panel">
+        <h2 data-audio-text="recording">Kayıt</h2>
+        <label class="file-pick" for="audio-file">
+          <input id="audio-file" class="file-pick-input" type="file" accept=".wav,.mp3,.flac,.ogg,.m4a,.aac" required>
+          <span class="file-pick-btn" data-audio-text="chooseRecording">Kayıt seç</span>
+          <span class="file-pick-name" id="audio-name" data-audio-text="recordingHint">WAV · MP3 · FLAC · M4A · en fazla 40 MB</span>
+        </label>
+        <audio id="audio-preview" controls hidden></audio>
+        <div class="audio-sync-fields">
+          <label><span data-audio-text="excerptStart">Kesit başlangıcı</span> <span class="muted" data-audio-text="seconds">saniye</span>
+            <input id="excerpt-start" type="number" min="0" step="0.1" value="0" required>
+          </label>
+          <label><span data-audio-text="clipLength">Klip süresi</span>
+            <select id="duration">
+              <option value="4" data-audio-text="sec4">4 saniye</option>
+              <option value="5" selected data-audio-text="sec5">5 saniye</option>
+              <option value="6" data-audio-text="sec6">6 saniye</option>
+              <option value="8" data-audio-text="sec8">8 saniye</option>
+              <option value="10" data-audio-text="sec10">10 saniye</option>
+              <option value="15" data-audio-text="sec15">15 saniye</option>
+            </select>
+          </label>
+        </div>
+        <button class="btn-secondary" type="button" id="audition" data-audio-text="audition">Seçilen kesiti dinle</button>
+        <p class="muted" data-audio-text="excerptHint">Uzun kayıtlar bu kesite kırpılır. Kısa kayıtların sonu sessizlikle tamamlanır.</p>
+      </section>
+
+      <section class="panel">
+        <h2 data-audio-text="prepare">Sesi hazırla</h2>
+        <p class="muted" data-audio-text="prepareHint">Kaydı numaralı, üretime hazır kliplere ayırır. Orijinal kayıt durur.</p>
+        <div class="audio-sync-fields">
+          <label><span data-audio-text="segmentLength">Parça süresi</span>
+            <select id="segment-length">
+              <option value="5" data-audio-text="sec5">5 saniye</option>
+              <option value="6" data-audio-text="sec6">6 saniye</option>
+              <option value="8" selected data-audio-text="sec8">8 saniye</option>
+              <option value="10" data-audio-text="sec10">10 saniye</option>
+              <option value="15" data-audio-text="sec15">15 saniye</option>
+            </select>
+          </label>
+          <div><button type="button" class="btn-secondary" id="prepare-audio" data-audio-text="prepareAction">Kaydı dönüştür ve böl</button></div>
+        </div>
+        <p class="muted" id="prepare-status" role="status" aria-live="polite" data-audio-text="prepareStatus">Yukarıda seçilen kaydı kullanır. En fazla 256 MB.</p>
+        <a id="audio-zip" class="btn-secondary audio-sync-download" hidden download data-audio-text="downloadZip">Tüm ses kliplerini indir</a>
+        <div id="audio-segments" class="audio-segments"></div>
+      </section>
+
+      <section class="panel">
+        <h2 data-audio-text="performance">Performans</h2>
+        <div class="ios-segment" role="group" aria-label="Performans türü" data-audio-aria="performanceType">
+          <button type="button" class="on" data-performance="sing" aria-pressed="true" data-audio-text="sing">Müzik / şarkı</button>
+          <button type="button" data-performance="speak" aria-pressed="false" data-audio-text="speak">Konuşma / sunucu</button>
+        </div>
+        <label for="direction" data-audio-text="direction">Karakteri yönlendir</label>
+        <textarea id="direction" rows="3" data-audio-placeholder="directionSing" placeholder="Kameraya rahat bir performans, oyuncu ifade, küçük el hareketleri, ritme hafif eşlik."></textarea>
+        <p class="muted" data-audio-text="directionHint">İfade, hareket ve kamerayı yaz. Sözleri kayıt verir.</p>
+        <div class="audio-sync-fields">
+          <label><span data-audio-text="frame">Kadraj</span>
+            <select id="aspect"><option>16:9</option><option>9:16</option><option>1:1</option><option>4:3</option></select>
+          </label>
+          <label><span data-audio-text="resolution">Çözünürlük</span>
+            <select id="quality">
+              <option value="480" data-audio-text="q480">480p · hızlı deneme</option>
+              <option value="736" data-audio-text="q736">736p · detaylı</option>
+              <option value="1088" data-audio-text="q1088">1080p · tam HD</option>
+            </select>
+          </label>
+        </div>
+        <details>
+          <summary data-audio-text="fineTune">Çekimi ince ayarla</summary>
+          <div class="audio-sync-fields">
+            <label><span data-audio-text="preset">Üretim ön ayarı</span>
+              <select id="preset">
+                <option value="4" data-audio-text="preset4">4 adım · hızlı önizleme</option>
+                <option value="8" data-audio-text="preset8">8 adım · detaylı</option>
+                <option value="20" data-audio-text="preset20">20 adım · temel model</option>
+              </select>
+            </label>
+            <label><span data-audio-text="seed">Seed</span><input id="seed" type="number" min="-1" step="1" value="-1"></label>
+          </div>
+          <p class="muted" data-audio-text="presetHint">Audio Sync sese uygun modeli kendisi seçer. Seed −1 yeni bir çekim üretir.</p>
+        </details>
+      </section>
+
+      <button class="cta" id="generate" type="submit" data-audio-text="generate">Performansı üret</button>
+      <p class="muted" data-audio-text="footer">Tek karakter · tek klip · dışa aktarımda orijinal kayıt geri konur</p>
+    </form>
+
+    <aside class="audio-sync-side">
+      <section class="panel audio-sync-monitor">
+        <h2 data-audio-text="monitor">Performans izleme</h2>
+        <div class="audio-sync-screen">
+          <video id="result-video" controls playsinline hidden></video>
+          <div id="empty-preview">
+            <p data-audio-text="emptyTitle">Sonraki performans burada görünür.</p>
+            <p class="muted" data-audio-text="emptyHint">Karakter ve kayıt ekle. Sonuç bu alanda oynar.</p>
+          </div>
+        </div>
+        <p class="muted" id="take-label" data-audio-text="readyTake">Çekim için hazır</p>
+        <p id="status" role="status" aria-live="polite" data-audio-text="ready">Hazır.</p>
+        <progress id="progress" max="100" value="0" hidden></progress>
+        <div class="audio-sync-actions">
+          <button id="cancel" class="btn-ghost" type="button" hidden data-audio-text="cancel">Üretimi iptal et</button>
+          <a id="download" class="btn-secondary" hidden download data-audio-text="downloadClip">Klibi indir</a>
+        </div>
+      </section>
+      <section class="panel">
+        <h2 data-audio-text="lead">Kayıt önde gider</h2>
+        <p class="muted" data-audio-text="leadHint">Orijinal ses bitmiş klipte kalır. Ağız, ifade ve hareketin kaydı izleyip izlemediğine bak.</p>
+        <p class="muted" data-audio-text="experimental">Deneysel. Sonuç kayda, kadraja ve karaktere göre değişir. Dudak senkronu garanti değildir.</p>
+      </section>
+      <section class="panel">
+        <h2 data-audio-text="recent">Son çekimler</h2>
+        <div id="recent-takes"><p class="muted" data-audio-text="recentEmpty">Biten çekimler burada görünür.</p></div>
+      </section>
+    </aside>
+  </main>
+
   <main id="view-music-video" class="workspace music-video hidden" role="tabpanel" aria-labelledby="ws-music">
     <form id="music-video-form">
       <section class="zone zone-scene panel scene">
@@ -2064,7 +2216,8 @@
   <script src="/static/vram-guard.js?v=2" charset="utf-8"></script>
   <script src="/static/prompt-library.js?v=4" charset="utf-8"></script>
   <script src="/static/roadmap-map.js?v=3" charset="utf-8"></script>
-  <script src="/static/app.js?v=ad-demo1" charset="utf-8"></script>
+  <script src="/static/app.js?v=audio-sync1" charset="utf-8"></script>
+  <script src="/static/audio-sync.js?v=studio1" charset="utf-8"></script>
   <script src="/static/welcome-splash.js?v=1" charset="utf-8"></script>
   <script src="/static/music-timeline.js?v=17" charset="utf-8"></script>
   <script src="/static/music-video.js?v=mv-play1" charset="utf-8"></script>

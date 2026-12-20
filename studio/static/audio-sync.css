@@ -1,0 +1,174 @@
+#view-audio-sync {
+  grid-template-columns: minmax(320px, 1.05fr) minmax(280px, 0.95fr);
+  grid-template-rows: minmax(0, 1fr);
+  grid-template-areas: none;
+  align-items: stretch;
+  overflow: hidden;
+}
+#view-audio-sync .audio-sync-form,
+#view-audio-sync .audio-sync-side {
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+#view-audio-sync .panel { margin: 0; }
+#view-audio-sync .panel h2 { margin-bottom: 8px; }
+#view-audio-sync label {
+  display: block;
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  margin: 8px 0 4px;
+}
+#view-audio-sync input,
+#view-audio-sync select,
+#view-audio-sync textarea {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  margin-top: 4px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg-elevated);
+  color: var(--text);
+  font: inherit;
+}
+#view-audio-sync textarea { resize: vertical; min-height: 72px; }
+#view-audio-sync .audio-sync-fields {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+#view-audio-sync .audio-sync-character {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+}
+#view-audio-sync label.audio-sync-image {
+  position: relative;
+  width: 132px;
+  height: 148px;
+  flex: 0 0 auto;
+  margin: 0;
+  border: 1px dashed var(--border);
+  border-radius: 6px;
+  background: var(--bg-elevated);
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  color: var(--text-muted);
+  font-size: 0.75rem;
+  text-align: center;
+  padding: 8px;
+}
+#view-audio-sync .audio-sync-image img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+#view-audio-sync .audio-sync-image input {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  margin: 0;
+  cursor: pointer;
+}
+#view-audio-sync .file-pick { width: 100%; margin: 4px 0 8px; }
+#view-audio-sync audio { width: 100%; margin: 6px 0; }
+#view-audio-sync .btn-secondary,
+#view-audio-sync .btn-ghost,
+#view-audio-sync .cta { margin-top: 8px; }
+#view-audio-sync .cta { width: 100%; }
+#view-audio-sync .ios-segment { width: 100%; margin: 0 0 8px; }
+#view-audio-sync details {
+  margin-top: 10px;
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
+}
+#view-audio-sync summary {
+  cursor: pointer;
+  color: var(--text-muted);
+  font-size: 0.8rem;
+}
+#view-audio-sync .audio-sync-screen {
+  min-height: 220px;
+  display: grid;
+  place-items: center;
+  background: #090807;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+}
+#view-audio-sync video {
+  width: 100%;
+  max-height: 420px;
+  object-fit: contain;
+  background: #000;
+}
+#view-audio-sync #empty-preview { text-align: center; padding: 18px; }
+#view-audio-sync #empty-preview p { margin: 0 0 6px; }
+#view-audio-sync progress {
+  width: 100%;
+  height: 8px;
+  margin-top: 8px;
+  accent-color: var(--accent);
+}
+#view-audio-sync .audio-sync-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+#view-audio-sync .audio-sync-download,
+#view-audio-sync #download {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+}
+#view-audio-sync .audio-segments { margin-top: 8px; }
+#view-audio-sync .segment-row {
+  border-top: 1px solid var(--border);
+  padding: 8px 0;
+}
+#view-audio-sync .segment-row p { margin: 0 0 6px; font-size: 0.8rem; }
+#view-audio-sync .segment-row .btn-secondary { margin: 6px 8px 0 0; }
+#view-audio-sync #recent-takes button {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  margin-top: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg-elevated);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.8rem;
+}
+#view-audio-sync #recent-takes button small { color: var(--text-muted); }
+#view-audio-sync [hidden] { display: none !important; }
+body.ws-audio #btn-director-llm-tab { display: none; }
+@media (max-width: 960px) {
+  #view-audio-sync {
+    grid-template-columns: 1fr;
+    grid-template-rows: none;
+    grid-auto-rows: max-content;
+    align-content: start;
+    overflow: auto;
+  }
+  #view-audio-sync .audio-sync-form,
+  #view-audio-sync .audio-sync-side {
+    min-height: auto;
+    overflow: visible;
+  }
+  #view-audio-sync .audio-sync-fields { grid-template-columns: 1fr; }
+  #view-audio-sync .audio-sync-character { flex-direction: column; }
+}

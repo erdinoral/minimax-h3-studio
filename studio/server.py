@@ -4591,6 +4591,103 @@ async def motionbricks_take(file: UploadFile = File(...)):
     }
 
 
+@app.post("/api/audio-sync/prepare")
+async def prepare_sync_audio(file: UploadFile = File(...), seconds: int = Form(8)):
+    from lib.audio_prepare import LENGTHS, prepare_audio
+    if seconds not in LENGTHS:
+        raise HTTPException(400, "Choose 5, 6, 8, 10 or 15 seconds.")
+    batch = str(uuid.uuid4())
+    folder = DATA / "prepared_audio" / batch
+    folder.mkdir(parents=True)
+    ext = Path(file.filename or "audio.wav").suffix.lower()
+    if ext not in (".wav", ".mp3", ".flac", ".m4a", ".aac", ".ogg"):
+        shutil.rmtree(folder)
+        raise HTTPException(400, "Choose a WAV, MP3, FLAC, M4A, AAC or OGG recording.")
+    source = folder / ("original" + ext)
+    try:
+        size = 0
+        with source.open("wb") as output:
+            while chunk := await file.read(1024 * 1024):
+                size += len(chunk)
+                if size > 256 * 1024 * 1024:
+                    raise HTTPException(413, "Recording is too large (maximum 256 MB).")
+                output.write(chunk)
+        if not size:
+            raise HTTPException(400, "The recording is empty.")
+        manifest = await asyncio.to_thread(prepare_audio, source, folder, seconds,
+                                          Path(file.filename or "recording").name)
+    except Exception as exc:
+        shutil.rmtree(folder, ignore_errors=True)
+        if isinstance(exc, HTTPException):
+            raise
+        raise HTTPException(400, str(exc))
+    manifest["id"] = batch
+    manifest["zip_url"] = f"/api/audio-sync/prepared/{batch}/prepared-audio.zip"
+    for segment in manifest["segments"]:
+        segment["url"] = f"/api/audio-sync/prepared/{batch}/{segment['name']}"
+    return manifest
+
+
+@app.get("/api/audio-sync/prepared/{batch}/{name}")
+async def prepared_sync_file(batch: str, name: str):
+    try:
+        uuid.UUID(batch)
+    except ValueError:
+        raise HTTPException(404, "Audio batch not found.")
+    if not (re.fullmatch(r"clip-\d{3,4}\.wav", name) or name == "prepared-audio.zip"):
+        raise HTTPException(404, "Audio file not found.")
+    path = DATA / "prepared_audio" / batch / name
+    if not path.is_file():
+        raise HTTPException(404, "Audio file not found.")
+    return FileResponse(path, media_type="application/zip" if name.endswith(".zip") else "audio/wav",
+                        filename=name)
+
+
+@app.post("/api/audio-sync/clips/{job_id}/save")
+async def save_audio_sync_clip(job_id: str):
+    """Save a completed clip to the locally configured export folder."""
+    try:
+        uuid.UUID(job_id)
+    except ValueError:
+        raise HTTPException(400, "Invalid clip ID")
+    settings = DATA / "audio_sync_settings.json"
+    try:
+        folder = Path(json.loads(settings.read_text(encoding="utf-8"))["download_folder"])
+    except (OSError, ValueError, KeyError):
+        raise HTTPException(400, "Audio Sync's save folder has not been configured.")
+    if not folder.is_absolute() or not folder.is_dir():
+        raise HTTPException(400, "The configured save folder is unavailable.")
+    job = next((j for j in _jobs if j["id"] == job_id), None)
+    source = Path(job["local_path"]) if job and job.get("local_path") else GALLERY / f"{job_id}.mp4"
+    if not source.is_file():
+        source = GALLERY / f"{job_id}.mp4"
+    if not source.is_file() or (job and job.get("status") != "done"):
+        raise HTTPException(404, "The finished clip is not available.")
+    name = re.sub(r"[^A-Za-z0-9._-]", "_", str((job or {}).get("download_name") or f"audio-sync-{job_id}.mp4"))
+    if not name.lower().endswith(".mp4"):
+        name += ".mp4"
+    def save():
+        for suffix in range(1000):
+            target = folder / (name if suffix == 0 else f"{Path(name).stem}-{suffix}.mp4")
+            try:
+                handle = target.open("xb")
+            except FileExistsError:
+                continue
+            try:
+                with handle, source.open("rb") as incoming:
+                    shutil.copyfileobj(incoming, handle)
+            except Exception:
+                target.unlink(missing_ok=True)
+                raise
+            return str(target)
+        raise OSError("Too many copies of this clip already exist.")
+    try:
+        saved = await asyncio.to_thread(save)
+    except OSError as exc:
+        raise HTTPException(500, f"Could not save the clip: {exc}")
+    return {"ok": True, "path": saved}
+
+
 @app.post("/api/refs/upload-audio")
 async def upload_ref_audio(file: UploadFile = File(...), start: Optional[float] = Form(None),
                            end: Optional[float] = Form(None)):

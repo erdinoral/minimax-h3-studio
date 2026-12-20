@@ -5151,10 +5151,11 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
     if (state.studioWorkspace !== "director") {
       state.studioWorkspace = "director";
       document.body.classList.add("ws-director");
-      document.body.classList.remove("ws-scene", "ws-motion", "ws-game", "ws-music");
+      document.body.classList.remove("ws-scene", "ws-motion", "ws-game", "ws-music", "ws-audio");
       $("view-studio")?.classList.remove("hidden");
       $("view-music-video")?.classList.add("hidden");
       $("view-influencer")?.classList.add("hidden");
+      $("view-audio-sync")?.classList.add("hidden");
       $("music-video-result")?.pause();
       $("music-video-source")?.pause();
       $("music-video-original")?.pause();
@@ -9223,7 +9224,7 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
   }
 
   function setStudioWorkspace(ws) {
-    const next = ws === "music" || ws === "influencer" ? ws : normLane(ws);
+    const next = ws === "music" || ws === "influencer" || ws === "audio" ? ws : normLane(ws);
     const changed = state.studioWorkspace !== next;
     state.studioWorkspace = next;
     document.body.classList.toggle("ws-director", next === "director");
@@ -9231,9 +9232,11 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
     document.body.classList.toggle("ws-motion", next === "motion");
     document.body.classList.toggle("ws-game", next === "game");
     document.body.classList.toggle("ws-music", next === "music");
-    $("view-studio")?.classList.toggle("hidden", next === "music" || next === "influencer");
+    document.body.classList.toggle("ws-audio", next === "audio");
+    $("view-studio")?.classList.toggle("hidden", next === "music" || next === "influencer" || next === "audio");
     $("view-music-video")?.classList.toggle("hidden", next !== "music");
     $("view-influencer")?.classList.toggle("hidden", next !== "influencer");
+    $("view-audio-sync")?.classList.toggle("hidden", next !== "audio");
     document.dispatchEvent(new CustomEvent("h3-workspace", { detail: { workspace: next } }));
     document.querySelectorAll("#workspace-switch .chip[data-ws]").forEach((btn) => {
       const on = btn.dataset.ws === next;
@@ -9248,7 +9251,7 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
     if (next === "motion" && state.produceMode !== "v2v") setProduceMode("v2v");
     if (next === "scene" && (state.produceMode === "v2v" || state.produceMode === "cinema")) setProduceMode("t2v");
     if (changed) {
-      if (next !== "influencer") setProdLane(next === "music" ? "scene" : next);
+      if (next !== "influencer" && next !== "audio") setProdLane(next === "music" ? "scene" : next);
       if (next === "director") {
         void openCinemaStudio();
       } else if (!$("view-cinema")?.classList.contains("hidden")) {
@@ -14788,6 +14791,9 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
   setProduceMode("t2v");
   syncChromeFitFromStorage();
   setStudioWorkspace("scene");
+  try {
+    if (new URLSearchParams(location.search).get("ws") === "audio") setStudioWorkspace("audio");
+  } catch {}
   // Açılış / yenileme: player hattı sıfır; Comfy kuyruğuna dokunulmaz
   clearPlayer({ quiet: true });
   setDirectorOpen(false);

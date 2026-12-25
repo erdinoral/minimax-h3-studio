@@ -26,12 +26,16 @@
     v2vVideos: [], // { name, url }
     v2vImages: [],
     storyboardImages: [],
-    cinema: { title: "", script: "", characters: [], locations: [] },
+    cinema: { title: "", script: "", characters: [], locations: [], creatures: [] },
+    cinemaLoaded: false,
+    cinemaLibrary: { characters: [], locations: [], creatures: [] },
+    cinemaSheetRefs: { character: null, location: null, creature: null },
     selectedCharacter: null,
     galleryItems: [],
     mergePickIds: [],
     galleryMergeMode: false,
-    cinemaStudioMode: "seamless",
+    cinemaStudioMode: "assets",
+    cinemaActiveShotId: null,
     filmMode: true,
     filmPlanBusy: false,
     firstFrameName: null,
@@ -47,9 +51,10 @@
     studioWorkspace: "scene", // scene | director
     musicId: null,
     musicMeta: null,
-    projectPurpose: null, // short_film | music_video | ad | trailer | social | documentary | intro | outro
-    projectStyle: null, // realistic | anime | disney | game | cgi_3d | comic | illustration | oil_paint | clay | found_footage
+    projectPurpose: null, // single or compound e.g. trailer+music_video (max 2)
+    projectStyle: null, // realistic | anime | disney | game | arcane | cgi_3d | …
     projectSilent: false,
+    musicLyricsMode: "provide", // provide | extract
     progressHideTimer: null,
     lastRunningId: null,
     loraId: "",
@@ -84,6 +89,85 @@
     "outro",
     "adult",
   ];
+  const MAX_PURPOSES = 2;
+
+  function purposesFrom(value) {
+    if (Array.isArray(value)) {
+      return value
+        .map((x) => String(x || "").trim().replace(/-/g, "_"))
+        .filter((k) => PURPOSE_KEYS.includes(k))
+        .filter((k, i, a) => a.indexOf(k) === i)
+        .slice(0, MAX_PURPOSES);
+    }
+    if (value == null || value === "") return [];
+    return String(value)
+      .split(/[+|,/]/)
+      .map((s) => s.trim().replace(/-/g, "_"))
+      .filter((k) => PURPOSE_KEYS.includes(k))
+      .filter((k, i, a) => a.indexOf(k) === i)
+      .slice(0, MAX_PURPOSES);
+  }
+
+  function purposesList() {
+    return purposesFrom(state.projectPurpose);
+  }
+
+  function purposeWire(list) {
+    const xs = purposesFrom(list != null ? list : state.projectPurpose);
+    return xs.length ? xs.join("+") : null;
+  }
+
+  function purposeLabelsJoined(list) {
+    const xs = purposesFrom(list != null ? list : state.projectPurpose);
+    return xs.map(purposeLabel).filter(Boolean).join(" + ");
+  }
+
+  function hasPurpose(k) {
+    return purposesList().includes(String(k || "").replace(/-/g, "_"));
+  }
+
+  function setProjectPurposes(list) {
+    const xs = purposesFrom(list);
+    state.projectPurpose = xs.length ? xs.join("+") : null;
+    state.projectSilent = xs.includes("music_video");
+  }
+
+  function toggleProjectPurpose(p) {
+    const key = String(p || "").replace(/-/g, "_");
+    if (!PURPOSE_KEYS.includes(key)) return purposesList();
+    let cur = purposesList();
+    if (cur.includes(key)) cur = cur.filter((x) => x !== key);
+    else if (cur.length < MAX_PURPOSES) cur = [...cur, key];
+    else cur = [cur[0], key];
+    setProjectPurposes(cur);
+    return cur;
+  }
+
+  const CHROME_FIT_KEY = "h3-chrome-fit";
+  function chromeFitEnabled() {
+    try {
+      const v = localStorage.getItem(CHROME_FIT_KEY);
+      if (v === null || v === undefined || v === "") return true;
+      return v === "1" || v === "true";
+    } catch {
+      return true;
+    }
+  }
+  function applyChromeFit(on) {
+    const enabled = on !== false;
+    document.documentElement.classList.toggle("chrome-fit", enabled);
+    document.body.classList.toggle("chrome-fit", enabled);
+    const cb = $("settings-chrome-fit");
+    if (cb) cb.checked = enabled;
+    try {
+      localStorage.setItem(CHROME_FIT_KEY, enabled ? "1" : "0");
+    } catch {
+      /* ignore */
+    }
+  }
+  function syncChromeFitFromStorage() {
+    applyChromeFit(chromeFitEnabled());
+  }
   const ADULT_LORA_ID = "erosmax-4step";
   const ADULT_PURPOSE = "adult";
 
@@ -115,8 +199,8 @@
     const status = $("settings-adult-status");
     if (status) status.textContent = on ? tt("settings.adultOn") : "";
     if (!on) {
-      if (state.projectPurpose === ADULT_PURPOSE) {
-        state.projectPurpose = null;
+      if (hasPurpose(ADULT_PURPOSE)) {
+        setProjectPurposes(purposesList().filter((k) => k !== ADULT_PURPOSE));
         syncProjectChips();
       }
       if (state.loraApplied && (state.loraId === ADULT_LORA_ID || isAdultLoraSpec(appliedLoraSpec()))) {
@@ -133,6 +217,9 @@
     }
     fillLoraSelect();
     fillLoraShop();
+    if (typeof syncLocalTierUi === "function") {
+      syncLocalTierUi(state.llmPub || {});
+    }
   }
   window.syncAdultContentUi = syncAdultContentUi;
 
@@ -186,7 +273,7 @@
       }
       samp.value = "er_sde";
     }
-    if ($("prompt-rewriter-enabled")) $("prompt-rewriter-enabled").checked = false;
+    if ($("prompt-rewriter-enabled")) $("prompt-rewriter-enabled").checked = true;
     if (!state.loraCatalog.length) await loadLoras();
     const sel = $("lora-select");
     if (sel && [...sel.options].some((o) => o.value === ADULT_LORA_ID)) {
@@ -194,6 +281,14 @@
       if ($("cinema-lora-select")) $("cinema-lora-select").value = ADULT_LORA_ID;
     }
     await applyLora();
+    // Pre-select uncensored local LLM tier (user still clicks Yerel LLM to download/load)
+    if (state.adultContentEnabled) {
+      document.querySelectorAll(".local-tier-chip").forEach((b) => {
+        const on = b.dataset.tier === "adult";
+        b.setAttribute("aria-pressed", on ? "true" : "false");
+        b.classList.toggle("on", on);
+      });
+    }
     toast(tt("toast.adultPreset"));
   }
   const STYLE_KEYS = [
@@ -201,6 +296,7 @@
     "anime",
     "disney",
     "game",
+    "arcane",
     "cgi_3d",
     "comic",
     "illustration",
@@ -217,6 +313,8 @@
       "Disney/Pixar-quality 3D character animation, appealing proportions, subsurface scattering, stylized (not photoreal) faces, studio lighting",
     game:
       "AAA video-game cinematic (Unreal Engine 5), ray-traced lighting, game-character look, cinematic in-engine camera",
+    arcane:
+      "Arcane / Fortiche painterly 3D animation, hand-painted textures, hybrid 2D-3D look, thick brushstroke lighting and color, stylized faces and proportions, cinematic depth — not photoreal live-action, not flat anime cel",
     cgi_3d:
       "premium 3D CGI animation, physically based rendering, cinematic studio lighting — not live-action",
     comic:
@@ -354,6 +452,78 @@
       style: "realistic",
       audio: "silent",
     },
+    mm_product_ad: {
+      camera: "35mm",
+      palette: "rec709",
+      lighting: "studio",
+      era: "present",
+      purpose: "ad",
+      style: "realistic",
+      audio: "film",
+    },
+    mm_3d_anim: {
+      camera: "35mm",
+      palette: "warm",
+      lighting: "studio",
+      era: "present",
+      purpose: "short_film",
+      style: "disney",
+      audio: "film",
+    },
+    mm_papercraft: {
+      camera: "35mm",
+      palette: "pastel",
+      lighting: "practical",
+      era: "present",
+      purpose: "documentary",
+      style: "clay",
+      audio: "film",
+    },
+    mm_brand_promo: {
+      camera: "35mm",
+      palette: "teal_orange",
+      lighting: "studio",
+      era: "present",
+      purpose: "ad",
+      style: "realistic",
+      audio: "film",
+    },
+    mm_mv_lyrics: {
+      camera: "anamorphic2x",
+      palette: "neon",
+      lighting: "neon",
+      era: "present",
+      purpose: "music_video",
+      style: "realistic",
+      audio: "silent",
+    },
+    mm_coop_game: {
+      camera: "35mm",
+      palette: "neon",
+      lighting: "studio",
+      era: "present",
+      purpose: "intro",
+      style: "game",
+      audio: "film",
+    },
+    mm_paper_collage: {
+      camera: "35mm",
+      palette: "pastel",
+      lighting: "practical",
+      era: "present",
+      purpose: "documentary",
+      style: "illustration",
+      audio: "silent",
+    },
+    mm_handdrawn_live: {
+      camera: "iphone",
+      palette: "warm",
+      lighting: "natural",
+      era: "present",
+      purpose: "social",
+      style: "realistic",
+      audio: "film",
+    },
   };
   const CINEMA_SETUP_OPTIONS = {
     look: [
@@ -368,6 +538,14 @@
       ["noir", "Noir"],
       ["golden", "Golden hour"],
       ["retro_80s", "80s"],
+      ["mm_product_ad", "Ürün reklamı"],
+      ["mm_3d_anim", "3D animasyon"],
+      ["mm_papercraft", "Kağıt stop-mo"],
+      ["mm_brand_promo", "Marka promo"],
+      ["mm_mv_lyrics", "MV + lyric"],
+      ["mm_coop_game", "Co-op intro"],
+      ["mm_paper_collage", "Kolaj"],
+      ["mm_handdrawn_live", "Çizim+canlı"],
     ],
     camera: [
       ["auto", "Auto"],
@@ -431,6 +609,28 @@
     style: { labelKey: "cinema.setup.style", icon: "✦" },
   };
 
+  const CINEMA_PILL_HOSTS = [
+    { id: "cinema-pills-purpose", keys: ["purpose"] },
+    { id: "cinema-pills-style", keys: ["style"] },
+    { id: "cinema-pills-camera", keys: ["camera"] },
+    { id: "cinema-pills-palette", keys: ["palette"] },
+    { id: "cinema-pills-lighting", keys: ["lighting"] },
+    { id: "cinema-pills-era", keys: ["era"] },
+    { id: "cinema-pills-look", keys: ["look"] },
+  ];
+
+  function cinemaPillHosts() {
+    return CINEMA_PILL_HOSTS.map((row) => $(row.id)).filter(Boolean);
+  }
+
+  function cinemaPillOpenSelector() {
+    return CINEMA_PILL_HOSTS.map((row) => "#" + row.id + " .film-pill.open").join(", ");
+  }
+
+  function cinemaPillAllSelector() {
+    return CINEMA_PILL_HOSTS.map((row) => "#" + row.id + " .film-pill").join(", ");
+  }
+
   function cinemaId() {
     return (
       (crypto.randomUUID && crypto.randomUUID()) ||
@@ -456,7 +656,7 @@
       },
       duration: 5,
       quality: "736",
-      steps: 20,
+      steps: 18,
       seed: -1,
       seed_lock: false,
       audio: {
@@ -468,6 +668,39 @@
       },
       characters: [],
       locations: [],
+      creatures: [],
+    };
+  }
+
+  function cinemaKindMeta(kind) {
+    const k = String(kind || "character").toLowerCase();
+    if (k === "location") {
+      return {
+        kind: "location",
+        key: "locations",
+        host: "cinema-locs",
+        libHost: "cinema-loc-library",
+        api: "/api/cinema/location",
+        fold: "locations",
+      };
+    }
+    if (k === "creature") {
+      return {
+        kind: "creature",
+        key: "creatures",
+        host: "cinema-creatures",
+        libHost: "cinema-creature-library",
+        api: "/api/cinema/creature",
+        fold: "creatures",
+      };
+    }
+    return {
+      kind: "character",
+      key: "characters",
+      host: "cinema-chars",
+      libHost: "cinema-char-library",
+      api: "/api/cinema/character",
+      fold: "characters",
     };
   }
 
@@ -485,6 +718,7 @@
     if (state.cinema.role_script == null) state.cinema.role_script = "";
     if (!Array.isArray(state.cinema.characters)) state.cinema.characters = [];
     if (!Array.isArray(state.cinema.locations)) state.cinema.locations = [];
+    if (!Array.isArray(state.cinema.creatures)) state.cinema.creatures = [];
     return state.cinema;
   }
 
@@ -523,6 +757,8 @@
     c.setup.purpose = bundle.purpose;
     c.setup.style = bundle.style;
     if (bundle.audio) cinemaAudio().mode = bundle.audio;
+    if (bundle.purpose && bundle.purpose !== "auto") setProjectPurposes(bundle.purpose);
+    if (bundle.style && bundle.style !== "auto") state.projectStyle = bundle.style;
   }
 
   function cinemaSetupValueLabel(key, id) {
@@ -542,7 +778,20 @@
   const $ = (id) => document.getElementById(id);
 
   function toast(msg) {
-    $("prod-text").textContent = msg;
+    const t = msg == null ? "" : String(msg);
+    const prod = $("prod-text");
+    if (prod) prod.textContent = t;
+    // Director modal covers the prod bar — mirror feedback into the dock
+    if (t && document.body.classList.contains("director-modal-open")) {
+      const st = $("director-status");
+      if (st) st.textContent = t.length > 96 ? t.slice(0, 93) + "…" : t;
+      const hint = $("llm-prod-hint");
+      if (hint) {
+        hint.textContent = t;
+        hint.classList.remove("llm-feedback-ok", "llm-feedback-warn", "llm-feedback-err");
+        hint.classList.add("llm-feedback-warn");
+      }
+    }
   }
 
   /** Feedback visible in director dock (prod bar is often off-screen when modal is open). */
@@ -776,8 +1025,35 @@
       .forEach((b) => {
         b.classList.toggle("on", Number(b.dataset.dur) === n);
       });
+    // Director clip chips (data-clip) — keep in lockstep with Sahne duration
+    document.querySelectorAll("#director-chips .chip[data-group='clip']").forEach((b) => {
+      const on = Number(b.dataset.clip) === n;
+      b.classList.toggle("on", on);
+      b.setAttribute("aria-pressed", on ? "true" : "false");
+    });
+    const cineDur = $("cinema-duration");
+    if (cineDur && String(cineDur.value) !== String(n)) cineDur.value = String(n);
+    const bibleClip = $("bible-clip");
+    if (bibleClip && String(bibleClip.value) !== String(n)) bibleClip.value = String(n);
+    try {
+      if (state.cinema && typeof state.cinema === "object") state.cinema.duration = n;
+    } catch {
+      /* ignore */
+    }
     if (typeof keepLoraApplied === "function") keepLoraApplied();
     if (typeof syncProjectChips === "function") syncProjectChips();
+    if (typeof updateMusicMetaUi === "function" && state.musicMeta) updateMusicMetaUi();
+  }
+
+  /** Clip seconds for music brief / queue — prefer visible director chip, else state. */
+  function resolveClipDurationSec() {
+    const onChip = document.querySelector(
+      "#director-chips .chip[data-group='clip'].on, #director-chips .chip[data-group='clip'][aria-pressed='true']"
+    );
+    const fromChip = onChip ? Number(onChip.dataset.clip) : NaN;
+    if ([4, 5, 6, 8, 10, 15].includes(fromChip)) return fromChip;
+    const n = Number(state.duration) || 5;
+    return [4, 5, 6, 8, 10, 15].includes(n) ? n : 5;
   }
 
   // Official H3 sizes (ResolutionSelector, multiple of 32). Six practical MP tiers.
@@ -897,10 +1173,10 @@
     if (!hint) return;
     let text = tt("hint.mode." + (m === "storyboard" ? "cinema" : m));
     if (!text || text.indexOf("hint.mode.") === 0) text = tt("hint.mode.t2v");
-    if (state.projectPurpose === "music_video" || state.projectSilent) {
+    if (hasPurpose("music_video") || state.projectSilent) {
       text += tt("hint.silent");
-    } else if (state.projectPurpose) {
-      text += ` · ${purposeLabel(state.projectPurpose)}${tt("hint.av")}`;
+    } else if (purposesList().length) {
+      text += ` · ${purposeLabelsJoined()}${tt("hint.av")}`;
     }
     hint.textContent = text;
   }
@@ -1136,9 +1412,12 @@
         seed_lock: !!data.seed_lock,
         characters: Array.isArray(data.characters) ? data.characters : [],
         locations: Array.isArray(data.locations) ? data.locations : [],
+        creatures: Array.isArray(data.creatures) ? data.creatures : [],
       };
+      state.cinemaLoaded = true;
     } catch {
       state.cinema = ensureCinema();
+      state.cinemaLoaded = false;
     }
     renderCinema();
     void fillCinemaFilms();
@@ -1166,6 +1445,7 @@
         });
     };
     pull("cinema-chars", "character");
+    pull("cinema-creatures", "creature");
     pull("cinema-locs", "location");
     $("cinema-shots")
       ?.querySelectorAll(".cinema-shot")
@@ -1206,6 +1486,7 @@
       seed_lock: !!c.seed_lock,
       characters: c.characters || [],
       locations: c.locations || [],
+      creatures: c.creatures || [],
     };
   }
 
@@ -1234,9 +1515,13 @@
     cinemaSaveRequests.clear();
   }
 
-  async function saveCinema(quiet) {
+  async function saveCinema(quiet, opts) {
+    filmSaveStatus = 'Kaydediliyor…';
     const gen = ++cinemaSaveGen;
     const payload = cinemaPayload();
+    if (opts && opts.replaceCharacters) payload.replace_characters = true;
+    if (opts && opts.replaceLocations) payload.replace_locations = true;
+    if (opts && opts.replaceCreatures) payload.replace_creatures = true;
     abortCinemaSaves();
     const controller = new AbortController();
     cinemaSaveControllers.set(gen, controller);
@@ -1262,14 +1547,21 @@
       if (!r.ok) throw new Error(errDetail(data));
       if (gen !== cinemaSaveGen) return;
       const base = emptyCinema();
-      // Prefer what we just sent for characters/locations so a racing DELETE/PATCH
-      // cannot resurrect cards that the UI already removed.
-      const chars = Array.isArray(payload.characters)
-        ? payload.characters
-        : data.characters || [];
-      const locs = Array.isArray(payload.locations)
-        ? payload.locations
-        : data.locations || [];
+      const chars = Array.isArray(data.characters)
+        ? data.characters
+        : Array.isArray(payload.characters)
+          ? payload.characters
+          : [];
+      const locs = Array.isArray(data.locations)
+        ? data.locations
+        : Array.isArray(payload.locations)
+          ? payload.locations
+          : [];
+      const creatures = Array.isArray(data.creatures)
+        ? data.creatures
+        : Array.isArray(payload.creatures)
+          ? payload.creatures
+          : [];
       state.cinema = {
         ...base,
         film_id: data.film_id || payload.film_id,
@@ -1291,13 +1583,18 @@
         seed_lock: !!(data.seed_lock != null ? data.seed_lock : payload.seed_lock),
         characters: chars,
         locations: locs,
+        creatures,
       };
       if (gen === cinemaSaveGen) cinemaForceLocalShots = false;
+      filmSaveStatus = "Kaydedildi";
       if (!quiet) toast(tt("cinema.saved"));
     } catch (e) {
       if (controller.signal.aborted || gen !== cinemaSaveGen) return;
-      if (!quiet) toast(String(e.message || e));
+      filmSaveStatus = "Kaydedilemedi";
+      toast(String(e.message || e));
+      return false;
     }
+    return true;
   }
 
   function cinemaLoraOptions(selected) {
@@ -1331,13 +1628,26 @@
       .replace(/'/g, "&#39;");
   }
 
+  function cinemaRefUrl(fileOrUrl) {
+    const raw = String(fileOrUrl || "").trim();
+    if (!raw) return "";
+    if (/^https?:\/\//i.test(raw) || raw.startsWith("data:") || raw.startsWith("blob:")) return raw;
+    if (raw.startsWith("/api/refs/")) return raw;
+    const file = raw.split(/[/\\]/).pop().split("?")[0];
+    return file ? "/api/refs/" + encodeURIComponent(file) : "";
+  }
+
   function cinemaAssetImages(item) {
     const imgs = Array.isArray(item?.images) ? item.images.filter((x) => x && (x.file || x.url)) : [];
-    if (imgs.length) return imgs.slice(0, 5);
-    if (item?.image) {
-      return [{ name: "", file: item.image, url: item.url || "/api/refs/" + item.image }];
-    }
-    return [];
+    const mapped = (imgs.length ? imgs : item?.image ? [{ name: "", file: item.image, url: item.url }] : [])
+      .slice(0, 5)
+      .map((im) => ({
+        ...im,
+        url: cinemaRefUrl(im.url || im.file),
+        file: String(im.file || "").split(/[/\\]/).pop().split("?")[0] || im.file,
+      }))
+      .filter((im) => im.url || im.file);
+    return mapped;
   }
 
   function cinemaCallSlug(name) {
@@ -1351,6 +1661,33 @@
       .replace(/ş/g, "s")
       .replace(/ü/g, "u")
       .replace(/[^a-z0-9]+/g, "") || "asset";
+  }
+
+  function cinemaRefDownloadUrl(fileOrUrl) {
+    const raw = String(fileOrUrl || "").trim();
+    if (!raw) return "";
+    let file = raw;
+    const m = raw.match(/\/api\/refs\/([^/?#]+)/i);
+    if (m) file = decodeURIComponent(m[1]);
+    else if (raw.includes("/") || raw.includes("\\")) file = raw.split(/[/\\]/).pop() || raw;
+    file = String(file).split("?")[0];
+    if (!file) return "";
+    return "/api/refs/" + encodeURIComponent(file) + "?download=1";
+  }
+
+  function downloadCinemaRef(fileOrUrl, suggestedName) {
+    const href = cinemaRefDownloadUrl(fileOrUrl);
+    if (!href) {
+      toast(tt("cinema.noImg") || "Görsel yok");
+      return;
+    }
+    const a = document.createElement("a");
+    a.href = href;
+    a.download = String(suggestedName || "").trim() || "h3-ref.png";
+    a.rel = "noopener";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
   }
 
   function cinemaFolderHtml(item) {
@@ -1371,14 +1708,19 @@
         imgs
           .map((im, i) => {
             const call = im.name || slug + (i + 1);
-            const src = htmlEsc(im.url || "/api/refs/" + im.file);
+            const src = htmlEsc(im.url || cinemaRefUrl(im.file));
             const file = htmlEsc(im.file || "");
+            const dlName = htmlEsc((item?.name || slug) + "-" + call + ".png");
             return (
               '<figure class="cinema-asset">' +
               '<img src="' +
               src +
               '" alt="' +
               htmlEsc(call) +
+              '" data-full="' +
+              src +
+              '" title="' +
+              htmlEsc(tt("cinema.openImgHint") || "Görseli aç") +
               '" />' +
               '<figcaption class="cinema-call" data-call="' +
               htmlEsc(call) +
@@ -1387,6 +1729,13 @@
               '">' +
               htmlEsc(call) +
               "</figcaption>" +
+              '<button type="button" class="cinema-img-dl" data-file="' +
+              file +
+              '" data-name="' +
+              dlName +
+              '" title="' +
+              htmlEsc(tt("cinema.downloadImg") || "İndir") +
+              '">↓</button>' +
               '<button type="button" class="cinema-img-del" data-file="' +
               file +
               '" title="' +
@@ -1400,18 +1749,87 @@
     return '<div class="cinema-folder-wrap">' + tab + body + "</div>";
   }
 
+  function ensureCinemaImgLightbox() {
+    let box = $("cinema-img-lightbox");
+    if (box) return box;
+    box = document.createElement("div");
+    box.id = "cinema-img-lightbox";
+    box.className = "cinema-img-lightbox hidden";
+    box.setAttribute("aria-hidden", "true");
+    box.innerHTML =
+      '<button type="button" class="cinema-img-lightbox-close" aria-label="Close">×</button>' +
+      '<button type="button" class="btn-secondary cinema-img-lightbox-dl" id="cinema-img-lightbox-dl">' +
+      htmlEsc(tt("cinema.downloadImg") || "İndir") +
+      "</button>" +
+      '<img alt="" />';
+    document.body.appendChild(box);
+    const close = () => {
+      box.classList.add("hidden");
+      box.setAttribute("aria-hidden", "true");
+      const img = box.querySelector("img");
+      if (img) img.removeAttribute("src");
+      box.dataset.file = "";
+      box.dataset.name = "";
+    };
+    box.addEventListener("click", (e) => {
+      if (e.target === box || e.target.classList.contains("cinema-img-lightbox-close")) close();
+    });
+    box.querySelector(".cinema-img-lightbox-dl")?.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      downloadCinemaRef(box.dataset.file || box.querySelector("img")?.src, box.dataset.name);
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && !box.classList.contains("hidden")) close();
+    });
+    return box;
+  }
+
+  function openCinemaAssetImage(src, opts) {
+    const url = String(src || "").trim();
+    if (!url) return;
+    const box = ensureCinemaImgLightbox();
+    const img = box.querySelector("img");
+    if (img) img.src = url;
+    box.dataset.file = String(opts?.file || url).trim();
+    box.dataset.name = String(opts?.name || "h3-ref.png").trim();
+    const dlBtn = box.querySelector(".cinema-img-lightbox-dl");
+    if (dlBtn) dlBtn.textContent = tt("cinema.downloadImg") || "İndir";
+    box.classList.remove("hidden");
+    box.setAttribute("aria-hidden", "false");
+  }
+
   function cinemaCardHtml(item, kind) {
     const isChar = kind === "character";
-    const nameLabel = isChar ? tt("cinema.charName") : tt("cinema.locName");
+    const isCreature = kind === "creature";
+    const nameLabel = isCreature
+      ? tt("cinema.creatureName")
+      : isChar
+        ? tt("cinema.charName")
+        : tt("cinema.locName");
     const descLabel = tt("cinema.desc");
-    const namePh = isChar ? "Ada" : "Rooftop";
-    const descPh = isChar ? tt("cinema.charDescPh") : tt("cinema.locDescPh");
+    const namePh = isCreature ? "Emberborn Dragon" : isChar ? "Ada" : "Rooftop";
+    const descPh = isCreature
+      ? tt("cinema.creatureDescPh")
+      : isChar
+        ? tt("cinema.charDescPh")
+        : tt("cinema.locDescPh");
     const lora = isChar
       ? '<label class="cinema-field-label">' +
         htmlEsc(tt("cinema.charLora")) +
         '</label><select data-field="lora_id">' +
         cinemaLoraOptions(item.lora_id || "") +
         "</select>"
+      : "";
+    const voice = isChar
+      ? '<label class="cinema-field-label">' +
+        htmlEsc(tt("cinema.voice")) +
+        "</label>" +
+        '<textarea data-field="voice" rows="2" placeholder="' +
+        htmlEsc(tt("cinema.voicePh")) +
+        '">' +
+        htmlEsc(item.voice) +
+        "</textarea>"
       : "";
     return (
       '<div class="cinema-card" data-id="' +
@@ -1437,16 +1855,7 @@
       '">' +
       htmlEsc(item.notes) +
       "</textarea>" +
-      (isChar
-        ? '<label class="cinema-field-label">' +
-          htmlEsc(tt("cinema.voice")) +
-          "</label>" +
-          '<textarea data-field="voice" rows="2" placeholder="' +
-          htmlEsc(tt("cinema.voicePh")) +
-          '">' +
-          htmlEsc(item.voice) +
-          "</textarea>"
-        : "") +
+      voice +
       lora +
       '<div class="row-btns"><label class="file-pick file-pick-inline">' +
       '<input type="file" class="file-pick-input cinema-img" accept="image/*" multiple' +
@@ -1455,6 +1864,11 @@
       '<span class="file-pick-btn">' +
       htmlEsc(tt("cinema.uploadImg")) +
       "</span></label>" +
+      '<button type="button" class="btn-secondary cinema-lib-save" title="' +
+      htmlEsc(tt("cinema.saveLibTitle") || "") +
+      '">' +
+      htmlEsc(tt("cinema.saveLib")) +
+      "</button>" +
       '<span class="muted cinema-img-cap">' +
       htmlEsc(tf("cinema.imgMax", { slug: cinemaCallSlug(item.name) })) +
       "</span>" +
@@ -1464,6 +1878,187 @@
     );
   }
 
+  function cinemaLibraryCardHtml(item, kind) {
+    const imgs = cinemaAssetImages(item);
+    const thumb = imgs[0];
+    const src = thumb
+      ? htmlEsc(thumb.url || cinemaRefUrl(thumb.file))
+      : "";
+    return (
+      '<div class="cinema-lib-card" data-id="' +
+      htmlEsc(item.id) +
+      '" data-kind="' +
+      kind +
+      '">' +
+      (src
+        ? '<img class="cinema-lib-thumb" src="' +
+          src +
+          '" alt="" data-full="' +
+          src +
+          '" data-file="' +
+          htmlEsc(thumb?.file || "") +
+          '" data-name="' +
+          htmlEsc((item.name || "asset") + ".png") +
+          '" />'
+        : '<div class="cinema-lib-thumb is-empty"></div>') +
+      '<div class="cinema-lib-meta">' +
+      "<b>" +
+      htmlEsc(item.name || tt("cinema.untitled")) +
+      "</b>" +
+      '<span class="muted">' +
+      htmlEsc((item.notes || "").slice(0, 80)) +
+      "</span>" +
+      '<div class="row-btns">' +
+      '<button type="button" class="cta cinema-lib-pull">' +
+      htmlEsc(tt("cinema.pullLib")) +
+      "</button>" +
+      (item._inFilm
+        ? '<span class="muted">' + htmlEsc(tt("cinema.libInFilm") || "Filmde") + "</span>"
+        : "") +
+      '<button type="button" class="btn-ghost cinema-lib-del">' +
+      htmlEsc(tt("cinema.del")) +
+      "</button>" +
+      "</div></div></div>"
+    );
+  }
+
+  async function loadCinemaLibrary() {
+    try {
+      const data = await fetch("/api/cinema/library").then((r) => r.json());
+      state.cinemaLibrary = {
+        characters: Array.isArray(data.characters) ? data.characters : [],
+        locations: Array.isArray(data.locations) ? data.locations : [],
+        creatures: Array.isArray(data.creatures) ? data.creatures : [],
+      };
+    } catch {
+      state.cinemaLibrary = state.cinemaLibrary || {
+        characters: [],
+        locations: [],
+        creatures: [],
+      };
+    }
+    renderCinemaLibrary("character");
+    renderCinemaLibrary("creature");
+    renderCinemaLibrary("location");
+  }
+
+  function renderCinemaLibrary(kind) {
+    const meta = cinemaKindMeta(kind);
+    const root = $(meta.libHost);
+    if (!root) return;
+    const filmItems = ensureCinema()[meta.key] || [];
+    const inFilm = new Set(
+      filmItems.flatMap((x) =>
+        [String(x.library_id || ""), String(x.id || ""), String(x.name || "").toLowerCase()].filter(Boolean)
+      )
+    );
+    const items = ((state.cinemaLibrary && state.cinemaLibrary[meta.key]) || []).map((x) => ({
+      ...x,
+      _inFilm:
+        inFilm.has(String(x.id || "")) ||
+        inFilm.has(String(x.library_id || "")) ||
+        inFilm.has(String(x.name || "").toLowerCase()),
+    }));
+    if (!items.length) {
+      root.innerHTML =
+        '<p class="muted cinema-lib-empty">' + htmlEsc(tt("cinema.libEmpty")) + "</p>";
+      return;
+    }
+    root.innerHTML = items.map((x) => cinemaLibraryCardHtml(x, meta.kind)).join("");
+  }
+
+  async function saveAllCinemaAssetsToLibrary() {
+    const c = ensureCinema();
+    let n = 0;
+    for (const kind of ["character", "creature", "location"]) {
+      const meta = cinemaKindMeta(kind);
+      for (const asset of c[meta.key] || []) {
+        if (!asset?.id) continue;
+        try {
+          await saveCinemaAssetToLibrary(meta.kind, asset.id, { quiet: true });
+          n += 1;
+        } catch {
+          /* keep going */
+        }
+      }
+    }
+    await loadCinemaLibrary();
+    toast(tf("cinema.savedAllLib", { n: String(n) }));
+    return n;
+  }
+
+  function openCinemaAssetLibrary() {
+    const grid = document.querySelector("#view-cinema .cinema-grid");
+    if (grid) grid.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    setCinemaAssetTab("character", "list");
+    setCinemaAssetTab("creature", "list");
+    setCinemaAssetTab("location", "list");
+    setCinemaFold("characters", true);
+    setCinemaFold("creatures", true);
+    setCinemaFold("locations", true);
+    void loadCinemaLibrary();
+  }
+
+  async function saveCinemaAssetToLibrary(kind, assetId, opts) {
+    const meta = cinemaKindMeta(kind);
+    const r = await fetch("/api/cinema/library/save", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ kind: meta.kind, asset_id: assetId }),
+    });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(errDetail(data));
+    if (data.library) {
+      state.cinemaLibrary = state.cinemaLibrary || {
+        characters: [],
+        locations: [],
+        creatures: [],
+      };
+      state.cinemaLibrary.characters =
+        data.library.characters || state.cinemaLibrary.characters;
+      state.cinemaLibrary.locations =
+        data.library.locations || state.cinemaLibrary.locations;
+      state.cinemaLibrary.creatures =
+        data.library.creatures || state.cinemaLibrary.creatures;
+    } else {
+      await loadCinemaLibrary();
+    }
+    renderCinemaLibrary(meta.kind);
+    if (!opts?.quiet) toast(tf("cinema.savedLib", { name: data.asset?.name || "" }));
+    return data.asset;
+  }
+
+  async function pullCinemaLibraryAsset(kind, libraryId) {
+    const meta = cinemaKindMeta(kind);
+    const r = await fetch("/api/cinema/library/pull", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ kind: meta.kind, library_id: libraryId }),
+    });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(errDetail(data));
+    if (data.cinema) {
+      const base = emptyCinema();
+      state.cinema = {
+        ...base,
+        ...data.cinema,
+        setup: { ...base.setup, ...(data.cinema.setup || {}) },
+        audio: { ...base.audio, ...(data.cinema.audio || {}) },
+        characters: data.cinema.characters || [],
+        locations: data.cinema.locations || [],
+        creatures: data.cinema.creatures || [],
+      };
+      state.cinemaLoaded = true;
+    } else {
+      await loadCinema();
+    }
+    setCinemaAssetTab(meta.kind, "library");
+    setCinemaFold(meta.fold, true);
+    renderCinema();
+    if (filmWorkspace) filmWorkspace.render();
+    toast(tf("cinema.pulledLib", { name: data.asset?.name || "" }));
+  }
+
   function renderCinemaCharacterModal() {
     const modal = $("cinema-character-modal");
     const item = state.selectedCharacter;
@@ -1471,6 +2066,9 @@
     $("cinema-character-name").value = item.name || "";
     $("cinema-character-notes").value = item.notes || "";
     $("cinema-character-voice").value = item.voice || "";
+    $('cinema-character-appearance').value=item.appearance || 'Ana görünüm';
+    $('cinema-character-identity').innerHTML=(ensureCinema().characters || []).filter(a=>a.id===item.id || !a.identity_id || a.identity_id===a.id).map(a=>`<option value="${htmlEsc(a.id)}" ${(item.identity_id||item.id)===a.id?'selected':''}>${htmlEsc(a.name)}${a.id===item.id?' (bağımsız kimlik)':''}</option>`).join('');
+
     $("cinema-character-lora").innerHTML = cinemaLoraOptions(item.lora_id || "");
     modal.classList.remove("hidden");
     modal.setAttribute("aria-hidden", "false");
@@ -1490,6 +2088,8 @@
       name: $("cinema-character-name")?.value || "",
       notes: $("cinema-character-notes")?.value || "",
       voice: $("cinema-character-voice")?.value || "",
+      identity_id: $("cinema-character-identity")?.value || item.id,
+      appearance: $("cinema-character-appearance")?.value || "Ana görünüm",
       lora_id: $("cinema-character-lora")?.value || "",
     });
     if (!saved) return;
@@ -1541,7 +2141,10 @@
       seen.add(s.toLowerCase());
       out.push(s);
     };
-    (c.characters || []).concat(c.locations || []).forEach((item) => {
+    (c.characters || [])
+      .concat(c.creatures || [])
+      .concat(c.locations || [])
+      .forEach((item) => {
       cinemaAssetImages(item).forEach((im) => {
         if (im.name && low.includes(String(im.name).toLowerCase())) push(im.name);
       });
@@ -1599,7 +2202,7 @@
 
   function cinemaShotHtml(shot, index) {
     const mode = shot.mode === "continue" ? "continue" : "t2v";
-    const calls = cinemaShotCalls(shot.text);
+    const calls = Array.isArray(shot.bindings) ? shot.bindings.map(b => b.snapshot?.name || [...ensureCinema().characters,...ensureCinema().creatures,...ensureCinema().locations].find(a=>a.id===b.asset_id)?.name || "Eksik kart") : cinemaShotCalls(shot.text);
     const jobMeta = cinemaShotJobMeta(shot.id, index);
     const jobCls = jobMeta.cls;
     const jobLabel = jobMeta.label;
@@ -1618,8 +2221,11 @@
         '" data-mode="continue">' +
         tt("plan.cont") +
         "</button></div>";
+    const active = state.cinemaActiveShotId === shot.id ? " is-active" : "";
     return (
-      '<article class="cinema-shot" data-id="' +
+      '<article class="cinema-shot' +
+      active +
+      '" data-id="' +
       htmlEsc(shot.id) +
       '"><div class="cinema-shot-head"><span class="idx">Shot ' +
       (index + 1) +
@@ -1645,11 +2251,24 @@
     );
   }
 
-  function renderCinemaPills() {
-    const host = $("cinema-pills");
+  function selectCinemaShot(shotId, { scroll = true } = {}) {
+    if (!shotId) return;
+    state.cinemaActiveShotId = shotId;
+    document.querySelectorAll(".cinema-shot").forEach((el) => {
+      el.classList.toggle("is-active", el.dataset.id === shotId);
+    });
+    document.querySelectorAll(".timeline-clip").forEach((el) => {
+      el.classList.toggle("is-active", el.dataset.shotId === shotId);
+    });
+    if (!scroll) return;
+    const card = document.querySelector(`.cinema-shot[data-id="${CSS.escape(shotId)}"]`);
+    const clip = document.querySelector(`.timeline-clip[data-shot-id="${CSS.escape(shotId)}"]`);
+    card?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    clip?.scrollIntoView({ inline: "nearest", block: "nearest", behavior: "smooth" });
+  }
+
+  function syncCinemaPillHost(host, keys, c) {
     if (!host) return;
-    const c = ensureCinema();
-    const keys = ["look", "camera", "palette", "lighting", "era", "purpose", "style"];
     if (host.querySelector(".film-pill.open")) {
       host.querySelectorAll(".film-pill").forEach((pill) => {
         const key = pill.dataset.setup;
@@ -1665,6 +2284,55 @@
     host.innerHTML = keys
       .map((key) => filmPillHtml(key, (c.setup && c.setup[key]) || "auto"))
       .join("");
+  }
+
+  function renderCinemaPills() {
+    const c = ensureCinema();
+    CINEMA_PILL_HOSTS.forEach((row) => {
+      syncCinemaPillHost($(row.id), row.keys, c);
+    });
+  }
+
+  function onCinemaPillClick(e) {
+    const option = e.target.closest(".film-pill-option");
+    const pill = e.target.closest(".film-pill");
+    if (option && pill) {
+      e.stopPropagation();
+      const key = pill.dataset.setup;
+      const id = option.dataset.id || "auto";
+      if (key === "look") {
+        applyCinemaLookPreset(id);
+        pill.classList.remove("open");
+        renderCinemaPills();
+        renderCinemaAudio();
+        toast(tt("cinema.presetApplied"));
+        void saveCinema(true);
+        return;
+      }
+      const c = ensureCinema();
+      c.setup = c.setup || {};
+      c.setup[key] = id;
+      // Individual axis change — clear bundled look so Tür/Stil/Kamera stay honest
+      if (key !== "look" && c.setup.look && c.setup.look !== "auto") {
+        c.setup.look = "auto";
+      }
+      if (key === "purpose" && id && id !== "auto") {
+        setProjectPurposes(id);
+      }
+      if (key === "style" && id && id !== "auto") {
+        state.projectStyle = id;
+      }
+      pill.classList.remove("open");
+      renderCinemaPills();
+      void saveCinema(true);
+      return;
+    }
+    if (pill) {
+      e.stopPropagation();
+      const open = pill.classList.contains("open");
+      document.querySelectorAll(cinemaPillAllSelector()).forEach((el) => el.classList.remove("open"));
+      if (!open) pill.classList.add("open");
+    }
   }
 
   function renderCinemaKnobs() {
@@ -1685,29 +2353,35 @@
     const speed = $("cinema-speed-chips");
     if (speed) {
       speed.querySelectorAll("button").forEach((btn) => {
+        const kind = btn.dataset.speed;
         const on =
-          btn.dataset.speed === "draft"
+          kind === "draft"
             ? (q === "352" || q === "480") && st <= 12
-            : (q === "736" || q === "768") && st >= 18;
+            : kind === "mid"
+              ? (q === "736" || q === "768") && st >= 15 && st < 22
+              : kind === "high"
+                ? q === "1088" && st >= 20
+                : false;
         btn.classList.toggle("on", on);
       });
     }
     const hint = $("cinema-prod-hint");
-    if (hint) {
-      const spec = ($("cinema-lora-select") ? state.loraCatalog || [] : []).find(
-        (x) => x.id === $("cinema-lora-select")?.value
-      );
-      const graphs = spec && spec.file ? (spec.graphs || ["fl2va", "ref2va"]).join("+") : "";
-      const vram =
-        q === "1088" || q === "768"
-          ? tt("quality.vramHigh")
-          : q === "352" || q === "480"
-            ? tt("quality.vramLow")
-            : tt("quality.vramMid");
-      hint.textContent = graphs
-        ? tf("cinema.prodHintLora", { graphs, vram, q, st })
-        : tf("cinema.prodHint", { vram, q, st });
-    }
+    const meta = $("cinema-advanced-meta");
+    const spec = ($("cinema-lora-select") ? state.loraCatalog || [] : []).find(
+      (x) => x.id === $("cinema-lora-select")?.value
+    );
+    const graphs = spec && spec.file ? (spec.graphs || ["fl2va", "ref2va"]).join("+") : "";
+    const vram =
+      q === "1088" || q === "768"
+        ? tt("quality.vramHigh")
+        : q === "352" || q === "480"
+          ? tt("quality.vramLow")
+          : tt("quality.vramMid");
+    const hintText = graphs
+      ? tf("cinema.prodHintLora", { graphs, vram, q, st })
+      : tf("cinema.prodHint", { vram, q, st });
+    if (hint) hint.textContent = hintText;
+    if (meta) meta.textContent = hintText;
     const chips = $("cinema-quality-chips");
     if (chips) {
       chips.querySelectorAll("button").forEach((btn) => {
@@ -1770,11 +2444,60 @@
     }
   }
 
+  let filmWorkspace = null;
+  let filmSaveStatus = 'Kaydedildi';
+  let filmNavList = [];
+  function renderFilmWorkspace() {
+    if (!window.createFilmWorkspace) return;
+    if (!filmWorkspace) filmWorkspace = window.createFilmWorkspace({
+      get: ensureCinema, jobs: () => state.jobs || [], toast,
+      saveStatus: () => filmSaveStatus,
+      films: () => filmNavList,
+      switchFilm: async (id) => {
+        if (!id || id === ensureCinema().film_id) return;
+        await cinemaFilmAction("switch", id);
+        await fillCinemaFilms();
+        toast(tt("cinema.filmSwitched"));
+      },
+      openLibrary: () => openCinemaAssetLibrary(),
+      saveAllToLibrary: () => saveAllCinemaAssetsToLibrary(),
+      save: async () => { renderCinemaShots(); if (await saveCinema(true) === false) throw Error("Kayıt başarısız; değişiklikler henüz diske yazılmadı."); },
+      select: id => selectCinemaShot(id, {scroll:false}),
+      filter: (chapter, id) => {
+        document.querySelectorAll('#cinema-shots .cinema-shot').forEach(el => {
+          const s=cinemaShotById(el.dataset.id);
+          el.hidden=!!s && (s.chapter || 'Bölüm 1')!==chapter;
+        });
+      },
+      produce: shots => produceCinema(shots),
+      approve: async (shot, job) => {
+        if(await saveCinema(true)===false)throw Error('Önce kayıt hatasını giderin.');
+        const r=await fetch(`/api/cinema/shots/${encodeURIComponent(shot.id)}/approve`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({film_id:ensureCinema().film_id,job_id:job.id})});
+        const body=await r.json();if(!r.ok)throw Error(body.detail||'Onaylanamadı');return body;
+      },
+      importFilm: async data => {
+        await saveCinema(true);
+        const r=await fetch('/api/cinema/films', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'new'})});
+        if(!r.ok) throw Error('Yeni film oluşturulamadı');
+        const base=await r.json();
+        state.cinema={...emptyCinema(), ...base, ...data};
+        state.cinemaLoaded=true;
+        $('cinema-title').value=data.title;
+        $('cinema-role-script').value='';
+        setCinemaStudioMode('assets');
+        await saveCinema(true);
+        await fillCinemaFilms();renderCinema();
+      },
+    });
+    filmWorkspace.render();
+  }
+
   function renderCinemaShots() {
     const host = $("cinema-shots");
     if (!host) return;
     const shots = ensureCinema().shots || [];
     host.innerHTML = shots.map((s, i) => cinemaShotHtml(s, i)).join("");
+    if (filmWorkspace) renderFilmWorkspace();
   }
 
   function renderCinemaTimeline() {
@@ -1795,7 +2518,8 @@
     shots.forEach((shot, index) => {
       const left = (offset / scale) * 100;
       const width = (shotDuration / scale) * 100;
-      const block = `<button type="button" class="timeline-clip" data-shot-id="${htmlEsc(shot.id)}" style="left:${left}%;width:${width}%" title="Shot ${index + 1} · ${shotDuration} sn"><b>${index + 1}</b><span>${htmlEsc(shot.text.slice(0, 32))}</span></button>`;
+      const active = state.cinemaActiveShotId === shot.id ? " is-active" : "";
+      const block = `<button type="button" class="timeline-clip${active}" data-shot-id="${htmlEsc(shot.id)}" style="left:${left}%;width:${width}%" title="Shot ${index + 1} · ${shotDuration} sn"><b>${index + 1}</b><span>${htmlEsc(shot.text.slice(0, 32))}</span></button>`;
       if (lanes.video) lanes.video.insertAdjacentHTML("beforeend", block);
       if (lanes.dialogue && cinemaAudio().mode === "film") lanes.dialogue.insertAdjacentHTML("beforeend", block);
       offset += shotDuration;
@@ -1810,6 +2534,24 @@
   function syncCinemaShotJobs() {
     const host = $("cinema-shots");
     if (!host) return;
+    // Promote finished production shots to review so the strip leaves "Üretimde".
+    let dirty = false;
+    (ensureCinema().shots || []).forEach((shot) => {
+      if (shot.review !== "producing" && shot.review !== "draft") return;
+      const related = (state.jobs || []).filter(
+        (j) => j.shot_id === shot.id && (!j.film_id || j.film_id === ensureCinema().film_id)
+      );
+      if (!related.length) return;
+      const busy = related.some((j) =>
+        ["queued", "running", "processing", "uploading"].includes(j.status)
+      );
+      const done = related.some((j) => j.status === "done");
+      if (!busy && done && shot.review !== "approved") {
+        shot.review = "review";
+        dirty = true;
+      }
+    });
+    if (dirty && !cinemaTypingShots()) void saveCinema(true);
     if (!cinemaTypingShots()) {
       renderCinemaShots();
       return;
@@ -1831,10 +2573,11 @@
       badge.className = "cinema-shot-job" + meta.cls;
       badge.textContent = meta.label;
     });
+    if (filmWorkspace) filmWorkspace.render();
   }
 
   function cinemaAssetCardsRoot(kind) {
-    return kind === "character" ? $("cinema-chars") : $("cinema-locs");
+    return cinemaKindMeta(kind).host ? $(cinemaKindMeta(kind).host) : null;
   }
 
   function cinemaAssetCardsTyping(kind) {
@@ -1850,7 +2593,7 @@
 
   function renderCinemaAssetCards(kind, opts) {
     const force = !!(opts && opts.force);
-    const key = kind === "character" ? "characters" : "locations";
+    const key = cinemaKindMeta(kind).key;
     const root = cinemaAssetCardsRoot(kind);
     if (!root) return;
     const items = ensureCinema()[key] || [];
@@ -1867,11 +2610,13 @@
     if ($("cinema-role-script") && document.activeElement !== $("cinema-role-script")) {
       $("cinema-role-script").value = c.role_script || "";
     }
+    renderFilmWorkspace();
     renderCinemaPills();
     renderCinemaKnobs();
     renderCinemaAudio();
     renderCinemaTimeline();
     renderCinemaAssetCards("character");
+    renderCinemaAssetCards("creature");
     renderCinemaAssetCards("location");
     if (
       $("cinema-shots") &&
@@ -1883,13 +2628,14 @@
       renderCinemaShots();
     }
     const nC = (c.characters || []).length;
+    const nM = (c.creatures || []).length;
     const nL = (c.locations || []).length;
     const nS = (c.shots || []).filter((s) => (s.text || "").trim()).length;
     syncCinemaStudioMode();
     if ($("cinema-hint") && cinemaStudioMode() === "assets") {
       $("cinema-hint").textContent =
-        nC || nL || nS
-          ? tf("cinema.hintCounts", { c: nC, l: nL, s: nS })
+        nC || nM || nL || nS
+          ? tf("cinema.hintCounts", { c: nC, m: nM, l: nL, s: nS })
           : tt("cinema.hintAssets");
     }
     syncCinemaFold();
@@ -1902,6 +2648,20 @@
     cinemaPreviewTimer = setTimeout(() => void refreshCinemaPreview(), 450);
   }
 
+  function cinemaFilmOptionLabel(f) {
+    const id = String(f.id || "").trim();
+    let title = String(f.title || "").trim();
+    if (!title || title === id) {
+      title = tt("cinema.untitledFilm") || "Adsız film";
+    }
+    const nC = Number(f.characters) || 0;
+    const nL = Number(f.locations) || 0;
+    const shortId = id.length > 6 ? id.slice(0, 6) : id;
+    const bits = [title + (shortId ? " · " + shortId : "")];
+    if (nC || nL) bits.push(nC + " kar · " + nL + " mek");
+    return bits.join(" · ");
+  }
+
   async function fillCinemaFilms() {
     const sel = $("cinema-film-select");
     if (!sel) return;
@@ -1909,6 +2669,11 @@
       const data = await fetch("/api/cinema/films").then((r) => r.json());
       const films = data.films || [];
       const active = ensureCinema().film_id || data.active || "";
+      filmNavList = films.map((f) => ({
+        id: f.id,
+        title: f.title || f.id,
+        meta: cinemaFilmOptionLabel(f),
+      }));
       sel.innerHTML = films
         .map((f) => {
           const on = f.id === active ? " selected" : "";
@@ -1918,14 +2683,23 @@
             '"' +
             on +
             ">" +
-            htmlEsc(f.title || f.id) +
+            htmlEsc(cinemaFilmOptionLabel(f)) +
             "</option>"
           );
         })
         .join("");
       if (!films.length) {
         sel.innerHTML = '<option value="">—</option>';
+        filmNavList = [];
       }
+      sel.title = tt("cinema.filmSelectHint") || "Film projesi (karakterler filme aittir)";
+      const delBtn = $("btn-cinema-film-del");
+      if (delBtn) {
+        delBtn.disabled = films.length === 0;
+        delBtn.removeAttribute("aria-disabled");
+        if (films.length === 0) delBtn.setAttribute("aria-disabled", "true");
+      }
+      if (filmWorkspace) filmWorkspace.render();
     } catch {
       /* ignore */
     }
@@ -1934,6 +2708,7 @@
   async function refreshCinemaPreview() {
     const pre = $("cinema-preview-text");
     if (!pre) return;
+    if (!state.cinemaLoaded) return;
     if (cinemaTypingShots() || cinemaTypingIn("cinema-role-script")) return;
     try {
       await saveCinema(true);
@@ -1967,36 +2742,80 @@
     if (kind === "draft") {
       c.quality = "480";
       c.steps = 10;
-      c.duration = Number($("cinema-duration")?.value) || c.duration || 5;
-    } else {
+    } else if (kind === "mid" || kind === "final") {
       c.quality = "736";
-      c.steps = 20;
+      c.steps = 18;
+    } else {
+      c.quality = "1088";
+      c.steps = 22;
     }
+    c.duration = 5;
+    if ($("cinema-duration")) $("cinema-duration").value = "5";
     if ($("steps")) $("steps").value = String(c.steps);
+    setDuration(5);
     setQuality(c.quality);
     renderCinemaKnobs();
     void saveCinema(true);
-    toast(kind === "draft" ? tt("cinema.draftToast") : tt("cinema.finalToast"));
+    const toastKey =
+      kind === "draft"
+        ? "cinema.draftToast"
+        : kind === "mid" || kind === "final"
+          ? "cinema.midToast"
+          : "cinema.highToast";
+    toast(tt(toastKey));
+  }
+
+  async function deleteCinemaFilmSave() {
+    const sel = $("cinema-film-select");
+    const id = String(sel?.value || ensureCinema().film_id || "").trim();
+    if (!id) {
+      toast(tt("cinema.filmNone") || "Silinecek kayıt yok");
+      return;
+    }
+    const label = sel?.selectedOptions?.[0]?.textContent?.trim() || id;
+    const msg =
+      (typeof window.t === "function" ? window.t("confirm.deleteFilm") : "") ||
+      "Bu film kaydı silinsin mi? Karakter ve mekan kartları da gider.";
+    if (!confirm(msg.replace("{name}", label))) return;
+    try {
+      toast(tt("cinema.filmDeleting") || "Film kaydı siliniyor…");
+      await cinemaFilmAction("delete", id);
+      toast(tt("cinema.filmDeleted") || "Film kaydı silindi");
+    } catch (err) {
+      toast(String(err.message || err));
+    }
   }
 
   async function cinemaFilmAction(action, id) {
+    if (action === "delete" || action === "switch" || action === "new") {
+      cinemaSaveGen += 1;
+      abortCinemaSaves();
+    }
     const r = await fetch("/api/cinema/films", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ action, id: id || "" }),
     });
     const data = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(errDetail(data));
+    if (!r.ok) throw new Error(errDetail(data) || "film işlemi başarısız");
     const base = emptyCinema();
     state.cinema = {
       ...base,
       ...data,
       setup: { ...base.setup, ...(data.setup || {}) },
       audio: { ...base.audio, ...(data.audio || {}) },
+      characters: Array.isArray(data.characters) ? data.characters : [],
+      locations: Array.isArray(data.locations) ? data.locations : [],
+      creatures: Array.isArray(data.creatures) ? data.creatures : [],
+      shots: Array.isArray(data.shots) ? data.shots : [],
     };
+    state.cinemaLoaded = true;
     renderCinema();
     await fillCinemaFilms();
-    void refreshCinemaPreview();
+    // After delete, do not auto-save/preview — that can race and resurrect files
+    if (action !== "delete") {
+      void refreshCinemaPreview();
+    }
   }
 
   const CINEMA_FOLD_KEY = "h3-cinema-fold";
@@ -2010,6 +2829,7 @@
     }
     return {
       characters: stored.characters !== false,
+      creatures: stored.creatures !== false,
       locations: stored.locations !== false,
     };
   }
@@ -2040,8 +2860,10 @@
     const c = ensureCinema();
     const nC = (c.characters || []).length;
     const nL = (c.locations || []).length;
+    const nM = (c.creatures || []).length;
     if ($("cinema-char-count")) $("cinema-char-count").textContent = String(nC);
     if ($("cinema-loc-count")) $("cinema-loc-count").textContent = String(nL);
+    if ($("cinema-creature-count")) $("cinema-creature-count").textContent = String(nM);
     if ($("cinema-char-summary")) {
       $("cinema-char-summary").innerHTML = cinemaFoldSummaryHtml(
         c.characters,
@@ -2050,6 +2872,12 @@
     }
     if ($("cinema-loc-summary")) {
       $("cinema-loc-summary").innerHTML = cinemaFoldSummaryHtml(c.locations, tt("cinema.noLocs"));
+    }
+    if ($("cinema-creature-summary")) {
+      $("cinema-creature-summary").innerHTML = cinemaFoldSummaryHtml(
+        c.creatures,
+        tt("cinema.noCreatures")
+      );
     }
     document.querySelectorAll(".cinema-stack[data-fold]").forEach((stack) => {
       const key = stack.dataset.fold;
@@ -2061,7 +2889,7 @@
   }
 
   function cinemaItem(kind, id) {
-    const key = kind === "character" ? "characters" : "locations";
+    const key = cinemaKindMeta(kind).key;
     const aid = String(id || "").trim();
     return (state.cinema[key] || []).find((x) => String(x.id || "") === aid);
   }
@@ -2075,7 +2903,8 @@
     abortCinemaSaves();
     const assetKey = `${kind}:${aid}`;
     cinemaAssetVersions.set(assetKey, (cinemaAssetVersions.get(assetKey) || 0) + 1);
-    const key = kind === "character" ? "characters" : "locations";
+    const meta = cinemaKindMeta(kind);
+    const key = meta.key;
     const c = ensureCinema();
     const removedName = String((cinemaItem(kind, aid) || {}).name || "").trim();
     if (kind === "character" && String(state.selectedCharacter?.id || "") === aid) {
@@ -2085,22 +2914,27 @@
     renderCinemaAssetCards(kind, { force: true });
     renderCinema();
     clearTimeout(cinemaPreviewTimer);
-    const path =
-      kind === "character"
-        ? `/api/cinema/character/${encodeURIComponent(aid)}`
-        : `/api/cinema/location/${encodeURIComponent(aid)}`;
+    const path = `${meta.api}/${encodeURIComponent(aid)}`;
     try {
       const r = await fetch(path, { method: "DELETE" });
       const data = await r.json().catch(() => ({}));
-      // 404 = already gone on disk; still lock the filtered local list via PUT
       if (!r.ok && r.status !== 404) throw new Error(errDetail(data) || "silinemedi");
-      // Persist filtered cards so a late saveCinema/PATCH cannot resurrect them
-      await saveCinema(true);
+      await saveCinema(true, {
+        replaceCharacters: kind === "character",
+        replaceLocations: kind === "location",
+        replaceCreatures: kind === "creature",
+      });
       if ((cinemaAssetVersions.get(assetKey) || 0) > 0) {
         cinemaAssetVersions.delete(assetKey);
       }
       if (removedName) scrubDirectorBriefName(removedName);
-      toast(kind === "character" ? tt("cinema.charDeleted") : tt("cinema.locDeleted"));
+      toast(
+        kind === "creature"
+          ? tt("cinema.creatureDeleted")
+          : kind === "character"
+            ? tt("cinema.charDeleted")
+            : tt("cinema.locDeleted")
+      );
     } catch (e) {
       if ((cinemaAssetVersions.get(assetKey) || 0) > 0) {
         cinemaAssetVersions.delete(assetKey);
@@ -2121,7 +2955,14 @@
     } catch {
       /* ignore */
     }
-    return "seamless";
+    return "assets";
+  }
+
+  function filmHasStillCards() {
+    const c = ensureCinema();
+    return ["characters", "creatures", "locations"].some((key) =>
+      (c[key] || []).some((a) => cinemaAssetImages(a).length || (a.name || "").trim())
+    );
   }
 
   function setCinemaStudioMode(mode, { persist = true } = {}) {
@@ -2189,7 +3030,20 @@
   }
 
   async function openCinemaStudio() {
-    setStudioWorkspace("director");
+    if (state.studioWorkspace !== "director") {
+      state.studioWorkspace = "director";
+      document.body.classList.add("ws-director");
+      document.body.classList.remove("ws-scene");
+      document.querySelectorAll("#workspace-switch .chip[data-ws]").forEach((btn) => {
+        const on = btn.dataset.ws === "director";
+        btn.classList.toggle("on", on);
+        btn.setAttribute("aria-selected", on ? "true" : "false");
+      });
+      $("panel-workspace-director")?.classList.add("hidden");
+      $("panel-workspace-scene")?.classList.add("hidden");
+      refreshStudioWorkspaceChrome();
+      setProdLane("director");
+    }
     $("view-gallery")?.classList.add("hidden");
     $("view-settings")?.classList.add("hidden");
     $("view-support")?.classList.add("hidden");
@@ -2199,6 +3053,7 @@
     state.cinemaStudioMode = readCinemaStudioMode();
     state.filmMode = state.cinemaStudioMode === "seamless";
     $("view-cinema")?.classList.remove("hidden");
+    document.body.classList.add("cinema-dock-open");
     if (!state.loraCatalog || !state.loraCatalog.length) {
       try {
         await loadLoras();
@@ -2207,31 +3062,256 @@
       }
     }
     await loadCinema();
-    syncCinemaStudioMode();
+    void loadCinemaLibrary();
+    // Karakter / yaratık / mekân kartları varsa görselleri gizleme — varlık moduna geç.
+    if (filmHasStillCards()) {
+      setCinemaStudioMode("assets", { persist: false });
+    } else {
+      syncCinemaStudioMode();
+    }
+    renderCinema();
   }
 
   function closeCinemaStudio() {
     $("view-cinema")?.classList.add("hidden");
+    document.body.classList.remove("cinema-dock-open");
     state.cinemaDirector = false;
-    void saveCinema(true);
+    // Never PUT empty cinema on close if we never loaded from disk
+    if (state.cinemaLoaded) void saveCinema(true);
+  }
+
+  function setCinemaAssetTab(kind, tab) {
+    const k = cinemaKindMeta(kind).kind;
+    const t = tab === "create" ? "create" : tab === "library" ? "library" : "list";
+    document.querySelectorAll(`.cinema-asset-tabs[data-asset-kind="${k}"] .chip`).forEach((btn) => {
+      btn.classList.toggle("on", btn.dataset.assetTab === t);
+    });
+    document.querySelectorAll(`.cinema-asset-tab-panel[data-asset-kind="${k}"]`).forEach((panel) => {
+      panel.classList.toggle("hidden", panel.dataset.assetPanel !== t);
+    });
+    if (t === "library") void loadCinemaLibrary();
+  }
+
+  function cinemaSheetRefUi(kind) {
+    const k = cinemaKindMeta(kind).kind;
+    if (k === "location") {
+      return {
+        key: "location",
+        preview: "cinema-loc-ref-preview",
+        name: "cinema-loc-ref-name",
+        clear: "btn-cinema-loc-ref-clear",
+        file: "cinema-loc-ref-file",
+        readyKey: "cinema.sheetPlaceReady",
+      };
+    }
+    if (k === "creature") {
+      return {
+        key: "creature",
+        preview: "cinema-creature-ref-preview",
+        name: "cinema-creature-ref-name",
+        clear: "btn-cinema-creature-ref-clear",
+        file: "cinema-creature-ref-file",
+        readyKey: "cinema.sheetCreatureReady",
+      };
+    }
+    return {
+      key: "character",
+      preview: "cinema-char-face-preview",
+      name: "cinema-char-face-name",
+      clear: "btn-cinema-char-face-clear",
+      file: "cinema-char-face-file",
+      readyKey: "cinema.sheetFaceReady",
+    };
+  }
+
+  function renderCinemaSheetRefPreview(kind) {
+    const ui = cinemaSheetRefUi(kind);
+    const item = state.cinemaSheetRefs[ui.key];
+    const preview = $(ui.preview);
+    const nameEl = $(ui.name);
+    const clearBtn = $(ui.clear);
+    if (preview) {
+      if (item && item.url) {
+        preview.classList.remove("hidden");
+        preview.innerHTML = `<img src="${item.url}" alt="ref" />`;
+      } else {
+        preview.classList.add("hidden");
+        preview.innerHTML = "";
+      }
+    }
+    if (nameEl) {
+      nameEl.textContent = item
+        ? item.filename || item.name || tt("pick.ready") || "Hazır"
+        : tt("pick.none") || "Seçilmedi";
+      nameEl.classList.toggle("has-file", !!item);
+    }
+    clearBtn?.classList.toggle("hidden", !item);
+  }
+
+  async function uploadCinemaSheetRef(kind, fileList) {
+    const ui = cinemaSheetRefUi(kind);
+    const files = Array.from(fileList || []);
+    if (!files.length) return;
+    const file = files[0];
+    const fd = new FormData();
+    fd.append("file", file);
+    tToast("toast.uploading", { name: file.name });
+    try {
+      const r = await fetch("/api/refs/upload", { method: "POST", body: fd });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(errDetail(data));
+      state.cinemaSheetRefs[ui.key] = {
+        name: data.name,
+        filename: data.filename || file.name,
+        url: data.url || `#`,
+      };
+      renderCinemaSheetRefPreview(ui.key);
+      toast(tt(ui.readyKey) || "Referans hazır");
+    } catch (e) {
+      toast(String(e.message || e));
+    }
+  }
+
+  async function clearCinemaSheetRef(kind) {
+    const ui = cinemaSheetRefUi(kind);
+    const item = state.cinemaSheetRefs[ui.key];
+    if (item) {
+      try {
+        await deleteUploadedMedia(item);
+      } catch {
+        /* ignore */
+      }
+    }
+    state.cinemaSheetRefs[ui.key] = null;
+    const input = $(ui.file);
+    if (input) input.value = "";
+    clearFilePickLabel(input);
+    renderCinemaSheetRefPreview(ui.key);
+  }
+
+  async function generateCinemaSheet(kind) {
+    const meta = cinemaKindMeta(kind);
+    const ids =
+      meta.kind === "location"
+        ? {
+            name: "cinema-loc-create-name",
+            notes: "cinema-loc-create-notes",
+            status: "cinema-loc-create-status",
+            btn: "btn-cinema-create-loc",
+            needKey: "cinema.sheetNeedLocName",
+          }
+        : meta.kind === "creature"
+          ? {
+              name: "cinema-creature-create-name",
+              notes: "cinema-creature-create-notes",
+              status: "cinema-creature-create-status",
+              btn: "btn-cinema-create-creature",
+              needKey: "cinema.sheetNeedCreatureName",
+            }
+          : {
+              name: "cinema-char-create-name",
+              notes: "cinema-char-create-notes",
+              status: "cinema-char-create-status",
+              btn: "btn-cinema-create-char",
+              needKey: "cinema.sheetNeedCharName",
+            };
+    const nameEl = $(ids.name);
+    const notesEl = $(ids.notes);
+    const statusEl = $(ids.status);
+    const btn = $(ids.btn);
+    const name = (nameEl?.value || "").trim();
+    const notes = (notesEl?.value || "").trim();
+    if (!name) {
+      toast(tt(ids.needKey));
+      return;
+    }
+    if (btn) btn.disabled = true;
+    if (statusEl) statusEl.textContent = tt("cinema.sheetQueuing");
+    try {
+      const cine = ensureCinema();
+      const setup = cine.setup || {};
+      const style =
+        state.projectStyle ||
+        (setup.style && setup.style !== "auto" ? setup.style : null) ||
+        null;
+      const quality = normalizeQuality(
+        cine.quality || state.quality || "736"
+      );
+      const steps =
+        Number($("cinema-steps")?.value) ||
+        Number($("steps")?.value) ||
+        Number(cine.steps) ||
+        18;
+      const duration =
+        Number($("cinema-duration")?.value) ||
+        Number(cine.duration) ||
+        Number(state.duration) ||
+        5;
+      const sheetRef = state.cinemaSheetRefs[meta.kind];
+      const payload = {
+        kind: meta.kind,
+        name,
+        notes,
+        style,
+        duration,
+        quality,
+        steps,
+        aspect: state.aspect || "16:9",
+      };
+      if (sheetRef?.name) {
+        payload.ref_image = sheetRef.name;
+        payload.ref_images = [sheetRef.name];
+      }
+      const r = await fetch("/api/cinema/generate-sheet", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(errDetail(data));
+      const asset = data.asset;
+      if (asset && asset.id) {
+        const c = ensureCinema();
+        const list = Array.isArray(c[meta.key]) ? c[meta.key].slice() : [];
+        const i = list.findIndex((x) => String(x.id) === String(asset.id));
+        if (i >= 0) list[i] = { ...list[i], ...asset };
+        else list.push(asset);
+        c[meta.key] = list;
+      }
+      setCinemaAssetTab(meta.kind, "list");
+      setCinemaFold(meta.fold, true);
+      renderCinema();
+      state.prodLane = "director";
+      setProdLane("director");
+      await refreshJobs();
+      if (statusEl) {
+        statusEl.textContent = tf("cinema.sheetQueued", {
+          name,
+          id: String(data.job?.id || "").slice(0, 8),
+        });
+      }
+      toast(tf("cinema.sheetQueuedToast", { name }));
+    } catch (e) {
+      if (statusEl) statusEl.textContent = String(e.message || e);
+      toast(String(e.message || e));
+    } finally {
+      if (btn) btn.disabled = false;
+    }
   }
 
   async function addCinemaAsset(kind) {
-    const path = kind === "character" ? "/api/cinema/character" : "/api/cinema/location";
-    const key = kind === "character" ? "characters" : "locations";
-    const fold = kind === "character" ? "characters" : "locations";
-    setCinemaFold(fold, true);
+    const meta = cinemaKindMeta(kind);
+    setCinemaFold(meta.fold, true);
     clearTimeout(cinemaPreviewTimer);
     cinemaSaveGen += 1;
     abortCinemaSaves();
-    // Flush any pending local deletes to disk before creating a new card
     try {
       await saveCinema(true);
     } catch {
       /* continue — create may still work */
     }
     try {
-      const r = await fetch(path, {
+      const r = await fetch(meta.api, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ name: "", trigger: "" }),
@@ -2239,18 +3319,19 @@
       const data = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(errDetail(data));
       const c = ensureCinema();
-      const list = Array.isArray(c[key]) ? c[key].slice() : [];
+      const list = Array.isArray(c[meta.key]) ? c[meta.key].slice() : [];
       if (data && data.id) {
         const i = list.findIndex((x) => String(x.id || "") === String(data.id));
         if (i >= 0) list[i] = data;
         else list.push(data);
-        c[key] = list;
+        c[meta.key] = list;
       }
-      setCinemaFold(fold, true);
-      renderCinemaAssetCards(kind, { force: true });
+      setCinemaFold(meta.fold, true);
+      renderCinemaAssetCards(meta.kind, { force: true });
       renderCinema();
       const card = document.querySelector(
-        (kind === "character" ? "#cinema-chars" : "#cinema-locs") +
+        "#" +
+          meta.host +
           ' .cinema-card[data-id="' +
           (data.id || "") +
           '"]'
@@ -2297,6 +3378,7 @@
   function deleteCinemaShot(shotId) {
     const id = String(shotId || "").trim();
     if (!id) return;
+    if (state.cinemaActiveShotId === id) state.cinemaActiveShotId = null;
     cinemaForceLocalShots = true;
     cinemaSaveGen += 1;
     flushCinemaFields();
@@ -2327,10 +3409,8 @@
     const version = nextCinemaAssetVersion(kind, aid);
     const item = cinemaItem(kind, aid);
     if (item) Object.assign(item, fields);
-    const path =
-      kind === "character"
-        ? `/api/cinema/character/${encodeURIComponent(aid)}`
-        : `/api/cinema/location/${encodeURIComponent(aid)}`;
+    const meta = cinemaKindMeta(kind);
+    const path = `${meta.api}/${encodeURIComponent(aid)}`;
     try {
       const r = await fetch(path, {
         method: "PATCH",
@@ -2342,7 +3422,7 @@
       if (!r.ok) throw new Error(errDetail(data));
       if ((cinemaAssetVersions.get(assetKey) || 0) !== version) return false;
       if (!cinemaItem(kind, aid)) return false;
-      const key = kind === "character" ? "characters" : "locations";
+      const key = meta.key;
       const idx = (state.cinema[key] || []).findIndex((x) => String(x.id || "") === aid);
       if (idx >= 0) state.cinema[key][idx] = data;
       return true;
@@ -2431,8 +3511,8 @@
     if (c.duration) setDuration(Number(c.duration) || state.duration || 5);
     const purpose = c.setup && c.setup.purpose && c.setup.purpose !== "auto" ? c.setup.purpose : "";
     if (purpose) {
-      state.projectPurpose = purpose;
-      state.projectSilent = purpose === "music_video" || cinemaAudio().mode === "silent";
+      setProjectPurposes(purpose);
+      if (cinemaAudio().mode === "silent") state.projectSilent = true;
     }
     const style = c.setup && c.setup.style && c.setup.style !== "auto" ? c.setup.style : "";
     if (style) state.projectStyle = style;
@@ -2715,7 +3795,160 @@
     }
   }
 
-  async function produceCinema() {
+  function splitSeamlessScript(prompt) {
+    const raw = String(prompt || "").trim();
+    if (!raw) return [];
+    return raw
+      .split(/\r?\n\s*---\s*\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }
+
+  function isSeamlessRemakeJob(j) {
+    if (!j) return false;
+    if (String(j.mode || "").toLowerCase() === "multishot") return true;
+    const n = Number(j.shot_count);
+    if (Number.isFinite(n) && n > 1) return true;
+    return splitSeamlessScript(j.prompt || j.script || "").length > 1;
+  }
+
+  function qualityFromJobSize(j) {
+    const w = Number(j?.width) || 0;
+    const h = Number(j?.height) || 0;
+    const short = Math.min(w, h) || Math.max(w, h);
+    if (!short) return "736";
+    let best = "736";
+    let bestDiff = Infinity;
+    for (const k of H3_QUALITY_KEYS) {
+      const d = Math.abs(short - Number(k));
+      if (d < bestDiff) {
+        bestDiff = d;
+        best = k;
+      }
+    }
+    return best;
+  }
+
+  function higherRemakeSettings(j) {
+    const fromQ = normalizeQuality(j?.quality || qualityFromJobSize(j));
+    const fromSt = Number(j?.steps) > 0 ? Number(j.steps) : 20;
+    let toQ = fromQ;
+    let toSt = fromSt;
+    if (fromQ !== "1088") {
+      toQ = "1088";
+      toSt = Math.max(fromSt, 20);
+    } else {
+      toSt = Math.min(30, Math.max(fromSt + 5, 25));
+    }
+    return { fromQuality: fromQ, fromSteps: fromSt, quality: toQ, steps: toSt };
+  }
+
+  function resolveRemakeSource(jobOrId) {
+    if (jobOrId && typeof jobOrId === "object") return jobOrId;
+    const id = String(jobOrId || state.selectedJobId || "").trim();
+    if (!id) return null;
+    return (
+      (state.jobs || []).find((x) => x.id === id) ||
+      (state.galleryItems || []).find((x) => x.id === id) ||
+      null
+    );
+  }
+
+  function syncRemakeHqButton(job) {
+    const btn = $("btn-remake-hq");
+    if (!btn) return;
+    const j = job || resolveRemakeSource(state.selectedJobId);
+    const ok = !!(j && isSeamlessRemakeJob(j) && (j.prompt || j.script));
+    btn.classList.toggle("hidden", !ok);
+    btn.textContent = tt("player.remakeHq") || "Yüksek kalite";
+    btn.title = tt("player.remakeHqTitle") || "";
+  }
+
+  async function remakeSeamlessHigher(jobOrId, opts) {
+    const j = resolveRemakeSource(jobOrId);
+    if (!j) {
+      toast(tt("cinema.remakeNeedPrompt"));
+      return;
+    }
+    const script = String(j.script || j.prompt || "").trim();
+    const parts = splitSeamlessScript(script);
+    if (!parts.length) {
+      toast(tt("cinema.remakeNeedPrompt"));
+      return;
+    }
+    if (parts.length < 2 && String(j.mode || "").toLowerCase() !== "multishot") {
+      toast(tt("cinema.remakeNeedSeamless"));
+      return;
+    }
+    if (!state.multishot) {
+      toast(tt("cinema.remakeNeedPack"));
+      return;
+    }
+    if (parts.length > 8) {
+      toast(tf("cinema.remakeMaxShots", { n: String(parts.length) }));
+      return;
+    }
+    const plan = higherRemakeSettings(j);
+    const autoProduce = !(opts && opts.loadOnly);
+    if (autoProduce) {
+      const ok = tConfirm("confirm.remakeHq", {
+        n: String(parts.length),
+        fromQ: plan.fromQuality,
+        toQ: plan.quality,
+        fromSt: String(plan.fromSteps),
+        toSt: String(plan.steps),
+      });
+      if (!ok) return;
+    }
+    cinemaForceLocalShots = true;
+    setCinemaStudioMode("seamless");
+    await openCinemaStudio();
+    const c = ensureCinema();
+    c.shots = parts.map((text, i) => ({
+      id: cinemaId(),
+      text,
+      mode: i === 0 ? "t2v" : "continue",
+    }));
+    c.quality = plan.quality;
+    c.steps = plan.steps;
+    c.duration = Number(j.duration) > 0 ? Number(j.duration) : c.duration || 5;
+    if (j.aspect) state.aspect = j.aspect;
+    if (Number(j.seed) >= 0) {
+      c.seed = Number(j.seed);
+      c.seed_lock = true;
+    }
+    if (j.silent_audio === true) {
+      const audio = cinemaAudio();
+      audio.mode = "silent";
+    } else if (j.silent_audio === false) {
+      const audio = cinemaAudio();
+      if (audio.mode === "silent") audio.mode = "film";
+    }
+    if (j.purpose && c.setup) c.setup.purpose = j.purpose;
+    if ($("cinema-duration")) $("cinema-duration").value = String(c.duration);
+    if ($("cinema-steps")) $("cinema-steps").value = String(c.steps);
+    if ($("cinema-seed") && Number(j.seed) >= 0) $("cinema-seed").value = String(j.seed);
+    if ($("cinema-seed-lock") && Number(j.seed) >= 0) $("cinema-seed-lock").checked = true;
+    setCinemaStudioMode("seamless");
+    renderCinemaKnobs();
+    renderCinemaShots();
+    renderCinema();
+    renderCinemaAudio();
+    await saveCinema(true);
+    $("view-gallery")?.classList.add("hidden");
+    if (autoProduce) {
+      await produceCinema();
+    } else {
+      toast(
+        tf("toast.remakeLoaded", {
+          toQ: plan.quality,
+          toSt: String(plan.steps),
+        })
+      );
+    }
+  }
+
+  async function produceCinema(selectedShots) {
     const btn = $("btn-cinema-produce");
     if (btn) btn.disabled = true;
     try {
@@ -2728,9 +3961,11 @@
         c.shots.push({ id: cinemaId(), text: leftover, mode: "t2v" });
         if (draft) draft.value = "";
       }
-      await saveCinema(true);
-      const shots = (ensureCinema().shots || [])
+      if (await saveCinema(true) === false) throw Error("Kayıt başarısız; üretim başlatılmadı.");
+      const selectedIds = Array.isArray(selectedShots) ? new Set(selectedShots.map(s => s.id)) : null;
+      const shots = (ensureCinema().shots || []).filter(s => !selectedIds || selectedIds.has(s.id))
         .map((s) => ({
+          ...s,
           id: s.id,
           text: (s.text || "").trim(),
           mode: s.mode === "continue" ? "continue" : "t2v",
@@ -2740,6 +3975,14 @@
         toast(tt("cinema.addShotFirst"));
         return;
       }
+      // Explicit film workspace: force assets mode so still refs are not dropped for seamless.
+      if (shots.some((s) => Array.isArray(s.bindings))) {
+        setCinemaStudioMode("assets");
+      }
+      shots.forEach((s) => {
+        const live = cinemaShotById(s.id);
+        if (live && live.review !== "approved") live.review = "producing";
+      });
       const studioMode = cinemaStudioMode();
       const wantSeamless = studioMode === "seamless";
       if (wantSeamless) {
@@ -2791,6 +4034,7 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           shots: queueShots,
+          film_id: cine.film_id,
           setup: cine.setup || {},
           audio,
           duration: Number($("cinema-duration")?.value) || cine.duration || 5,
@@ -2825,12 +4069,16 @@
                 : tf("cinema.produceSilent", { n: data.count || 0 })
       );
       renderCinemaShots();
-      fillPromptFromShots(queueShots.map((s) => s.text));
-      setQueueFromTexts(queueShots.map((s) => s.text));
+      // Keep cinema shots on the cinema board — do not overwrite Sahne / home #prompt.
       setProdLane("director");
       await refreshJobs();
     } catch (e) {
+      (selectedShots || []).forEach((s) => {
+        const live = cinemaShotById(s.id);
+        if (live && live.review === "producing") live.review = "draft";
+      });
       toast(String(e.message || e));
+      if (filmWorkspace) filmWorkspace.render();
     } finally {
       if (btn) btn.disabled = false;
     }
@@ -3247,6 +4495,7 @@
     state.playerCleared = true;
     state.selectedJobId = null;
     setClipPrompt("");
+    syncRemakeHqButton(null);
     if (!quiet) tToast("toast.playerClosed");
   }
 
@@ -3277,6 +4526,7 @@
       (jobId && state.jobs && state.jobs.find((j) => j.id === jobId)) ||
       (jobId && state.galleryItems && state.galleryItems.find((j) => j.id === jobId)) ||
       null;
+    syncRemakeHqButton(job);
     const name =
       downloadName ||
       job?.download_name ||
@@ -3754,9 +5004,11 @@
     st.classList.toggle("on", !!online);
     st.classList.toggle("off", !online);
     // Input always typeable — only Send locks while busy (offline still allows drafting)
-    $("director-msg").disabled = false;
-    $("director-msg").readOnly = !!state.directorBusy;
-    $("btn-director-send").disabled = !!state.directorBusy;
+    if ($("director-msg")) {
+      $("director-msg").disabled = false;
+      $("director-msg").readOnly = !!state.directorBusy;
+    }
+    if ($("btn-director-send")) $("btn-director-send").disabled = !!state.directorBusy;
     document.querySelectorAll("#director-chips .chip").forEach((b) => {
       b.disabled = !!state.directorBusy;
     });
@@ -3784,13 +5036,13 @@
 
   function llmPubHasKey(pub, provider) {
     const p = (provider || "").toLowerCase();
-    if (p === "ollama") return true;
+    if (p === "ollama" || p === "embedded") return true;
     const field = LLM_PROVIDER_KEY_SET[p];
     return !!(field && pub && pub[field]);
   }
 
   function syncProviderSelects(prov) {
-    const p = (prov || "ollama").toLowerCase();
+    const p = (prov || "embedded").toLowerCase();
     if ($("llm-provider")) $("llm-provider").value = p;
     if ($("llm-provider-settings")) $("llm-provider-settings").value = p;
     $("llm-ollama-url-wrap")?.classList.toggle("hidden", p !== "ollama");
@@ -3821,6 +5073,10 @@
   }
 
   const FALLBACK_LLM_MODELS = {
+    embedded: [
+      "qwen2.5-3b-instruct-q4_k_m",
+      "qwen2.5-1.5b-instruct-q4_k_m",
+    ],
     openai: ["gpt-4o-mini", "gpt-4o", "gpt-4.1-mini", "gpt-4.1", "o4-mini"],
     nvidia: [
       "minimaxai/minimax-m3",
@@ -3852,6 +5108,7 @@
     const reset = !!(opts && opts.reset);
     const prev = reset ? "" : sel.value;
     const list = [...(models || [])];
+    const labels = (opts && opts.labels) || {};
     const want = (prev || preferred || list[0] || "").trim();
     if (want && !list.includes(want)) list.unshift(want);
     sel.innerHTML = "";
@@ -3863,7 +5120,7 @@
     for (const name of list) {
       const opt = document.createElement("option");
       opt.value = name;
-      opt.textContent = name;
+      opt.textContent = labels[name] || name;
       if (name === want) {
         opt.selected = true;
         picked = true;
@@ -3878,11 +5135,11 @@
     const fromDirector =
       ($("llm-provider") && $("llm-provider").value) ||
       ($("llm-provider-settings") && $("llm-provider-settings").value) ||
-      "ollama";
+      "embedded";
     const fromSettings =
       ($("llm-provider-settings") && $("llm-provider-settings").value) ||
       ($("llm-provider") && $("llm-provider").value) ||
-      "ollama";
+      "embedded";
     const pick = which === "settings" ? fromSettings : fromDirector;
     return String(pick).toLowerCase();
   }
@@ -3903,9 +5160,55 @@
     return (el.value || "").trim();
   }
 
-  function _catalogForProvider(prov, pub) {
-    const p = (prov || "ollama").toLowerCase();
+  function _localTierModelCatalog(kind, pub) {
     const cfg = pub || state.llmPub || {};
+    const tiers = Array.isArray(cfg.local_tiers) ? cfg.local_tiers : [];
+    const adultOn = !!state.adultContentEnabled;
+    const models = [];
+    const labels = {};
+    const tierByModel = {};
+    for (const t of tiers) {
+      if (!t || !t.id) continue;
+      if (t.adult && !adultOn) continue;
+      const mid =
+        kind === "embedded"
+          ? String(t.embedded_model || "").trim()
+          : String(t.ollama_model || "").trim();
+      if (!mid) continue;
+      if (!models.includes(mid)) models.push(mid);
+      labels[mid] = t.label || mid;
+      tierByModel[mid] = t.id;
+    }
+    return {
+      models,
+      labels,
+      tierByModel,
+      preferred:
+        kind === "embedded"
+          ? cfg.embedded_model
+          : cfg.ollama_model,
+    };
+  }
+
+  function _catalogForProvider(prov, pub) {
+    const p = (prov || "embedded").toLowerCase();
+    const cfg = pub || state.llmPub || {};
+    if (p === "embedded") {
+      const tierCat = _localTierModelCatalog("embedded", cfg);
+      const models = tierCat.models.length
+        ? tierCat.models
+        : cfg.embedded_models || FALLBACK_LLM_MODELS.embedded;
+      const labels = {
+        ...(cfg.embedded_labels || {}),
+        ...tierCat.labels,
+      };
+      return {
+        models,
+        preferred: cfg.embedded_model || tierCat.preferred,
+        labels,
+        tierByModel: tierCat.tierByModel,
+      };
+    }
     if (p === "openai") {
       return {
         models: cfg.openai_models || FALLBACK_LLM_MODELS.openai,
@@ -3936,11 +5239,74 @@
         preferred: cfg.claude_model,
       };
     }
+    // Ollama: Model = same VRAM tiers (Hafif/Orta/Güçlü), plus any live tags
+    if (p === "ollama") {
+      const tierCat = _localTierModelCatalog("ollama", cfg);
+      const models = tierCat.models.slice();
+      const labels = { ...tierCat.labels };
+      for (const m of state.ollamaModels || []) {
+        const name = String(m || "").trim();
+        if (!name || models.includes(name)) continue;
+        models.push(name);
+      }
+      // Fallback prefer tags if tiers missing from API (old server)
+      if (!models.length) {
+        ["qwen3:1.7b", "qwen3:4b", "qwen3:8b"].forEach((name, i) => {
+          models.push(name);
+          labels[name] = ["Hafif ≈2B", "Orta ≈5B", "Güçlü ≈9B"][i] || name;
+        });
+      }
+      return {
+        models,
+        preferred: cfg.ollama_model || tierCat.preferred,
+        labels,
+        tierByModel: tierCat.tierByModel,
+      };
+    }
     return { models: state.ollamaModels || [], preferred: cfg.ollama_model };
   }
 
+  function syncLocalTierFromModel(model) {
+    const prov = _selectedLlmProvider("director");
+    if (prov !== "ollama" && prov !== "embedded") return;
+    const cat = _catalogForProvider(prov, state.llmPub);
+    const map = cat.tierByModel || {};
+    let tier = map[model];
+    if (!tier && model) {
+      const low = String(model).toLowerCase();
+      if (/1\.7b|1\.5b|2b|phi3|mini/.test(low)) tier = "light";
+      else if (/dolphin|uncensor|hermes/.test(low)) tier = "adult";
+      else if (/8b|9b|7b/.test(low)) tier = "high";
+      else if (/4b|3b|5b/.test(low)) tier = "mid";
+    }
+    if (!tier) return;
+    document.querySelectorAll(".local-tier-chip").forEach((btn) => {
+      const on = btn.dataset.tier === tier;
+      btn.setAttribute("aria-pressed", on ? "true" : "false");
+      btn.classList.toggle("on", on);
+    });
+  }
+
+  function syncModelFromLocalTier() {
+    const prov = _selectedLlmProvider("director");
+    if (prov !== "ollama" && prov !== "embedded") return;
+    const tier = selectedLocalTier();
+    const cat = _catalogForProvider(prov, state.llmPub);
+    const map = cat.tierByModel || {};
+    const model =
+      Object.keys(map).find((k) => map[k] === tier) ||
+      (cat.models && cat.models[0]) ||
+      "";
+    if (!model) return;
+    syncModelSelects(model);
+    fillDirectorModelsForProvider(prov, state.llmPub, {
+      preferred: model,
+      keepSelection: false,
+    });
+  }
+
   function fillDirectorModelsForProvider(prov, pub, opts) {
-    const p = (prov || "ollama").toLowerCase();
+    const p = (prov || "embedded").toLowerCase();
     const useLive = opts && opts.liveModels && opts.liveModels.length;
     const cat = _catalogForProvider(p, pub);
     const models = useLive ? opts.liveModels : cat.models;
@@ -3950,8 +5316,9 @@
       (models && models[0]) ||
       "";
     const reset = !(opts && opts.keepSelection);
-    const m1 = _fillModelSelect($("director-model"), models, preferred, { reset });
-    const m2 = _fillModelSelect($("director-model-settings"), models, preferred, { reset });
+    const labelOpts = { reset, labels: cat.labels || {} };
+    const m1 = _fillModelSelect($("director-model"), models, preferred, labelOpts);
+    const m2 = _fillModelSelect($("director-model-settings"), models, preferred, labelOpts);
     syncModelSelects(m1 || m2 || preferred);
   }
 
@@ -3975,13 +5342,28 @@
 
   async function onLlmProviderChanged(prov) {
     syncProviderSelects(prov);
-    const pub = await ensureLlmPub();
+    const pub = await ensureLlmPub({ fresh: true });
     syncLlmSettingsUi({ ...pub, provider: prov }, { provider: prov });
-    fillDirectorModelsForProvider(prov, pub, { keepSelection: true });
+    // Soft-fetch live Ollama tags so Model can list installed + tier presets
+    if (String(prov).toLowerCase() === "ollama") {
+      try {
+        const s = await fetch(
+          "/api/director/status?lang=" + encodeURIComponent(uiLang())
+        ).then((r) => r.json());
+        if (Array.isArray(s.models)) state.ollamaModels = s.models;
+        if (s.llm) state.llmPub = { ...pub, ...s.llm, provider: "ollama" };
+      } catch {
+        /* keep tier presets */
+      }
+    }
+    fillDirectorModelsForProvider(prov, state.llmPub || pub, { keepSelection: false });
+    syncLocalTierFromModel(
+      ($("director-model") && $("director-model").value) || ""
+    );
   }
 
   function syncLlmSettingsUi(pub, probe) {
-    const prov = (pub && pub.provider) || (probe && probe.provider) || "ollama";
+    const prov = (pub && pub.provider) || (probe && probe.provider) || "embedded";
     syncProviderSelects(prov);
     const urlWrap = $("llm-ollama-url-wrap");
     if (urlWrap) urlWrap.classList.toggle("hidden", prov !== "ollama");
@@ -4012,6 +5394,7 @@
       claude: pub && pub.claude_api_key_set,
     };
     const tips = {
+      embedded: tt("llm.tip.embedded"),
       ollama: tt("llm.tip.ollama"),
       openai: ready.openai ? tt("llm.tip.openaiReady") : tt("llm.tip.openai"),
       nvidia: ready.nvidia ? tt("llm.tip.nvidiaReady") : tt("llm.tip.nvidia"),
@@ -4025,6 +5408,7 @@
     if (prodHint) {
       prodHint.textContent = tf("llm.prodNow", { provider: prov });
     }
+    syncLocalTierUi(pub);
   }
 
   function _modelBodyForProvider(provider, model) {
@@ -4034,6 +5418,7 @@
     if (provider === "gemini") return { gemini_model: model };
     if (provider === "grok") return { grok_model: model };
     if (provider === "claude") return { claude_model: model };
+    if (provider === "embedded") return { embedded_model: model };
     return { ollama_model: model };
   }
 
@@ -4075,7 +5460,7 @@
   }
 
   function _applyLlmProbeToDirectorUi(data, provider, model) {
-    const prov = (data.provider || provider || "ollama").toLowerCase();
+    const prov = (data.provider || provider || "embedded").toLowerCase();
     const activeModel =
       model ||
       data.default_model ||
@@ -4126,6 +5511,9 @@
       const data = await _postLlmSettings({
         provider,
         ..._modelBodyForProvider(provider, model),
+        ...((provider === "ollama" || provider === "embedded")
+          ? { local_tier: selectedLocalTier() }
+          : {}),
       });
       state.llmPub = data;
       syncProviderSelects(data.provider || provider);
@@ -4159,6 +5547,99 @@
       _setLlmBtnBusy("btn-llm-provider-save", false, "ayar.llmApplying", "ayar.llmApply");
     }
     void refreshDirectorStatus();
+  }
+
+  /** Selected local LLM hardware tier (light/mid/high ≤9B). */
+  function selectedLocalTier() {
+    const on = document.querySelector(".local-tier-chip[aria-pressed='true']");
+    return (on && on.dataset.tier) || (state.llmPub && state.llmPub.local_tier) || "mid";
+  }
+
+  function syncLocalTierUi(pub) {
+    const tier = (pub && pub.local_tier) || selectedLocalTier() || "mid";
+    const adultOn = !!state.adultContentEnabled;
+    document.querySelectorAll(".local-tier-chip").forEach((btn) => {
+      const isAdultChip = btn.dataset.tier === "adult";
+      if (isAdultChip) {
+        btn.classList.toggle("hidden", !adultOn);
+        btn.classList.toggle("adult-only", true);
+      }
+      const on = btn.dataset.tier === tier && (!isAdultChip || adultOn);
+      btn.setAttribute("aria-pressed", on ? "true" : "false");
+      btn.classList.toggle("on", on);
+    });
+    // If +18 off but adult tier was selected, fall back visually to mid
+    if (!adultOn && tier === "adult") {
+      const mid = document.querySelector(".local-tier-chip[data-tier='mid']");
+      if (mid) {
+        mid.setAttribute("aria-pressed", "true");
+        mid.classList.add("on");
+      }
+    }
+    const tiers = (pub && pub.local_tiers) || [];
+    for (const meta of tiers) {
+      const btn = document.querySelector(`.local-tier-chip[data-tier='${meta.id}']`);
+      if (!btn || !meta) continue;
+      if (meta.label) btn.textContent = meta.label;
+      if (meta.hint) btn.title = meta.hint;
+    }
+  }
+
+  /** One-click local: Ollama if up, else embedded Qwen — shared by Director + song analysis. */
+  async function preferLocalLlm() {
+    if ($("btn-llm-local")?.dataset.busy === "1") return;
+    let tier = selectedLocalTier();
+    if (tier === "adult" && !state.adultContentEnabled) {
+      directorLlmFeedback(tt("settings.adultNeedEnable"), "err");
+      return;
+    }
+    _setLlmBtnBusy("btn-llm-local", true, "toast.llmLocalWorking", "ayar.llmLocal");
+    directorLlmFeedback(tt("toast.llmLocalWorking"), "warn");
+    try {
+      const r = await fetch("/api/llm/prefer-local", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ prefer: "auto", tier }),
+      });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok || data.ok === false) {
+        const detail = data.hint || data.detail || errDetail(data) || "fail";
+        directorLlmFeedback(tf("toast.llmLocalFail", { detail: String(detail) }), "err");
+        appendDirectorMsg("assistant", tf("toast.llmLocalFail", { detail: String(detail) }));
+        return;
+      }
+      state.llmPub = data;
+      const prov = data.provider || "embedded";
+      const model = data.default_model || "";
+      syncProviderSelects(prov);
+      fillDirectorModelsForProvider(prov, data, {
+        liveModels: data.models,
+        preferred: model,
+        keepSelection: false,
+      });
+      syncLlmSettingsUi(data, data);
+      syncLocalTierUi(data);
+      const tierLabel = (data.local_tier || tier || "mid");
+      const msg = tf("toast.llmLocalOk", {
+        provider: prov,
+        model: model || "?",
+        tier: tierLabel,
+      });
+      directorLlmFeedback(msg, data.online ? "ok" : "warn");
+      appendDirectorMsg(
+        "assistant",
+        tf("dir.localLlmHint", { provider: prov, model: model || "?", tier: tierLabel })
+      );
+      _applyLlmProbeToDirectorUi(data, prov, model);
+      await refreshDirectorStatus();
+    } catch (e) {
+      directorLlmFeedback(String(e.message || e), "err");
+      appendDirectorMsg("assistant", String(e.message || e));
+    } finally {
+      _setLlmBtnBusy("btn-llm-local", false, "toast.llmLocalWorking", "ayar.llmLocal");
+      const btn = $("btn-llm-local");
+      if (btn) btn.title = tt("ayar.llmLocalTitle");
+    }
   }
 
   /** Top-right Settings: save API keys + provider. */
@@ -4236,7 +5717,7 @@
   async function refreshDirectorStatus() {
     try {
       const s = await fetch("/api/director/status?lang=" + encodeURIComponent(uiLang())).then((r) => r.json());
-      const provider = s.provider || (s.llm && s.llm.provider) || "ollama";
+      const provider = s.provider || (s.llm && s.llm.provider) || "embedded";
       state.llmProvider = provider;
       state.directorOfflineDetail = s.detail || "";
       if (s.llm) state.llmPub = s.llm;
@@ -4274,6 +5755,11 @@
         let help = tt("llm.helpOff");
         if (why === "api_key_missing") {
           help = tt("llm.help." + provider) || help;
+        } else if (provider === "embedded") {
+          help = tt("llm.help.embedded") || help;
+          if (why && why !== "offline" && why !== "will_download_on_first_chat") {
+            help = `${help} (${why})`;
+          }
         } else if (provider === "ollama" && why === "connect_refused") {
           help = tt("llm.help.ollamaRefused");
         } else if (provider === "ollama" && why === "timeout") {
@@ -4323,13 +5809,13 @@
   function updateProjectAudioHint() {
     const el = $("project-audio-hint");
     if (!el) return;
-    const silent = state.projectSilent || state.projectPurpose === "music_video";
-    if (state.projectPurpose === "music_video") {
+    const silent = state.projectSilent || hasPurpose("music_video");
+    const label = purposeLabelsJoined() || "—";
+    if (hasPurpose("music_video")) {
       el.textContent = tt("project.mvHint");
-    } else if (state.projectPurpose === ADULT_PURPOSE) {
+    } else if (hasPurpose(ADULT_PURPOSE)) {
       el.textContent = tt("project.adultHint");
-    } else if (state.projectPurpose) {
-      const label = purposeLabel(state.projectPurpose) || state.projectPurpose;
+    } else if (purposesList().length) {
       const style = state.projectStyle
         ? ` · ${styleLabel(state.projectStyle) || state.projectStyle}`
         : "";
@@ -4340,6 +5826,9 @@
       });
     } else {
       el.textContent = tt("project.pickHint");
+    }
+    if (silent && hasPurpose("music_video") && purposesList().length > 1) {
+      el.textContent = tf("project.mixMvHint", { label }) || el.textContent;
     }
     const ta = $("prompt");
     if (ta) {
@@ -4354,7 +5843,7 @@
       .forEach((btn) => {
         const g = btn.dataset.group;
         let on = false;
-        if (g === "purpose") on = btn.dataset.purpose === state.projectPurpose;
+        if (g === "purpose") on = hasPurpose(btn.dataset.purpose);
         else if (g === "style") on = btn.dataset.style === state.projectStyle;
         else if (g === "clip") on = Number(btn.dataset.clip) === Number(state.duration);
         btn.classList.toggle("on", on);
@@ -4362,20 +5851,20 @@
       });
     const musicBar = $("director-music");
     if (musicBar) {
-      musicBar.classList.toggle("music-mode", state.projectPurpose === "music_video");
+      musicBar.classList.toggle("music-mode", hasPurpose("music_video"));
     }
     const badge = $("director-project");
     if (badge) {
       const bits = [];
-      if (state.projectPurpose) bits.push(purposeLabel(state.projectPurpose) || state.projectPurpose);
+      if (purposesList().length) bits.push(purposeLabelsJoined());
       if (state.projectStyle) bits.push(styleLabel(state.projectStyle) || state.projectStyle);
       bits.push(`${state.duration} ${tt("sec")}`);
-      if (state.projectSilent || state.projectPurpose === "music_video") bits.push(tt("project.silentVisual"));
+      if (state.projectSilent || hasPurpose("music_video")) bits.push(tt("project.silentVisual"));
       badge.textContent = bits.length ? tf("project.badge", { bits: bits.join(" · ") }) : tt("project.pick");
     }
     updateProjectAudioHint();
     const bg = $("bible-genre");
-    if (bg && state.projectPurpose) bg.value = state.projectPurpose;
+    if (bg && purposesList().length) bg.value = purposesList()[0];
     const bs = $("bible-style");
     if (bs && state.projectStyle) bs.value = state.projectStyle;
   }
@@ -4391,34 +5880,35 @@
         toast(tt("settings.adultNeedEnable"));
         return;
       }
-      state.projectPurpose = state.projectPurpose === p ? null : p;
-      // Music video = silent visual only; all other purposes keep MiniMax audio
-      state.projectSilent = state.projectPurpose === "music_video";
+      toggleProjectPurpose(p);
       syncProjectChips();
-      const label = purposeLabel(state.projectPurpose) || "—";
-      if (!state.projectPurpose) {
+      const label = purposeLabelsJoined() || "—";
+      if (!purposesList().length) {
         if (!fromScene) appendDirectorMsg("assistant", tt("dir.purposeCleared"));
         else toast(tt("toast.purposeCleared"));
         return;
       }
       let note = tf("dir.purposeSet", { label });
-      if (state.projectPurpose === "music_video") {
+      if (hasPurpose("music_video")) {
         note += tt("dir.purposeMv");
-        if (fromScene) toast(tt("toast.purposeMv"));
-      } else if (state.projectPurpose === ADULT_PURPOSE) {
+      } else if (hasPurpose(ADULT_PURPOSE)) {
         note += tt("dir.purposeAdult");
         void applyAdultProductionPreset();
       } else {
         const extra =
-          state.projectPurpose === "documentary"
+          hasPurpose("documentary")
             ? tt("dir.extra.documentary")
-            : state.projectPurpose === "intro"
+            : hasPurpose("intro")
               ? tt("dir.extra.intro")
-              : state.projectPurpose === "outro"
+              : hasPurpose("outro")
                 ? tt("dir.extra.outro")
                 : "";
         note += tt("dir.purposeAv") + extra;
-        if (fromScene) toast(tf("toast.purposeAv", { label }));
+      }
+      if (fromScene) {
+        if (purposesList().length > 1) toast(tf("toast.purposeMix", { label }));
+        else if (hasPurpose("music_video")) toast(tt("toast.purposeMv"));
+        else toast(tf("toast.purposeAv", { label }));
       }
       if (!fromScene) appendDirectorMsg("assistant", note);
       return;
@@ -4458,7 +5948,7 @@
       model: $("director-model").value || null,
       purpose: state.projectPurpose,
       visual_style: state.projectStyle,
-      silent_audio: state.projectSilent || state.projectPurpose === "music_video",
+      silent_audio: state.projectSilent || hasPurpose("music_video"),
       clip_duration: state.duration || 5,
       cinema_studio:
         !!state.cinemaDirector || !$("view-cinema")?.classList.contains("hidden"),
@@ -4637,6 +6127,8 @@
       } else if (prov === "nvidia" || /nvidia|nvapi/i.test(msg)) {
         hint =
           tt("hint.nvidiaSetup");
+      } else if (prov === "embedded" || /gömülü|embedded|llama-cpp/i.test(msg)) {
+        hint = " " + (tt("llm.help.embedded") || "");
       } else if (prov === "ollama" || /ollama/i.test(msg)) {
         hint = tt("hint.ollamaTry");
       } else {
@@ -4731,20 +6223,50 @@
     }
   }
 
+  function setMusicLyricsMode(mode, opts) {
+    const next = mode === "extract" ? "extract" : "provide";
+    state.musicLyricsMode = next;
+    const provide = $("music-lyrics-provide");
+    const extract = $("music-lyrics-extract");
+    provide?.classList.toggle("hidden", next !== "provide");
+    extract?.classList.toggle("hidden", next !== "extract");
+    $("music-lyrics-modes")?.querySelectorAll("[data-lyrics-mode]").forEach((btn) => {
+      btn.classList.toggle("on", btn.getAttribute("data-lyrics-mode") === next);
+    });
+    const hint = $("music-lyrics-mode-hint");
+    if (hint) {
+      hint.textContent =
+        next === "extract" ? tt("dir.lyricsModeExtractHint") : tt("dir.lyricsModeProvideHint");
+    }
+    updateMusicMetaUi();
+    if (!(opts && opts.quiet)) {
+      /* no toast on every switch */
+    }
+  }
+
   function updateMusicMetaUi() {
     const el = $("music-meta");
     const analyze = $("btn-music-analyze");
     const remove = $("btn-music-remove");
+    const transcribe = $("btn-music-transcribe");
     if (!el) return;
-    if (!state.musicMeta) {
+    const hasTrack = !!(state.musicId && state.musicMeta);
+    if (!hasTrack) {
       el.textContent = tt("dir.songNone");
-      if (analyze) analyze.disabled = true;
+      if (analyze) {
+        analyze.disabled = true;
+        analyze.title = tt("toast.uploadSongFirst");
+      }
+      if (transcribe) transcribe.disabled = true;
       if (remove) remove.classList.add("hidden");
       updateMusicMuxUi();
       return;
     }
     const m = state.musicMeta;
-    const shots = m.suggestedShots5 || Math.ceil((m.durationSec || 0) / 5);
+    const clip = Number(state.duration) || Number(m.clipDurationSec) || 5;
+    const shots =
+      (clip === 10 ? m.suggestedShots10 : m.suggestedShots5) ||
+      Math.ceil((m.durationSec || 0) / clip);
     const prog =
       m.linked_jobs != null
         ? tf("dir.musicClipProg", {
@@ -4761,7 +6283,13 @@
       prog,
     });
     el.title = el.textContent;
-    if (analyze) analyze.disabled = !!state.directorBusy;
+    if (analyze) {
+      analyze.disabled = !!state.directorBusy;
+      analyze.title = state.directorBusy
+        ? tt("toast.directorBusyAnalyze")
+        : tt("dir.songBriefTitle");
+    }
+    if (transcribe) transcribe.disabled = !!state.directorBusy || state.musicLyricsMode !== "extract";
     if (remove) remove.classList.remove("hidden");
     updateMusicMuxUi();
   }
@@ -4795,6 +6323,23 @@
     }
   }
 
+  function guessArtistTitleFromFilename(name) {
+    const stem = String(name || "")
+      .replace(/\.[^.]+$/, "")
+      .replace(/[\s._-]*\(\d+\)\s*$/, "")
+      .trim();
+    if (!stem) return { artist: "", title: "" };
+    for (const sep of [" - ", " – ", " — ", " _ ", " ~ "]) {
+      if (stem.includes(sep)) {
+        const [left, ...rest] = stem.split(sep);
+        let title = rest.join(sep).trim().replace(/^\d{1,3}[\s._-]+/, "");
+        const artist = (left || "").trim();
+        if (artist && title) return { artist, title };
+      }
+    }
+    return { artist: "", title: stem.replace(/^\d{1,3}[\s._-]+/, "").trim() };
+  }
+
   async function uploadMusicFile(file) {
     if (!file) return;
     setDirectorOpen(true);
@@ -4807,9 +6352,14 @@
       if (!r.ok) throw new Error(errDetail(data));
       state.musicId = data.music.id;
       state.musicMeta = data.music;
-      state.projectPurpose = "music_video";
+      setProjectPurposes(["music_video", ...purposesList().filter((k) => k !== "music_video")].slice(0, 2));
       state.projectSilent = true;
       syncProjectChips();
+      const guessed = guessArtistTitleFromFilename(data.music.filename || file.name || "");
+      const artEl = $("music-artist");
+      const trackEl = $("music-track");
+      if (artEl && !artEl.value.trim() && guessed.artist) artEl.value = guessed.artist;
+      if (trackEl && !trackEl.value.trim() && guessed.title) trackEl.value = guessed.title;
       updateMusicMetaUi();
       appendDirectorMsg(
         "assistant",
@@ -4821,41 +6371,301 @@
     }
   }
 
-  async function analyzeMusic() {
+  async function transcribeMusic() {
     if (!state.musicId || state.directorBusy) return;
-    setDirectorOpen(true);
-    if (!state.directorOnline) {
-      await refreshDirectorStatus();
-      if (!state.directorOnline) {
-      tToast("dir.llmOfflineFull");
-        return;
-      }
-    }
     state.directorBusy = true;
-    setDirectorUi(true, tt("toast.songAnalyzing"));
-    $("btn-music-analyze").disabled = true;
+    const btn = $("btn-music-transcribe");
+    if (btn) btn.disabled = true;
+    setDirectorUi(true, tt("toast.lyricsExtracting"));
+    tToast("toast.lyricsExtracting");
     try {
-      tToast("toast.songMeasuring");
-      const r = await fetch("/api/music/analyze", {
+      const r = await fetch(`/api/music/${encodeURIComponent(state.musicId)}/transcribe`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          music_id: state.musicId,
-          session_id: state.directorSessionId,
-          lyrics: ($("music-lyrics") && $("music-lyrics").value) || "",
-          concept: ($("music-concept") && $("music-concept").value) || "",
-          clip_duration: state.duration || 5,
-          visual_style: state.projectStyle || "realistic",
-          model: $("director-model").value || null,
-          expand: true,
+          prefer: "auto",
+          track_name: ($("music-track") && $("music-track").value) || "",
+          artist_name: ($("music-artist") && $("music-artist").value) || "",
         }),
       });
       const data = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(errDetail(data));
+      const lyrics = (data.lyrics || data.lrc || data.srt || data.text || "").trim();
+      const ta = $("music-lyrics");
+      if (ta && lyrics) ta.value = lyrics;
+      if (data.track_name && $("music-track") && !$("music-track").value.trim()) {
+        $("music-track").value = data.track_name;
+      }
+      if (data.artist_name && $("music-artist") && !$("music-artist").value.trim()) {
+        $("music-artist").value = data.artist_name;
+      }
+      if (state.musicMeta) {
+        state.musicMeta.lyrics = lyrics;
+        state.musicMeta.lyricsProvider = data.provider || "";
+      }
+      setMusicLyricsMode("provide", { quiet: true });
+      const provider = data.provider ? ` · ${data.provider}` : "";
+      toast(tf("toast.lyricsReady", { provider }));
+      appendDirectorMsg(
+        "assistant",
+        tf("dir.lyricsExtracted", {
+          provider: data.provider || "asr",
+          n: String(lyrics.split(/\n/).filter(Boolean).length),
+        })
+      );
+    } catch (e) {
+      toast(String(e.message || e));
+      appendDirectorMsg("assistant", String(e.message || e));
+    } finally {
+      state.directorBusy = false;
+      updateMusicMetaUi();
+      setDirectorUi(!!state.directorReady, state.directorReady ? tt("dir.briefQueueStatus") : "");
+    }
+  }
+
+  let _mapTimer = null;
+  let _mapStarted = 0;
+  let _mapPct = 0;
+
+  function hideMusicAnalyzeProgress(delayMs) {
+    const wrap = $("music-analyze-progress");
+    if (_mapTimer) {
+      clearInterval(_mapTimer);
+      _mapTimer = null;
+    }
+    if (!wrap) return;
+    if (delayMs && delayMs > 0) {
+      setTimeout(() => {
+        wrap.classList.add("hidden");
+        wrap.classList.remove("is-error", "is-done");
+      }, delayMs);
+    } else {
+      wrap.classList.add("hidden");
+      wrap.classList.remove("is-error", "is-done");
+    }
+  }
+
+  function showMusicAnalyzeProgress(meta) {
+    const wrap = $("music-analyze-progress");
+    if (!wrap) return;
+    wrap.classList.remove("hidden", "is-error", "is-done");
+    _mapStarted = Date.now();
+    _mapPct = 2;
+    const label = $("map-label");
+    const elapsed = $("map-elapsed");
+    const pctEl = $("map-pct");
+    const fill = $("map-fill");
+    if (label) {
+      label.textContent = meta && meta.label
+        ? meta.label
+        : tt("toast.songAnalyzing");
+    }
+    if (elapsed) elapsed.textContent = "0s";
+    if (pctEl) pctEl.textContent = "2%";
+    if (fill) fill.style.width = "2%";
+    setMusicAnalyzePhase("measure");
+    if (_mapTimer) clearInterval(_mapTimer);
+    _mapTimer = setInterval(() => {
+      const el = $("map-elapsed");
+      if (el) el.textContent = `${Math.floor((Date.now() - _mapStarted) / 1000)}s`;
+      // Gentle creep so the bar never looks frozen between SSE events
+      if (_mapPct < 92 && !wrap.classList.contains("is-done") && !wrap.classList.contains("is-error")) {
+        _mapPct = Math.min(92, _mapPct + 0.35);
+        if (fill) fill.style.width = `${_mapPct.toFixed(1)}%`;
+        if (pctEl) pctEl.textContent = `${Math.round(_mapPct)}%`;
+      }
+    }, 1000);
+  }
+
+  function setMusicAnalyzePhase(phase) {
+    const stages = $("map-stages");
+    if (!stages) return;
+    const order = ["measure", "llm", "expand", "done"];
+    const idx = order.indexOf(phase);
+    stages.querySelectorAll("li").forEach((li) => {
+      const p = li.getAttribute("data-phase");
+      const i = order.indexOf(p);
+      li.classList.toggle("on", p === phase);
+      li.classList.toggle("done", idx >= 0 && i >= 0 && i < idx);
+    });
+  }
+
+  function updateMusicAnalyzeProgress(ev) {
+    const wrap = $("music-analyze-progress");
+    if (!wrap || !ev) return;
+    const label = $("map-label");
+    const pctEl = $("map-pct");
+    const fill = $("map-fill");
+    if (ev.type === "heartbeat") return;
+    if (ev.text && label) label.textContent = ev.text;
+    let phase = ev.phase || "";
+    if (!phase && ev.text) {
+      const t = String(ev.text);
+      if (/ölç|enerji|measure/i.test(t)) phase = "measure";
+      else if (/düşün|brief yazılı|llm|yönetmen/i.test(t)) phase = "llm";
+      else if (/FAZ|shot|SCENE|genişlet/i.test(t)) phase = "expand";
+      else if (/tamam|hazır|done/i.test(t)) phase = "done";
+    }
+    if (phase) setMusicAnalyzePhase(phase === "outline" ? "expand" : phase === "start" ? "measure" : phase);
+
+    let pct = Number(ev.pct);
+    if (!Number.isFinite(pct) || pct < 0) {
+      const cur = Number(ev.current);
+      const tot = Number(ev.total);
+      if (phase === "measure") pct = 10;
+      else if (phase === "llm" || phase === "start") pct = 20;
+      else if ((phase === "expand" || phase === "outline") && tot > 0 && cur >= 0) {
+        pct = 25 + Math.min(70, (cur / tot) * 70);
+      } else if (phase === "done") pct = 100;
+      else pct = _mapPct;
+    }
+    pct = Math.max(_mapPct, Math.min(100, pct));
+    _mapPct = pct;
+    if (fill) fill.style.width = `${pct.toFixed(1)}%`;
+    if (pctEl) pctEl.textContent = `${Math.round(pct)}%`;
+    if (phase === "done") {
+      wrap.classList.add("is-done");
+      setMusicAnalyzePhase("done");
+      _mapPct = 100;
+      if (fill) fill.style.width = "100%";
+      if (pctEl) pctEl.textContent = "100%";
+    }
+  }
+
+  async function musicAnalyzeRequest(payload, onProgress) {
+    try {
+      const r = await fetch("/api/music/analyze/stream", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
+        body: JSON.stringify(payload),
+      });
+      if (!r.ok || !r.body) throw new Error("stream_unavailable");
+      const reader = r.body.getReader();
+      const dec = new TextDecoder();
+      let buf = "";
+      let result = null;
+      let err = null;
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        const chunks = buf.split("\n\n");
+        buf = chunks.pop() || "";
+        for (const chunk of chunks) {
+          const line = chunk
+            .split("\n")
+            .map((l) => l.trim())
+            .find((l) => l.startsWith("data:"));
+          if (!line) continue;
+          let ev;
+          try {
+            ev = JSON.parse(line.slice(5).trim());
+          } catch {
+            continue;
+          }
+          if (!ev || !ev.type) continue;
+          if (ev.type === "result") result = ev.data || ev;
+          else if (ev.type === "error") {
+            err = new Error(
+              typeof formatStreamError === "function"
+                ? formatStreamError(ev.detail)
+                : errDetail({ detail: ev.detail })
+            );
+            err.status = ev.status;
+          } else if (typeof onProgress === "function") {
+            onProgress(ev);
+          }
+        }
+      }
+      if (err) throw err;
+      if (result) return result;
+      throw new Error("stream_empty");
+    } catch (e) {
+      if (
+        e &&
+        e.status &&
+        !/stream_unavailable|stream_empty|Failed to fetch|NetworkError/i.test(String(e.message || e))
+      ) {
+        throw e;
+      }
+      const r = await fetch("/api/music/analyze", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(errDetail(data));
+      return data;
+    }
+  }
+
+  async function analyzeMusic() {
+    setDirectorOpen(true);
+    if (state.directorBusy) {
+      tToast("toast.directorBusyAnalyze");
+      appendDirectorMsg("assistant", tt("toast.directorBusyAnalyze"));
+      return;
+    }
+    if (!state.musicId) {
+      tToast("toast.uploadSongFirst");
+      appendDirectorMsg("assistant", tt("toast.uploadSongFirst"));
+      return;
+    }
+    if (!state.directorOnline) {
+      await refreshDirectorStatus();
+      if (!state.directorOnline) {
+        tToast("dir.llmOfflineFull");
+        appendDirectorMsg("assistant", tt("dir.llmOfflineFull"));
+        return;
+      }
+    }
+    state.directorBusy = true;
+    const clip = resolveClipDurationSec();
+    setDuration(clip);
+    const durSec = Number(state.musicMeta?.durationSec) || 0;
+    const need = Math.max(1, Math.ceil(durSec / clip));
+    try {
+      setDirectorUi(true, tt("toast.songAnalyzing"));
+      const btn = $("btn-music-analyze");
+      if (btn) btn.disabled = true;
+      showMusicAnalyzeProgress({
+        label: tf("toast.songMeasuringClip", {
+          clip: String(clip),
+          need: String(need),
+          sec: tt("sec"),
+          dur: durSec ? durSec.toFixed(1) : "?",
+        }),
+      });
+      beginDirectorThinking(tt("toast.songAnalyzing"));
+      tToast("toast.songMeasuring");
+      const payload = {
+        music_id: state.musicId,
+        session_id: state.directorSessionId,
+        lyrics: ($("music-lyrics") && $("music-lyrics").value) || "",
+        concept: ($("music-concept") && $("music-concept").value) || "",
+        clip_duration: clip,
+        visual_style: state.projectStyle || "realistic",
+        model: ($("director-model") && $("director-model").value) || null,
+        expand: true,
+        typography: !!$("music-typography")?.checked,
+      };
+      const data = await musicAnalyzeRequest(payload, (ev) => {
+        updateMusicAnalyzeProgress(ev);
+        updateDirectorThinking(ev);
+      });
+      clearDirectorThinking();
+      updateMusicAnalyzeProgress({
+        type: "status",
+        phase: "done",
+        pct: 100,
+        text: tf("toast.songBriefReady", { n: String(data.shot_count || "?") }),
+      });
       state.directorSessionId = data.session_id;
       state.directorReady = !!data.ready;
-      state.projectPurpose = "music_video";
+      setProjectPurposes(["music_video", ...purposesList().filter((k) => k !== "music_video")].slice(0, 2));
       state.projectSilent = true;
+      const briefClip = Number(data.brief?.clipDurationSec) || clip;
+      setDuration(briefClip);
       syncProjectChips();
       appendDirectorMsg("assistant", data.reply || tt("dir.briefReady"));
       syncDirectorBriefFromResponse(data);
@@ -4863,9 +6673,18 @@
       setDirectorReadyUi(true, data.shot_count);
       setDirectorUi(true, tf("dir.briefReadyStatus", { n: data.shot_count || "?" }));
       tToast("toast.songBriefReady", { n: String(data.shot_count || "?") });
+      hideMusicAnalyzeProgress(2200);
     } catch (e) {
+      clearDirectorThinking();
+      const wrap = $("music-analyze-progress");
+      if (wrap) {
+        wrap.classList.add("is-error");
+        const label = $("map-label");
+        if (label) label.textContent = String(e.message || e);
+      }
       appendDirectorMsg("assistant", String(e.message || e));
       toast(String(e.message || e));
+      hideMusicAnalyzeProgress(5000);
     } finally {
       state.directorBusy = false;
       updateMusicMetaUi();
@@ -5013,12 +6832,12 @@
       state.loraApplied = !!(snap.loraId && snap.loraApplied !== false);
       keepLoraApplied();
     }
-    if (snap.projectPurpose !== undefined) state.projectPurpose = snap.projectPurpose;
+    if (snap.projectPurpose !== undefined) setProjectPurposes(snap.projectPurpose);
     if (snap.projectStyle !== undefined) state.projectStyle = snap.projectStyle;
     if (snap.projectSilent !== undefined) {
       state.projectSilent = !!snap.projectSilent;
     } else {
-      state.projectSilent = state.projectPurpose === "music_video";
+      state.projectSilent = hasPurpose("music_video");
     }
     if (snap.musicId !== undefined) state.musicId = snap.musicId;
     if (typeof snap.prompt === "string" && $("prompt")) $("prompt").value = snap.prompt;
@@ -5219,7 +7038,7 @@
           quality: state.quality,
           aspect: state.aspect || "16:9",
           purpose: state.projectPurpose,
-          silent_audio: state.projectSilent || state.projectPurpose === "music_video",
+          silent_audio: state.projectSilent || hasPurpose("music_video"),
           clip_duration: state.duration || 5,
           prompt_rewriter_enabled: false,
           ...knobs,
@@ -5338,6 +7157,7 @@
     if (play && job.output?.url) {
       showPlayerVideo(job.output.url, job.id, job.prompt || "");
     }
+    syncRemakeHqButton(job);
     if (state.produceMode === "continue") {
       const sel = $("continue-source");
       if (sel) sel.value = job.id;
@@ -5357,7 +7177,7 @@
     const newly = [];
     for (const j of state.jobs || []) {
       const was = prevStatus[j.id];
-      if (j.status === "done" && j.output?.url && was && was !== "done") {
+      if (j.status === "done" && was && was !== "done") {
         newly.push(j);
       }
     }
@@ -5368,7 +7188,41 @@
       if (tb !== ta) return tb - ta;
       return (Number(b.batch_index) || 0) - (Number(a.batch_index) || 0);
     });
-    selectJob(newly[0], { play: true, quiet: true });
+    // Sheet jobs clear video output — detect by sheet_asset_id / discarded_video
+    const sheetDone = newly.filter(
+      (j) => j.sheet_asset_id || j.sheet_attached || j.discarded_video
+    );
+    if (sheetDone.length) {
+      void loadCinema().then(() => {
+        const sk = cinemaKindMeta(sheetDone[0].sheet_kind || "character");
+        setCinemaAssetTab(sk.kind, "list");
+        setCinemaFold(sk.fold, true);
+        renderCinema();
+        void loadCinemaLibrary();
+        const saveBtn = $(
+          sk.kind === "location"
+            ? "btn-cinema-save-loc-lib"
+            : sk.kind === "creature"
+              ? "btn-cinema-save-creature-lib"
+              : "btn-cinema-save-char-lib"
+        );
+        if (saveBtn) saveBtn.classList.remove("hidden");
+        toast(
+          tf("cinema.sheetReadyToast", {
+            name: sheetDone[0].sheet_name || tt("cinema.sheetReady"),
+          })
+        );
+      });
+    }
+    const playable = newly.filter(
+      (j) =>
+        !j.sheet_asset_id &&
+        !j.sheet_attached &&
+        !j.discarded_video &&
+        j.output?.url
+    );
+    if (!playable.length) return;
+    selectJob(playable[0], { play: true, quiet: true });
   }
 
   function jobLane(j) {
@@ -5410,12 +7264,15 @@
       btn.classList.toggle("on", on);
       btn.setAttribute("aria-selected", on ? "true" : "false");
     });
-    $("panel-workspace-director")?.classList.toggle("hidden", next !== "director");
+    // Landing panel unused — Direktör doğrudan sinema dock'unu açar
+    $("panel-workspace-director")?.classList.add("hidden");
     $("panel-workspace-scene")?.classList.toggle("hidden", next !== "scene");
     refreshStudioWorkspaceChrome();
     if (changed) {
       setProdLane(next);
-      if (next === "scene") {
+      if (next === "director") {
+        void openCinemaStudio();
+      } else {
         if (state.produceMode === "cinema") setProduceMode("t2v");
         if (!$("view-cinema")?.classList.contains("hidden")) closeCinemaStudio();
       }
@@ -5746,6 +7603,11 @@
             <span class="gallery-merge-badge${pickOrder >= 0 ? " is-on" : ""}">${pickOrder >= 0 ? pickOrder + 1 : ""}</span>
           </button>
           ${j.prompt ? `<button type="button" class="gallery-prompt" title="${tt("gallery.promptTitle")}">P</button>` : ""}
+          ${
+            isSeamlessRemakeJob(j) && j.prompt
+              ? `<button type="button" class="gallery-hq" title="${tt("gallery.hqTitle")}">${tt("gallery.hqBtn")}</button>`
+              : ""
+          }
           <button type="button" class="gallery-cont" title="${tt("gallery.contTitle")}">${tt("gallery.contBtn")}</button>
           <button type="button" class="gallery-still btn-ghost" title="${tt("gallery.stillTitle")}">${tt("gallery.stillBtn")}</button>
         </div>
@@ -5787,6 +7649,14 @@
           void useClipAsContinue(j);
         };
       }
+      const hqBtn = card.querySelector(".gallery-hq");
+      if (hqBtn) {
+        hqBtn.onclick = (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          void remakeSeamlessHigher(j);
+        };
+      }
       const stillBtn = card.querySelector(".gallery-still");
       if (stillBtn) {
         stillBtn.onclick = (e) => {
@@ -5807,6 +7677,8 @@
         } else {
           showPlayerVideo(url, j.id, j.prompt || "", j.download_name || "");
           setClipPrompt(j.prompt || "", meta, j.seed);
+          state.selectedJobId = j.id;
+          syncRemakeHqButton(j);
           toast(tf("gallery.archiveMeta", { meta }));
         }
         $("view-gallery").classList.add("hidden");
@@ -6076,7 +7948,7 @@
                 : "t2v",
         continue_from_job_id: isContinue ? state.continueFrom : null,
         purpose: state.projectPurpose || null,
-        silent_audio: state.projectSilent || state.projectPurpose === "music_video",
+        silent_audio: state.projectSilent || hasPurpose("music_video"),
       };
       if (isRef) {
         body.ref_images = state.refImages.map((x) => x.name);
@@ -6146,22 +8018,32 @@
       setDuration(5);
       setQuality("480");
       const steps = $("steps");
-      if (steps) steps.value = "12";
+      if (steps) steps.value = "10";
       applyCinemaSpeed("draft");
       return;
     }
-    if (kind === "quick") {
+    if (kind === "mid" || kind === "quick") {
       setDuration(5);
       setQuality("736");
       const steps = $("steps");
-      if (steps) steps.value = "15";
-      tToast("toast.quickPreset");
+      if (steps) steps.value = "18";
+      applyCinemaSpeed("mid");
+      return;
+    }
+    if (kind === "high") {
+      setDuration(5);
+      setQuality("1088");
+      const steps = $("steps");
+      if (steps) steps.value = "22";
+      applyCinemaSpeed("high");
     }
   }
 
   $("btn-generate").onclick = () => submitGenerate();
   $("btn-fast-preset")?.addEventListener("click", () => applySpeedProfile("draft"));
-  $("btn-speed-quick")?.addEventListener("click", () => applySpeedProfile("quick"));
+  $("btn-speed-mid")?.addEventListener("click", () => applySpeedProfile("mid"));
+  $("btn-speed-high")?.addEventListener("click", () => applySpeedProfile("high"));
+  $("btn-speed-quick")?.addEventListener("click", () => applySpeedProfile("mid"));
 
   function currentLoraSpec() {
     const sel = $("lora-select");
@@ -6657,7 +8539,13 @@
         body: JSON.stringify({
           prompt,
           prompt_rewriter_enabled: true,
-          context: `mode=${state.produceMode || "t2v"}`,
+          context: [
+            `mode=${state.produceMode || "t2v"}`,
+            state.projectPurpose ? `purpose=${state.projectPurpose}` : "",
+            state.projectStyle ? `visualStyle=${state.projectStyle}` : "",
+          ]
+            .filter(Boolean)
+            .join("\n"),
         }),
       });
       const data = await r.json().catch(() => ({}));
@@ -6815,7 +8703,10 @@
     setStudioWorkspace("director");
     void openCinemaStudio();
   });
-  $("btn-cinema-close")?.addEventListener("click", () => closeCinemaStudio());
+  $("btn-cinema-close")?.addEventListener("click", () => {
+    closeCinemaStudio();
+    setStudioWorkspace("scene");
+  });
   $("btn-cinema-plan")?.addEventListener("click", () => void planCinemaWithDirector());
   $("cinema-studio-mode")?.addEventListener("click", (e) => {
     const btn = e.target.closest("[data-cinemamode]");
@@ -6829,12 +8720,41 @@
     await refreshPromptRewriterStatus();
   })();
   $("btn-cinema-add-char")?.addEventListener("click", () => void addCinemaAsset("character"));
+  $("btn-cinema-add-creature")?.addEventListener("click", () => void addCinemaAsset("creature"));
   $("btn-cinema-add-loc")?.addEventListener("click", () => void addCinemaAsset("location"));
+  $("btn-cinema-create-char")?.addEventListener("click", () => void generateCinemaSheet("character"));
+  $("btn-cinema-create-creature")?.addEventListener("click", () => void generateCinemaSheet("creature"));
+  $("btn-cinema-create-loc")?.addEventListener("click", () => void generateCinemaSheet("location"));
+  $("cinema-char-face-file")?.addEventListener("change", (e) => {
+    void uploadCinemaSheetRef("character", e.target.files);
+  });
+  $("cinema-creature-ref-file")?.addEventListener("change", (e) => {
+    void uploadCinemaSheetRef("creature", e.target.files);
+  });
+  $("cinema-loc-ref-file")?.addEventListener("change", (e) => {
+    void uploadCinemaSheetRef("location", e.target.files);
+  });
+  $("btn-cinema-char-face-clear")?.addEventListener("click", () => {
+    void clearCinemaSheetRef("character");
+  });
+  $("btn-cinema-creature-ref-clear")?.addEventListener("click", () => {
+    void clearCinemaSheetRef("creature");
+  });
+  $("btn-cinema-loc-ref-clear")?.addEventListener("click", () => {
+    void clearCinemaSheetRef("location");
+  });
+  document.querySelectorAll(".cinema-asset-tabs").forEach((tabs) => {
+    tabs.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-asset-tab]");
+      if (!btn) return;
+      setCinemaAssetTab(tabs.dataset.assetKind, btn.dataset.assetTab);
+    });
+  });
   $("view-cinema")?.addEventListener("click", (e) => {
     const toggle = e.target.closest(".cinema-fold-toggle");
     if (!toggle) return;
     const key = toggle.dataset.fold;
-    if (key !== "characters" && key !== "locations") return;
+    if (key !== "characters" && key !== "creatures" && key !== "locations") return;
     e.preventDefault();
     setCinemaFold(key, cinemaFoldState()[key] === false);
   });
@@ -6843,7 +8763,9 @@
   $("btn-cinema-save")?.addEventListener("click", () => void saveCinema(false));
   $("btn-cinema-produce")?.addEventListener("click", () => void produceCinema());
   $("cinema-duration")?.addEventListener("change", () => {
-    ensureCinema().duration = Number($("cinema-duration").value) || 5;
+    const n = Number($("cinema-duration").value) || 5;
+    ensureCinema().duration = n;
+    setDuration(n);
     void saveCinema(true);
   });
   $("cinema-title")?.addEventListener("change", () => {
@@ -6852,6 +8774,7 @@
   });
   $("cinema-steps")?.addEventListener("change", () => {
     ensureCinema().steps = Number($("cinema-steps").value) || 20;
+    renderCinemaKnobs();
     void saveCinema(true);
   });
   $("cinema-quality-chips")?.addEventListener("click", (e) => {
@@ -6886,6 +8809,13 @@
     void cinemaFilmAction("new")
       .then(() => toast(tt("cinema.filmNew")))
       .catch((err) => toast(String(err.message || err)));
+  });
+  // Single handler via panel delegation (works even if button is re-created)
+  $("view-cinema")?.addEventListener("click", (e) => {
+    if (!e.target.closest("#btn-cinema-film-del")) return;
+    e.preventDefault();
+    e.stopPropagation();
+    void deleteCinemaFilmSave();
   });
   $("cinema-film-select")?.addEventListener("change", (e) => {
     const id = e.target.value;
@@ -6933,42 +8863,17 @@
     ensureCinema().seed_lock = !!$("cinema-seed-lock").checked;
     void saveCinema(true);
   });
-  $("cinema-pills")?.addEventListener("click", (e) => {
-    const option = e.target.closest(".film-pill-option");
-    const pill = e.target.closest(".film-pill");
-    if (option && pill) {
-      e.stopPropagation();
-      const key = pill.dataset.setup;
-      const id = option.dataset.id || "auto";
-      if (key === "look") {
-        applyCinemaLookPreset(id);
-        pill.classList.remove("open");
-        renderCinemaPills();
-        renderCinemaAudio();
-        toast(tt("cinema.presetApplied"));
-        void saveCinema(true);
-        return;
-      }
-      ensureCinema().setup[key] = id;
-      pill.classList.remove("open");
-      renderCinemaPills();
-      void saveCinema(true);
+  cinemaPillHosts().forEach((host) => host.addEventListener("click", onCinemaPillClick));
+  document.addEventListener("click", (e) => {
+    if (e.target.closest(".film-pill") || e.target.closest(".cinema-setup-groups")) {
       return;
     }
-    if (pill) {
-      e.stopPropagation();
-      const open = pill.classList.contains("open");
-      $("cinema-pills")
-        .querySelectorAll(".film-pill")
-        .forEach((el) => el.classList.remove("open"));
-      if (!open) pill.classList.add("open");
-    }
+    document.querySelectorAll(cinemaPillOpenSelector()).forEach((el) => el.classList.remove("open"));
   });
-  document.addEventListener("click", (e) => {
-    if (e.target.closest(".film-pill") || e.target.closest("#cinema-pills")) return;
-    $("cinema-pills")
-      ?.querySelectorAll(".film-pill.open")
-      .forEach((el) => el.classList.remove("open"));
+  document.querySelector(".cinema-timeline")?.addEventListener("click", (e) => {
+    const clip = e.target.closest(".timeline-clip");
+    if (!clip?.dataset.shotId) return;
+    selectCinemaShot(clip.dataset.shotId);
   });
   $("cinema-shots")?.addEventListener("change", (e) => {
     const card = e.target.closest(".cinema-shot");
@@ -7001,7 +8906,15 @@
       shot.mode = modeBtn.dataset.mode === "continue" ? "continue" : "t2v";
       renderCinemaShots();
       void saveCinema(true);
+      return;
     }
+    if (!e.target.closest("textarea, button, a, input")) {
+      selectCinemaShot(card.dataset.id);
+    }
+  });
+  $("cinema-shots")?.addEventListener("focusin", (e) => {
+    const card = e.target.closest(".cinema-shot");
+    if (card?.dataset.id) selectCinemaShot(card.dataset.id, { scroll: false });
   });
   const cinemaDelegate = (rootId, kind) => {
     $(rootId)?.addEventListener("change", (e) => {
@@ -7028,6 +8941,25 @@
         if (call) void copyText(call, tf("cinema.copiedCall", { call }));
         return;
       }
+      const imgDl = e.target.closest(".cinema-img-dl");
+      if (imgDl) {
+        e.preventDefault();
+        e.stopPropagation();
+        downloadCinemaRef(imgDl.dataset.file || "", imgDl.dataset.name || "");
+        return;
+      }
+      const imgEl = e.target.closest(".cinema-asset img");
+      if (imgEl) {
+        e.preventDefault();
+        e.stopPropagation();
+        const fig = imgEl.closest(".cinema-asset");
+        const dlBtn = fig?.querySelector(".cinema-img-dl");
+        openCinemaAssetImage(imgEl.getAttribute("data-full") || imgEl.src, {
+          file: dlBtn?.dataset.file || imgEl.getAttribute("data-full") || imgEl.src,
+          name: dlBtn?.dataset.name || "h3-ref.png",
+        });
+        return;
+      }
       const imgDel = e.target.closest(".cinema-img-del");
       if (imgDel) {
         e.preventDefault();
@@ -7039,6 +8971,17 @@
         });
         return;
       }
+      const libSave = e.target.closest(".cinema-lib-save");
+      if (libSave) {
+        e.preventDefault();
+        e.stopPropagation();
+        const card = libSave.closest(".cinema-card");
+        if (!card) return;
+        void saveCinemaAssetToLibrary(kind, card.dataset.id || "").catch((err) =>
+          toast(String(err.message || err))
+        );
+        return;
+      }
       const del = e.target.closest(".cinema-del");
       if (del) {
         e.preventDefault();
@@ -7046,21 +8989,96 @@
         const card = del.closest(".cinema-card");
         if (!card) return;
         void deleteCinemaAsset(kind, card.dataset.id || "");
-        return;
       }
-      if (kind !== "character" || e.target.closest("input, textarea, select, button, label")) return;
-      const card = e.target.closest(".cinema-card");
-      if (!card) return;
-      const item = cinemaItem(kind, card.dataset.id || "");
-      if (!item) return;
-      e.preventDefault();
-      e.stopPropagation();
-      state.selectedCharacter = item;
-      renderCinemaCharacterModal();
+      // Card body click: edit inline fields only — no character/location modal
     });
   };
   cinemaDelegate("cinema-chars", "character");
+  cinemaDelegate("cinema-creatures", "creature");
   cinemaDelegate("cinema-locs", "location");
+
+  const cinemaLibraryDelegate = (rootId, kind) => {
+    $(rootId)?.addEventListener("click", (e) => {
+      const thumb = e.target.closest(".cinema-lib-thumb");
+      if (thumb && (thumb.getAttribute("data-full") || thumb.src)) {
+        e.preventDefault();
+        openCinemaAssetImage(thumb.getAttribute("data-full") || thumb.src, {
+          file: thumb.getAttribute("data-file") || thumb.getAttribute("data-full") || thumb.src,
+          name: thumb.getAttribute("data-name") || "h3-ref.png",
+        });
+        return;
+      }
+      const pull = e.target.closest(".cinema-lib-pull");
+      if (pull) {
+        e.preventDefault();
+        const card = pull.closest(".cinema-lib-card");
+        if (!card) return;
+        void pullCinemaLibraryAsset(kind, card.dataset.id || "").catch((err) =>
+          toast(String(err.message || err))
+        );
+        return;
+      }
+      const del = e.target.closest(".cinema-lib-del");
+      if (del) {
+        e.preventDefault();
+        const card = del.closest(".cinema-lib-card");
+        if (!card) return;
+        if (!tConfirm("confirm.deleteCard")) return;
+        void fetch(
+          `/api/cinema/library/${encodeURIComponent(kind)}/${encodeURIComponent(card.dataset.id || "")}`,
+          { method: "DELETE" }
+        )
+          .then(async (r) => {
+            const data = await r.json().catch(() => ({}));
+            if (!r.ok) throw new Error(errDetail(data));
+            await loadCinemaLibrary();
+            toast(tt("cinema.libDeleted"));
+          })
+          .catch((err) => toast(String(err.message || err)));
+      }
+    });
+  };
+  cinemaLibraryDelegate("cinema-char-library", "character");
+  cinemaLibraryDelegate("cinema-creature-library", "creature");
+  cinemaLibraryDelegate("cinema-loc-library", "location");
+
+  async function saveLatestCreateToLibrary(kind) {
+    const meta = cinemaKindMeta(kind);
+    const list = ensureCinema()[meta.key] || [];
+    const last = list[list.length - 1];
+    if (!last?.id) {
+      toast(
+        tt(
+          meta.kind === "location"
+            ? "cinema.sheetNeedLocName"
+            : meta.kind === "creature"
+              ? "cinema.sheetNeedCreatureName"
+              : "cinema.sheetNeedCharName"
+        )
+      );
+      return;
+    }
+    await saveCinemaAssetToLibrary(meta.kind, last.id);
+    const btn = $(
+      meta.kind === "location"
+        ? "btn-cinema-save-loc-lib"
+        : meta.kind === "creature"
+          ? "btn-cinema-save-creature-lib"
+          : "btn-cinema-save-char-lib"
+    );
+    if (btn) {
+      btn.classList.add("hidden");
+    }
+  }
+  $("btn-cinema-save-char-lib")?.addEventListener("click", () => {
+    void saveLatestCreateToLibrary("character").catch((e) => toast(String(e.message || e)));
+  });
+  $("btn-cinema-save-creature-lib")?.addEventListener("click", () => {
+    void saveLatestCreateToLibrary("creature").catch((e) => toast(String(e.message || e)));
+  });
+  $("btn-cinema-save-loc-lib")?.addEventListener("click", () => {
+    void saveLatestCreateToLibrary("location").catch((e) => toast(String(e.message || e)));
+  });
   $("btn-cinema-character-close")?.addEventListener("click", closeCinemaCharacterModal);
   $("btn-cinema-character-cancel")?.addEventListener("click", closeCinemaCharacterModal);
   $("btn-cinema-character-save")?.addEventListener("click", () => void saveCinemaCharacterModal());
@@ -7114,6 +9132,9 @@
       { id, status: "done", url: `/api/gallery/${id}/video` };
     await useClipAsContinue(job);
   });
+  $("btn-remake-hq")?.addEventListener("click", () => {
+    void remakeSeamlessHigher(state.selectedJobId);
+  });
 
   $("btn-batch-add")?.addEventListener("click", () => addPromptFromScene());
   $("prompt")?.addEventListener("keydown", (e) => {
@@ -7152,8 +9173,8 @@
         face_lock: true,
         seed: numOr("seed", -1),
         purpose: state.projectPurpose || null,
-        silent_audio: state.projectSilent || state.projectPurpose === "music_video",
-        music_id: state.projectPurpose === "music_video" ? state.musicId : null,
+        silent_audio: state.projectSilent || hasPurpose("music_video"),
+        music_id: hasPurpose("music_video") ? state.musicId : null,
         ...collectGenerateKnobs(),
       };
       if (faceLockOn) {
@@ -7371,6 +9392,30 @@
   }
   $("btn-llm-save")?.addEventListener("click", () => saveLlmSettings());
   $("btn-llm-provider-save")?.addEventListener("click", () => saveLlmProviderOnly());
+  $("btn-llm-local")?.addEventListener("click", () => preferLocalLlm());
+  document.querySelectorAll(".local-tier-chip").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll(".local-tier-chip").forEach((b) => {
+        b.setAttribute("aria-pressed", "false");
+        b.classList.remove("on");
+      });
+      btn.setAttribute("aria-pressed", "true");
+      btn.classList.add("on");
+      syncModelFromLocalTier();
+    });
+  });
+  $("director-model")?.addEventListener("change", () => {
+    const m = $("director-model")?.value || "";
+    syncModelSelects(m);
+    syncLocalTierFromModel(m);
+  });
+  $("director-model-settings")?.addEventListener("change", () => {
+    const m = $("director-model-settings")?.value || "";
+    syncModelSelects(m);
+    syncLocalTierFromModel(m);
+  });
+  const llmLocalBtn = $("btn-llm-local");
+  if (llmLocalBtn) llmLocalBtn.title = tt("ayar.llmLocalTitle");
   $("btn-director-llm-tab")?.addEventListener("click", () => {
     setDirectorModal(!$("director-dock")?.classList.contains("modal-open"));
   });
@@ -7532,6 +9577,25 @@
     const f = e.target.files && e.target.files[0];
     if (f) uploadMusicFile(f);
   });
+  $("music-subs-file")?.addEventListener("change", async (e) => {
+    const f = e.target.files && e.target.files[0];
+    if (!f) return;
+    try {
+      const text = await f.text();
+      const ta = $("music-lyrics");
+      if (ta) ta.value = text;
+      const lines = text.split(/\r?\n/).filter((l) => l.trim()).length;
+      toast(tf("toast.subsLoaded", { n: String(lines) }));
+    } catch {
+      toast(tt("toast.subsFail"));
+    }
+  });
+  $("music-lyrics-modes")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-lyrics-mode]");
+    if (!btn) return;
+    setMusicLyricsMode(btn.getAttribute("data-lyrics-mode"));
+  });
+  $("btn-music-transcribe")?.addEventListener("click", () => transcribeMusic());
   $("btn-music-analyze")?.addEventListener("click", () => analyzeMusic());
   $("btn-music-remove")?.addEventListener("click", () => {
     void deleteUploadedMusic(state.musicId, "director");
@@ -7553,6 +9617,7 @@
     $("view-gallery")?.classList.add("hidden");
     $("view-support")?.classList.add("hidden");
     $("view-settings")?.classList.remove("hidden");
+    syncChromeFitFromStorage();
     void refreshDirectorStatus();
     void refreshNotifySettings();
     void loadLoras();
@@ -7562,6 +9627,9 @@
   $("btn-h3-models-reset")?.addEventListener("click", () => void saveH3Models(true));
   $("btn-adult-enable")?.addEventListener("click", () => void setAdultContentEnabled(true));
   $("btn-adult-disable")?.addEventListener("click", () => void setAdultContentEnabled(false));
+  $("settings-chrome-fit")?.addEventListener("change", (e) => {
+    applyChromeFit(!!e.target.checked);
+  });
   $("btn-settings-close")?.addEventListener("click", () => {
     void saveNotifySettings({ quiet: true });
     $("view-settings")?.classList.add("hidden");
@@ -7874,6 +9942,8 @@
       ["bible-tone", "dir.tonePh"],
       ["bible-forbidden", "dir.forbidPh"],
       ["music-concept", "dir.musicPh"],
+      ["music-artist", "dir.musicArtistPh"],
+      ["music-track", "dir.musicTrackPh"],
       ["music-lyrics", "dir.lyricsPh"],
     ];
     ph.forEach(([id, key]) => {
@@ -7893,6 +9963,8 @@
   setQuality(state.quality);
   setProduceMode("t2v");
   setStudioWorkspace("scene");
+  syncChromeFitFromStorage();
+  setMusicLyricsMode(state.musicLyricsMode || "provide", { quiet: true });
   // Açılış / yenileme: player hattı sıfır; Comfy kuyruğuna dokunulmaz
   clearPlayer({ quiet: true });
   setDirectorOpen(false);

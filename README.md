@@ -79,7 +79,7 @@ Bottom chat uses the local **H3 Yönetmen** persona (`studio/prompts/director_sy
 2. Pick the model under **Ayarlar → Yönetmen modeli**.
 3. Chat or tap chips → when brief is ready: **Sahneye aktar** or **Aktar + kuyruğa al**.
 
-**Music video from a song:** expand the Director dock → **Şarkı seç** → optional concept/lyrics → **Şarkıdan brief**. Studio measures loudness per clip window (not beat-sync) and the Director writes a silent continue chain (same face/wardrobe). Queue with **Üretime al**, keep **Devam zincirine ekle** on, then **Şarkılı final** to mux your track. Face/reference stills in Reference mode help identity further. H3 will not lipsync to the file.
+**Music video from a song:** expand the Director dock → **Şarkı seç** → fill **Artist / Track** (or use `Artist - Title.mp3`) → **Lyric çıkar** tries [LRCLIB](https://lrclib.net) first (same API as [LRCGET](https://github.com/tranxuanthang/lrcget); synced LRC for known songs), then OpenAI Whisper / Gemini / local Whisper for originals → **Şarkıdan brief**. Studio measures loudness per clip window (not beat-sync) and the Director writes a silent continue chain (same face/wardrobe). Queue with **Üretime al**, keep **Devam zincirine ekle** on, then **Şarkılı final** to mux your track. Face/reference stills in Reference mode help identity further. H3 will not lipsync to the file. For hard from-audio ALT research, see Demucs+Whisper ([Lyra](https://github.com/cunuduh/lyra), [mss-alt](https://github.com/jaza-syed/mss-alt)).
 
 One-time after update (if Studio deps missing):
 

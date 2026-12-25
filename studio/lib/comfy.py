@@ -35,36 +35,40 @@ def enhance_ref_prompt(
         return prompt
     has_tags = any(f"<Picture {i}>" in prompt for i in range(1, n_images + 1))
     if role == "face_continue":
-        # Pictures 1..n_face = identity; last picture = previous last frame
+        # Pictures 1..n_face = called asset identity sheets; last = previous last frame
         nf = max(1, min(int(n_face or max(1, n_images - 1)), n_images))
         face_pics = ", ".join(f"<Picture {i}>" for i in range(1, nf + 1))
         frame_pic = f"<Picture {n_images}>" if n_images > nf else None
         lock = (
-            f"{face_pics} {'is' if nf == 1 else 'are'} the face / identity reference "
-            f"for the main character. Lock this person's face, age, hair, eyes and skin "
-            f"exactly — do not change who they are."
+            f"{face_pics} {'is' if nf == 1 else 'are'} called asset REFERENCE SHEETS "
+            f"(face / wardrobe / creature / place identity). They may be multi-panel collages. "
+            f"Extract identity only — NEVER treat them as the video frame or show collage panels. "
+            f"Lock who/what appears from those sheets."
         )
         if frame_pic:
             lock += (
                 f" {frame_pic} is the last frame of the previous shot: continue the action "
-                f"and camera from that exact composition while keeping the face locked to "
-                f"{face_pics}."
+                f"and camera from that exact scene composition while keeping called-asset "
+                f"identity locked to {face_pics}."
             )
-        if "identity" not in prompt.lower() or frame_pic and frame_pic not in prompt:
+        if "identity" not in prompt.lower() or (frame_pic and frame_pic not in prompt):
             prompt = f"{lock}\n\n{prompt}".strip()
     elif role == "face":
         pics = ", ".join(f"<Picture {i}>" for i in range(1, n_images + 1))
         lock = (
-            f"{pics} {'is' if n_images == 1 else 'are'} the face / identity reference "
-            f"for the main character. Lock this person's face, age, hair, eyes and skin "
-            f"across the whole clip. Preserve identity — do not change who they are."
+            f"{pics} {'is' if n_images == 1 else 'are'} CHARACTER / ASSET REFERENCE SHEETS "
+            f"(identity bible — may be multi-panel). Extract face, body, wardrobe or creature "
+            f"identity. NEVER film the sheet/collage layout itself; invent a cinematic scene "
+            f"that matches the identity. Preserve who they are across the whole clip."
         )
         if not has_tags or "identity" not in prompt.lower():
             prompt = f"{lock}\n\n{prompt}".strip()
     elif not has_tags:
         tags = " ".join(f"<Picture {i}>" for i in range(1, n_images + 1))
         prompt = (
-            f"Use {tags} as visual reference(s) for style / subject / scene as described below.\n\n"
+            f"Use {tags} as identity / set REFERENCE(S) only — not as the filmed frame. "
+            f"If a still is a multi-panel sheet, extract the subject; do not show the collage. "
+            f"Film the scene described below.\n\n"
             f"{prompt}"
         ).strip()
     return prompt

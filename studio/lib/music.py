@@ -241,6 +241,156 @@ def update_meta(music_dir: Path, music_id: str, **fields: Any) -> dict[str, Any]
     return meta
 
 
+def parse_lyric_cues(text: str) -> list[dict[str, Any]]:
+    """Parse timed lyrics from SRT, WebVTT, LRC, or plain lines.
+
+    Returns cues: [{startSec, endSec|None, text}, ...] sorted by start.
+    Plain lines (no timestamps) get startSec=None — caller distributes evenly.
+    """
+    raw = (text or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not raw:
+        return []
+
+    def _ts_to_sec(h: str, m: str, s: str, ms: str = "0") -> float:
+        frac = ms.ljust(3, "0")[:3]
+        return int(h) * 3600 + int(m) * 60 + int(s) + int(frac) / 1000.0
+
+    cues: list[dict[str, Any]] = []
+
+    # SRT blocks
+    srt_blocks = re.findall(
+        r"(?ms)^\s*\d+\s*\n"
+        r"(\d{2}):(\d{2}):(\d{2})[,.](\d{1,3})\s*-->\s*"
+        r"(\d{2}):(\d{2}):(\d{2})[,.](\d{1,3})\s*\n"
+        r"(.+?)(?=\n\s*\n|\n\s*\d+\s*\n|\Z)",
+        raw,
+    )
+    if srt_blocks:
+        for h1, m1, s1, ms1, h2, m2, s2, ms2, body in srt_blocks:
+            line = re.sub(r"<[^>]+>", "", body)
+            line = re.sub(r"\s+", " ", line).strip()
+            if not line:
+                continue
+            cues.append(
+                {
+                    "startSec": round(_ts_to_sec(h1, m1, s1, ms1), 3),
+                    "endSec": round(_ts_to_sec(h2, m2, s2, ms2), 3),
+                    "text": line,
+                }
+            )
+        return sorted(cues, key=lambda c: float(c["startSec"]))
+
+    # WebVTT (skip header)
+    if "WEBVTT" in raw[:80].upper() or "-->" in raw:
+        vtt = re.findall(
+            r"(?ms)^(?:\s*\d+\s*\n)?"
+            r"(?:(\d{2}):)?(\d{2}):(\d{2})[.,](\d{1,3})\s*-->\s*"
+            r"(?:(\d{2}):)?(\d{2}):(\d{2})[.,](\d{1,3})\s*\n"
+            r"(.+?)(?=\n\s*\n|\Z)",
+            raw,
+        )
+        if vtt:
+            for h1, m1, s1, ms1, h2, m2, s2, ms2, body in vtt:
+                line = re.sub(r"<[^>]+>", "", body)
+                line = re.sub(r"\s+", " ", line).strip()
+                if not line or line.upper().startswith("WEBVTT"):
+                    continue
+                cues.append(
+                    {
+                        "startSec": round(_ts_to_sec(h1 or "0", m1, s1, ms1), 3),
+                        "endSec": round(_ts_to_sec(h2 or "0", m2, s2, ms2), 3),
+                        "text": line,
+                    }
+                )
+            if cues:
+                return sorted(cues, key=lambda c: float(c["startSec"]))
+
+    # LRC [mm:ss.xx] or [mm:ss]
+    lrc = re.findall(
+        r"\[(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?\]\s*(.+)",
+        raw,
+    )
+    if lrc:
+        for m, s, ms, body in lrc:
+            line = body.strip()
+            if not line:
+                continue
+            start = int(m) * 60 + int(s) + (int((ms or "0").ljust(3, "0")[:3]) / 1000.0)
+            cues.append({"startSec": round(start, 3), "endSec": None, "text": line})
+        cues.sort(key=lambda c: float(c["startSec"]))
+        for i, c in enumerate(cues):
+            if c["endSec"] is None:
+                if i + 1 < len(cues):
+                    c["endSec"] = cues[i + 1]["startSec"]
+                else:
+                    c["endSec"] = float(c["startSec"]) + 4.0
+        return cues
+
+    # Plain lines — no timestamps
+    for line in raw.split("\n"):
+        t = line.strip()
+        if not t or t.startswith("#"):
+            continue
+        # skip SRT index-only lines
+        if re.fullmatch(r"\d+", t):
+            continue
+        cues.append({"startSec": None, "endSec": None, "text": t})
+    return cues
+
+
+def map_lyrics_to_windows(
+    cues: list[dict[str, Any]],
+    windows: list[dict[str, Any]],
+    *,
+    duration_sec: float = 0.0,
+) -> list[dict[str, Any]]:
+    """Attach lyric lines that overlap each shot window (energy timeline row)."""
+    if not windows:
+        return []
+    timed = [c for c in cues if c.get("startSec") is not None]
+    plain = [c for c in cues if c.get("startSec") is None]
+    out: list[dict[str, Any]] = []
+
+    if timed:
+        for w in windows:
+            a = float(w.get("startSec") or 0)
+            b = float(w.get("endSec") or a)
+            lines: list[str] = []
+            for c in timed:
+                cs = float(c["startSec"])
+                ce = float(c["endSec"] if c.get("endSec") is not None else cs + 3.0)
+                if ce < a or cs > b:
+                    continue
+                t = str(c.get("text") or "").strip()
+                if t and t not in lines:
+                    lines.append(t)
+            row = dict(w)
+            row["lyrics"] = lines
+            row["lyricText"] = " / ".join(lines)[:400]
+            out.append(row)
+        return out
+
+    # Distribute plain lines across windows
+    n = len(windows)
+    for i, w in enumerate(windows):
+        lines: list[str] = []
+        if plain:
+            # map line i*len/n .. 
+            start_i = int(i * len(plain) / n)
+            end_i = int((i + 1) * len(plain) / n)
+            if end_i <= start_i:
+                end_i = min(len(plain), start_i + 1)
+            for c in plain[start_i:end_i]:
+                t = str(c.get("text") or "").strip()
+                if t:
+                    lines.append(t)
+        row = dict(w)
+        row["lyrics"] = lines
+        row["lyricText"] = " / ".join(lines)[:400]
+        out.append(row)
+    return out
+
+
 def build_song_director_seed(
     *,
     meta: dict[str, Any],
@@ -249,15 +399,40 @@ def build_song_director_seed(
     concept: str = "",
     visual_style: str = "realistic",
     timeline: Optional[list[dict[str, Any]]] = None,
+    typography: bool = False,
+    local_tier: Optional[str] = None,
 ) -> str:
+    from lib.embedded_llm import (
+        local_music_analyst_addendum,
+        min_chars_for_tier,
+        normalize_local_tier,
+    )
+
     dur = float(meta.get("durationSec") or 0)
     n = max(1, math.ceil(dur / clip_sec))
     sections = suggested_sections(dur, clip_sec)
     lyr = (lyrics or meta.get("lyrics") or "").strip()
     idea = (concept or meta.get("concept") or "").strip()
     sec_txt = json.dumps(sections, ensure_ascii=False)
-    tl = timeline or meta.get("energyTimeline") or []
-    if tl:
+    tl = list(timeline or meta.get("energyTimeline") or [])
+    cues = parse_lyric_cues(lyr)
+    mapped = map_lyrics_to_windows(cues, tl[:n] if tl else [], duration_sec=dur)
+    if not mapped and tl:
+        mapped = map_lyrics_to_windows(cues, tl[:n], duration_sec=dur)
+
+    if mapped:
+        rows = []
+        for t in mapped:
+            db = t.get("meanDb")
+            db_s = f"{db}dB" if db is not None else "?"
+            lyr_s = t.get("lyricText") or "(bu pencerede söz yok)"
+            rows.append(
+                f"#{t.get('index')} {t.get('startSec')}–{t.get('endSec')}s "
+                f"{t.get('section')} energy={t.get('energy')} rms={db_s}\n"
+                f"   LYRICS: {lyr_s}"
+            )
+        tl_txt = "\n".join(rows)
+    elif tl:
         rows = []
         for t in tl[:n]:
             db = t.get("meanDb")
@@ -269,29 +444,82 @@ def build_song_director_seed(
         tl_txt = "\n".join(rows)
     else:
         tl_txt = "(enerji ölçümü yok — bölüm tahminine uy)"
-    lyr_block = lyr[:6000] if lyr else "(söz yok — enerji eğrisine göre sahne yaz; uydurma lyric overlay yazma)"
+
+    timed_n = sum(1 for c in cues if c.get("startSec") is not None)
+    plain_n = sum(1 for c in cues if c.get("startSec") is None)
+    if cues:
+        lyr_meta = (
+            f"{len(cues)} satır"
+            + (f" · {timed_n} zamanlı (SRT/LRC/VTT)" if timed_n else "")
+            + (f" · {plain_n} düz satır" if plain_n else "")
+        )
+    else:
+        lyr_meta = "söz yok"
+
+    if typography and cues:
+        text_rules = (
+            "TİPOGRAFİ MV (zorunlu):\n"
+            "- Her shot’ta LYRICS satırındaki sözler EKRANDA görünsün "
+            "(designed spatial typography / kinetic type — sıradan YouTube altyazısı gibi değil).\n"
+            "- Typography metni LYRICS ile kelime kelime aynı olsun; uydurma / çevirme yok.\n"
+            "- Ağız şarkı söylemesin (lip-sync yok — şarkı sonra mux). Performans jesti / kamera / ışık.\n"
+            "- energy=high → daha büyük tipografi + hızlı kesim hissi; energy=low → sade tek satır.\n"
+            "- h3Prompt içinde açıkça: On-screen text reading \"…\" with the exact lyric for this window.\n"
+        )
+    else:
+        text_rules = (
+            "- Söz varsa o zaman aralığındaki duyguyu yansıt; ekranda yazı/lyric overlay YOK "
+            "(altyazı burn-in yok) — sadece görüntü hikâyesi.\n"
+            "- Ağız şarkı söylemesin, lip-sync yok.\n"
+        )
+
+    # Cap lyric dump for small local context windows
+    lyr_cap = 8000
+    if local_tier:
+        t = normalize_local_tier(local_tier)
+        lyr_cap = 2500 if t == "light" else 4500 if t == "mid" else 7000
+    lyr_block = lyr[:lyr_cap] if lyr else "(söz yok — enerji eğrisine göre sahne yaz; uydurma lyric overlay yazma)"
+    min_c = min_chars_for_tier(local_tier) if local_tier else 1100
+    local_note = local_music_analyst_addendum(local_tier) if local_tier else ""
+
+    local_plan = ""
+    if local_tier:
+        local_plan = (
+            f"\nYEREL MODEL · ŞARKI ANALİSTİ ({normalize_local_tier(local_tier)}):\n"
+            f"- Rolün: Music Video Analyst (yönetmen sohbeti değil).\n"
+            "- `reply` içinde 'yönetmen olarak' / 'as the director' YAZMA.\n"
+            f"- Önce characters[] + shotOutline[{n}] (title, beat, camera, energy) yaz.\n"
+            f"- Mümkünse shots[] da doldur; her h3Prompt ≥{min_c} karakter İngilizce SCENE.\n"
+            "- JSON dışında sohbet yazma. ready:true zorunlu.\n"
+            "- `reply` içinde kendini Analist olarak tanıt (kısa).\n"
+        )
+
     return (
+        f"ROL: Şarkı / müzik klibi ANALİSTİ. Bu turda Yönetmen değilsin — şarkıyı analiz edip brief yaz.\n"
         f"Müzik klibi üret. Şarkı: {meta.get('filename')} · süre {dur:.1f}sn · "
         f"klip {clip_sec}sn → tam {n} shot, TEK continue zinciri (shot1 standalone, 2+ continue).\n"
         f"purpose=music_video visualStyle={visual_style} aspect=16:9 "
         f"totalDurationSec={int(round(dur))} expectedShotCount={n} clipDurationSec={clip_sec} "
-        f"silentAudio=true force_continue=true.\n"
+        f"silentAudio=true force_continue=true typography={'true' if typography else 'false'}.\n"
         f"Konsept: {idea or 'cinematic music video; one lead, one wardrobe, one primary location'}\n"
+        f"Altyazı/söz analizi: {lyr_meta}\n"
         f"Bölüm tahmini: {sec_txt}\n"
-        f"GERÇEK SES EĞRİSİ (her satır = bir shot; enerjiye uy — high=chorus push, low=intro/outro hold):\n"
+        f"SHOT ZAMAN ÇİZELGESİ (her satır = bir shot; LYRICS = o penceredeki söz):\n"
         f"{tl_txt}\n"
-        f"Sözler / lyric ipucu (sadece görüntü hikâyesi; ağız şarkı söylemesin, lip-sync yok):\n{lyr_block}\n\n"
+        f"Ham söz / SRT kaynağı:\n{lyr_block}\n\n"
         "TUTARLILIK (zorunlu):\n"
         "- characters[] içinde 1–2 kişi: age, face, hair, eyes, build, EXACT wardrobe. "
         "Her h3Prompt aynı kartı tekrarlar; kıyafet/saç değişmez.\n"
         "- Tek ana mekân (veya tek gece/tek iç mekân). Chorus’ta kamera/ışık büyür, set değişmez.\n"
         "- Shot 2+ h3Prompt 'Continue directly from the previous shot.' + Same [names], identical clothing.\n"
-        "- Her shot ≥1100 karakter İngilizce SCENE; energy=high ise daha geniş hareket / ışık; "
+        f"- Her shot ≥{min_c} karakter İngilizce SCENE; energy=high ise daha geniş hareket / ışık; "
         "energy=low ise yakın, yavaş, mikro eylem.\n"
-        "- Söz varsa o zaman aralığındaki duyguyu yansıt; ekranda yazı/lyric overlay yok.\n"
+        f"{text_rules}"
         "CRITICAL silentAudio=true: no dialogue, no singing, no SFX, no generated music — "
         "SILENT VISUAL ONLY (song muxed later).\n"
+        f"{local_plan}"
         "Bitince ready:true ile TAM JSON brief ver (purpose=music_video, silentAudio=true, characters[], shots[n])."
+        f"{local_note}"
     )
 
 

@@ -243,6 +243,52 @@ class NotifyService:
         except Exception as e:
             return {"ok": False, "detail": str(e)[:200]}
 
+    async def _send_telegram_video(
+        self,
+        path: Path,
+        *,
+        caption: str = "",
+        force: bool = False,
+    ) -> dict[str, Any]:
+        """Upload a local mp4 via Bot API sendVideo (no merge — one clip file)."""
+        cfg = self.load()
+        if not force and not cfg.get("enabled"):
+            return {"ok": False, "detail": "disabled"}
+        token = (cfg.get("telegram_bot_token") or "").strip()
+        chat_id = str(cfg.get("telegram_chat_id") or "").strip()
+        if not token:
+            return {"ok": False, "detail": "telegram_bot_token yok"}
+        if not chat_id:
+            return {"ok": False, "detail": "telegram_chat_id yok — bota /start yaz"}
+        if not path or not path.is_file():
+            return {"ok": False, "detail": "video_missing"}
+        # Bot API sendVideo soft limit ~50MB; our clips are typically << 1MB
+        try:
+            size = path.stat().st_size
+        except OSError:
+            return {"ok": False, "detail": "video_stat_failed"}
+        if size <= 0:
+            return {"ok": False, "detail": "video_empty"}
+        if size > 49 * 1024 * 1024:
+            return {"ok": False, "detail": "video_too_large_for_telegram"}
+        url = f"https://api.telegram.org/bot{token}/sendVideo"
+        cap = (caption or "").strip()[:1024]
+        try:
+            async with httpx.AsyncClient(timeout=120.0) as c:
+                with path.open("rb") as fh:
+                    r = await c.post(
+                        url,
+                        data={"chat_id": chat_id, "caption": cap, "supports_streaming": "true"},
+                        files={"video": (path.name or "clip.mp4", fh, "video/mp4")},
+                    )
+            data = r.json() if r.content else {}
+            if r.status_code >= 400 or not data.get("ok"):
+                desc = (data.get("description") if isinstance(data, dict) else None) or r.text
+                return {"ok": False, "detail": str(desc)[:200]}
+            return {"ok": True, "detail": "telegram_video_sent"}
+        except Exception as e:
+            return {"ok": False, "detail": str(e)[:200]}
+
     async def _send_ntfy(
         self,
         title: str,
@@ -275,10 +321,21 @@ class NotifyService:
         except Exception as e:
             return {"ok": False, "detail": str(e)[:200]}
 
+    def _job_video_path(self, job: dict[str, Any]) -> Optional[Path]:
+        if job.get("sheet_asset_id") or job.get("discarded_video") or job.get("sheet_attached"):
+            return None
+        raw = (job.get("local_path") or "").strip()
+        if not raw:
+            return None
+        p = Path(raw)
+        if p.is_file() and p.suffix.lower() in (".mp4", ".webm", ".mov", ".mkv"):
+            return p
+        return None
+
     async def notify_job_event(
         self, job: dict[str, Any], event: str, *, jobs: Optional[list] = None
     ) -> None:
-        """event: done | error — respects settings; batch-complete preferred."""
+        """event: done | error — respects settings; each clip can attach video (Telegram)."""
         cfg = self.load()
         if not cfg.get("enabled"):
             return
@@ -289,6 +346,7 @@ class NotifyService:
         res = ""
         if job.get("width") and job.get("height"):
             res = f"{job['width']}×{job['height']}"
+        prov = (cfg.get("provider") or "telegram").lower()
 
         if status == "error":
             if not cfg.get("on_error"):
@@ -302,6 +360,27 @@ class NotifyService:
 
         if status != "done":
             return
+
+        # 1) Each produced clip → send the video (no merge). Batch end is text-only below.
+        if cfg.get("on_each_clip"):
+            title = "H3 · klip hazır"
+            if bi and bt:
+                title = f"H3 · klip {bi}/{bt} hazır"
+            body = f"{res} · {dur}sn" if res or dur else "Video kaydedildi"
+            video_path = self._job_video_path(job)
+            if prov == "telegram" and video_path is not None:
+                caption = f"{title}\n{body}".strip()
+                result = await self._send_telegram_video(video_path, caption=caption)
+                if not result.get("ok"):
+                    # Fallback text so the user still gets a ping
+                    await self.send(
+                        title,
+                        f"{body}\n(video gönderilemedi: {result.get('detail')})",
+                        priority=3,
+                        tags="movie_camera",
+                    )
+            else:
+                await self.send(title, body, priority=3, tags="movie_camera")
 
         batch_complete = False
         if bi > 0 and bt > 0 and jobs is not None:
@@ -324,6 +403,7 @@ class NotifyService:
                 j.get("status") in ("queued", "running") for j in jobs
             )
 
+        # 2) Series finished → text only (no concat / no film attach)
         if batch_complete and cfg.get("on_batch_done"):
             await self.send(
                 f"H3 · seri bitti ({bt} shot)",
@@ -345,14 +425,3 @@ class NotifyService:
                 tags="white_check_mark,movie_camera",
             )
             return
-
-        if cfg.get("on_each_clip"):
-            title = "H3 · klip hazır"
-            if bi and bt:
-                title = f"H3 · klip {bi}/{bt} hazır"
-            await self.send(
-                title,
-                (f"{res} · {dur}sn" if res or dur else "Video kaydedildi"),
-                priority=3,
-                tags="movie_camera",
-            )

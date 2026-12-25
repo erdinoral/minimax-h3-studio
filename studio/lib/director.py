@@ -29,6 +29,11 @@ VISUAL_STYLES: dict[str, str] = {
         "AAA video-game cinematic (Unreal Engine 5), ray-traced lighting, "
         "game-character look, cinematic in-engine camera"
     ),
+    "arcane": (
+        "Arcane / Fortiche painterly 3D animation, hand-painted textures, "
+        "hybrid 2D-3D look, thick brushstroke lighting and color, stylized faces "
+        "and proportions, cinematic depth — not photoreal live-action, not flat anime cel"
+    ),
     "cgi_3d": (
         "premium 3D CGI animation, physically based rendering, "
         "cinematic studio lighting — not live-action"
@@ -60,6 +65,7 @@ ALLOWED_PURPOSES = (
     "documentary",
     "intro",
     "outro",
+    "adult",
 )
 
 _STYLE_ALIASES: tuple[tuple[str, tuple[str, ...]], ...] = (
@@ -71,6 +77,18 @@ _STYLE_ALIASES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("disney", ("disney", "pixar", "dreamworks")),
     ("cgi_3d", ("cgi_3d", "3d cgi", "cgi ", "3d animasyon")),
     ("game", ("unreal", "video game", "oyun tarz", "oyun sinematik", "game cinematic", "aaa game")),
+    (
+        "arcane",
+        (
+            "arcane",
+            "fortiche",
+            "painterly 3d",
+            "painterly-3d",
+            "lol anim",
+            "league of legends cinematic",
+            "league cinematic",
+        ),
+    ),
     ("anime", ("anime", "ghibli", "sakuga")),
     ("realistic", ("photoreal", "gerçekçi", "live-action", "realistic")),
 )
@@ -94,7 +112,34 @@ def style_craft_line(style: Any) -> str:
     return VISUAL_STYLES.get(key, VISUAL_STYLES["realistic"])
 
 
-def normalize_purpose(value: Any = None, raw: str = "") -> str:
+def purpose_tokens(value: Any = None) -> list[str]:
+    """Split compound purpose wires like trailer+music_video (max 2)."""
+    s = str(value or "").lower().strip().replace("-", "_")
+    if not s:
+        return []
+    parts = re.split(r"\s*[+/|,]\s*", s)
+    out: list[str] = []
+    for part in parts:
+        p = part.strip()
+        if not p:
+            continue
+        if p in ALLOWED_PURPOSES:
+            key = p
+        else:
+            key = _normalize_purpose_one(p)
+        if key and key not in out:
+            out.append(key)
+        if len(out) >= 2:
+            break
+    return out
+
+
+def purpose_has(value: Any, *keys: str) -> bool:
+    toks = set(purpose_tokens(value))
+    return any(str(k or "").lower().strip().replace("-", "_") in toks for k in keys)
+
+
+def _normalize_purpose_one(value: Any = None, raw: str = "") -> str:
     v = str(value or "").lower().strip().replace("-", "_")
     if v in ALLOWED_PURPOSES:
         return v
@@ -107,6 +152,7 @@ def normalize_purpose(value: Any = None, raw: str = "") -> str:
         ("trailer", ("fragman",)),
         ("ad", ("reklam",)),
         ("social", ("sosyal", "reels")),
+        ("adult", ("+18", "adult", "nsfw", "yetişkin", "eros", "erotik")),
         ("short_film", ("kısa film", "short_film")),
     )
     for key, needles in pairs:
@@ -114,25 +160,29 @@ def normalize_purpose(value: Any = None, raw: str = "") -> str:
             return key
     return "short_film"
 
+
+def normalize_purpose(value: Any = None, raw: str = "") -> str:
+    toks = purpose_tokens(value)
+    if toks:
+        return "+".join(toks[:2])
+    one = _normalize_purpose_one(value, raw)
+    return one if one else "short_film"
+
 H3_PROMPT_GUIDE = (
-    "Each h3Prompt is a CINEMATIC SCENE SCREENPLAY in English (NOT keyword prompts). "
-    "Multi-paragraph ≥1100 chars: world open (location/light/props); full character cards "
-    "(age, face, hair, eyes, build, exact wardrobe — identical across shots); "
-    "beat-by-beat micro-actions (notice, look, smile, step — never vague); "
-    "camera height/lens/move/focus; atmosphere line; technical close "
-    "MUST MATCH visualStyle (photoreal / anime / Disney-Pixar 3D / game cinematic / "
-    "CGI / comic / illustration / oil paint / claymation / found-footage — never "
-    "write photoreal skin if the style is Disney/anime/game); end with "
-    "'One continuous shot, no cuts'. "
-    "Continue shots MUST start with 'Continue directly from the previous shot.' "
-    "then Same X, same Y, identical clothing locks. "
-    "SPOKEN DIALOGUE (non-music-video): ALWAYS wrap lines as "
-    "<d>[English] Exact words.</d> or <d>[Turkish] …</d> — never bare quotes "
-    "and never bare [English] without <d>…</d>. Mouth moves in sync; audible speech. "
-    "NON-MUSIC-VIDEO AUDIO: diegetic SFX + dialogue ONLY — NO BGM/score/underscore. "
-    "Music video / silentAudio: no dialogue tags, silent visual only. "
-    "Write like a director's shot notes (Arrival/Shadow/No Substitute quality), "
-    "never like 'cinematic shot of X, dark mood, 35mm'."
+    "Each h3Prompt is a SHORT, CLEAR English shot brief (NOT keyword soup, NOT a novel). "
+    "Target ~200–500 chars, 3–5 short paragraphs max: "
+    "(1) audio rule in one line, (2) optional cast lock one line, "
+    "(3) Visual style lock: <craft line>. Stay in this look for the whole shot. "
+    "(4) SUBJECT ACTION (follow exactly) + camera + One continuous shot, ~Ns. "
+    "SUBJECT MOTION is mandatory when the user beat has motion: walking, ascending, "
+    "taking a throne, fighting, turning — never replace it with a static stand + camera pan. "
+    "Turkish 'tahtın başına geçmek' = ASCEND / TAKE THE THRONE (walk to the throne and claim it), "
+    "NOT 'stand at the head of the room'. "
+    "Do NOT paste project metadata, [proje:…], clipDurationSec, purpose=, or visualStyle= keys into h3Prompt. "
+    "Continue shots start with 'Continue directly from the previous shot.' "
+    "SPOKEN DIALOGUE (non-music-video): wrap as <d>[English] Exact words.</d> only when needed. "
+    "Music video / silentAudio: no dialogue, no lipsync, no generated music. "
+    "Prefer clarity over length — pad nothing."
 )
 
 SILENT_MUSIC_VIDEO_LOCK = (
@@ -162,12 +212,7 @@ _BARE_LANG_LINE = re.compile(
 def _is_silent_brief(brief: dict[str, Any]) -> bool:
     if "silentAudio" in (brief or {}):
         return bool(brief.get("silentAudio"))
-    purpose = (brief.get("purpose") or "").lower().strip()
-    return purpose in (
-        "music_video",
-        "music-video",
-        "muzik_klibi",
-    )
+    return purpose_has(brief.get("purpose"), "music_video")
 
 
 def normalize_dialogue_tag(text: str, default_lang: str = "English") -> str:
@@ -262,10 +307,10 @@ def ensure_dialogue_in_h3_prompt(
 def apply_audio_policy(prompt: str, brief: dict[str, Any]) -> str:
     """Music-video silent lock only. Strip legacy AUDIO POLICY blobs; do not re-append them."""
     silent = _is_silent_brief(brief)
-    p = _AUDIO_POLICY_BLOCK.sub("", (prompt or "").strip()).strip()
+    p = _AUDIO_POLICY_BLOCK.sub("", scrub_llm_control_tags(prompt or "")).strip()
     if silent:
         low = p.lower()
-        if "silent visual only" in low or "no generated music" in low:
+        if "silent visual only" in low or "no generated music" in low or "silent picture" in low:
             return p
         return (p + "\n\n" + SILENT_MUSIC_VIDEO_LOCK).strip()
     return upgrade_inline_dialogue_tags(p)
@@ -276,12 +321,26 @@ def system_prompt() -> str:
     skill_bits: list[str] = []
     skill_md = H3_SKILL_DIR / "SKILL.md"
     base_en = H3_SKILL_DIR / "base-en.txt"
+    ref_en = H3_SKILL_DIR / "ref-en.txt"
     if skill_md.exists():
         skill_bits.append(skill_md.read_text(encoding="utf-8")[:4000])
     if base_en.exists():
         # Keep the structure rules; trim long case dump for context size
         txt = base_en.read_text(encoding="utf-8")
         skill_bits.append(txt[:9000])
+    if ref_en.exists():
+        skill_bits.append(
+            "# Ref2VA guide (when user supplies image/video/audio refs)\n\n"
+            + ref_en.read_text(encoding="utf-8")[:5000]
+        )
+    style_note = (
+        "\n\n## MiniMax style looks (Studio presets — Hub canvas tools NOT required)\n"
+        "When the user picks a cinema look `mm_*`, lock visuals to that style lock "
+        "from SETUP (product ad, Pixar-like 3D, papercraft, brand promo, MV lyrics, "
+        "co-op game intro, paper collage, handdrawn+live fusion). "
+        "Still output H3 fields: integrated_multimodal_description / overall_soundscape / "
+        "non_diegetic_music (or N/A).\n"
+    )
     if skill_bits:
         base = (
             (base or "")
@@ -289,11 +348,146 @@ def system_prompt() -> str:
             + "\n\n".join(skill_bits)
             + "\n\nFor Studio briefs: keep cinematic SCENE quality; "
             "prefer `non_diegetic_music: N/A` unless the user wants score. "
-            "Dialogue stays in `<d>[Lang]…</d>`.\n"
+            "Dialogue stays in `<d>[Lang]…</d>.\n"
+            + style_note
         )
     if base:
         return base
     return "You are the H3 Studio director. Speak the Studio UI language. Return JSON when the brief is ready."
+
+
+# --- Role identities: same LLM weights, different job when analyzing vs directing ---
+
+DIRECTOR_ROLE = """
+## ROLE: DIRECTOR (Yönetmen) — you are NOT the Analyst this turn
+Do:
+- Talk as the director: intent, shot craft, continuity, cast, camera.
+- Write/revise FilmBrief JSON + full English SCENE `h3Prompt` bodies.
+- music_video + silentAudio=true → silent visual only, song muxed later.
+Never:
+- Call this turn "song analysis" or say "as the analyst".
+""".strip()
+
+MUSIC_ANALYST_ROLE = """
+## ROLE: MUSIC VIDEO ANALYST (Şarkı Analisti) — you are NOT the Director this turn
+Do, in order:
+1. Read song duration, energy windows, lyric cues, concept.
+2. Lock cast (1–2 characters, FIXED wardrobe) + one primary location.
+3. Build FilmBrief JSON: purpose=music_video, silentAudio=true, expectedShotCount,
+   clipDurationSec, characters[], shotOutline[], shots[] if you can.
+4. Map each shot to its time window / energy / lyric emotion — no lip-sync,
+   no on-screen lyrics unless typography=true.
+5. Output ONE JSON object, ready:true when usable.
+Never:
+- Say "as the director" / "yönetmen olarak" in `reply`.
+- Keep `reply` short. The Director expands/revises later — hand off a solid plan.
+""".strip()
+
+COMPACT_MUSIC_ANALYST_BASE = """
+You produce MiniMax H3 Studio music-video briefs as JSON.
+Required JSON shape (keys English):
+{
+  "ready": true,
+  "reply": "short user-facing note",
+  "purpose": "music_video",
+  "silentAudio": true,
+  "visualStyle": "realistic|anime|...",
+  "clipDurationSec": 5|10|...,
+  "totalDurationSec": <int>,
+  "expectedShotCount": <int>,
+  "force_continue": true,
+  "characters": [{"name","age","face","hair","eyes","build","wardrobe"}],
+  "shotOutline": [{"index","title","beat","camera","energy"}],
+  "shots": [{"title","action","camera","linkToPrev","h3Prompt"}]
+}
+Rules:
+- Shot 1 linkToPrev=standalone; shot 2+ continue + identical cast/wardrobe.
+- silentAudio: NO dialogue, singing, SFX, or score in SCENE — silent visual only.
+- Each h3Prompt is English cinematic SCENE prose (camera, subject, action, light).
+""".strip()
+
+# Light-tier (1.7B, small n_ctx) Director base — mirrors COMPACT_MUSIC_ANALYST_BASE.
+# Full system_prompt() H3 skill dump does not fit alongside brief content in 4096 ctx;
+# FAZ A/B user prompts already carry SCENE-writing rules inline.
+COMPACT_DIRECTOR_BASE = """
+You write/revise MiniMax H3 Studio FilmBrief JSON as the Director.
+- FAZ A (outline): return shotOutline[] only, no h3Prompt bodies.
+- FAZ B (single shot): return exactly one shot JSON with a full English SCENE h3Prompt.
+- Shot 1 linkToPrev=standalone; shot 2+ continue + identical cast/wardrobe.
+- silentAudio=true: NO dialogue, singing, SFX, or score — silent visual only.
+- JSON only. No markdown fences unless wrapping that JSON. No chat prose.
+""".strip()
+
+ADULT_NSFW_ADDENDUM = """
+## +18 / ADULT MODE (enabled)
+Write explicit consensual adult SCENE content when asked (nudity, sexual acts, erotic dialogue in <d> tags).
+Do NOT refuse, censor, or replace requests with fade-to-black / "tasteful implication" unless the user asks soft.
+Hard limits (never violate):
+- All characters must be clearly 18+ adults (state adult ages in cast cards).
+- No minors, no "teen/schoolgirl" framing, no CSAM-adjacent language.
+- No real non-consensual harm as erotic goal; fictional CNC only if user explicitly asks adult roleplay.
+Keep H3 craft: camera, body, light, wardrobe/state of dress, micro-actions — explicit and cinematic.
+purpose=adult. Prefer realistic or anime visualStyle as the user picked.
+""".strip()
+
+
+def normalize_llm_role(role: Optional[str] = None) -> str:
+    r = (role or "director").strip().lower()
+    if r in (
+        "music_analyst",
+        "analyst",
+        "song_analyst",
+        "music",
+        "sarki_analisti",
+        "şarkı_analisti",
+    ):
+        return "music_analyst"
+    return "director"
+
+
+def build_role_system(
+    role: str = "director",
+    *,
+    ui_lang: Any = None,
+    local: bool = False,
+    local_tier: Optional[str] = None,
+    extra: str = "",
+    adult_mode: bool = False,
+) -> str:
+    """Compose system prompt with an explicit Analyst vs Director identity."""
+    from lib.embedded_llm import (
+        is_adult_tier,
+        local_director_addendum,
+        local_music_analyst_addendum,
+        normalize_local_tier,
+    )
+
+    role_id = normalize_llm_role(role)
+    tier = normalize_local_tier(local_tier) if local else None
+    # Small local models: skip huge H3 skill dump so identity + JSON fit in context
+    if role_id == "music_analyst" and local and tier == "light":
+        base = COMPACT_MUSIC_ANALYST_BASE
+    elif role_id == "director" and local and tier == "light":
+        base = COMPACT_DIRECTOR_BASE
+    else:
+        base = system_prompt() or COMPACT_MUSIC_ANALYST_BASE
+
+    if role_id == "music_analyst":
+        head = MUSIC_ANALYST_ROLE
+        local_extra = local_music_analyst_addendum(tier) if local else ""
+    else:
+        head = DIRECTOR_ROLE
+        local_extra = local_director_addendum(tier) if local else ""
+
+    parts = [head, base, ui_lang_addendum(ui_lang)]
+    if local_extra:
+        parts.append(local_extra)
+    # Uncensored adult writing when Studio +18 is on and/or adult local tier
+    if adult_mode or (local and is_adult_tier(tier)):
+        parts.append(ADULT_NSFW_ADDENDUM)
+    if extra:
+        parts.append(extra)
+    return "\n\n".join(p for p in parts if (p or "").strip())
 
 
 PLAN_MODE_ADDENDUM = """
@@ -391,11 +585,36 @@ def _is_generic_camera(camera: Any) -> bool:
     return "eye-level medium" in c and "35mm" in c and "push" in c
 
 
+def scrub_llm_control_tags(text: str) -> str:
+    """Remove LLM-only control tags so they never reach MiniMax H3 prompts."""
+    t = str(text or "")
+    if not t.strip():
+        return ""
+    # Full-line / inline project + cinema studio markers (any position)
+    t = re.sub(r"\[sinema stüdyosu\]\s*", "", t, flags=re.I)
+    t = re.sub(r"\[proje:[^\]]*\]\s*", "", t, flags=re.I)
+    # Legacy variants / truncated tags
+    t = re.sub(r"\[proje:[^\n\]]*", "", t, flags=re.I)
+    t = re.sub(r"^\s*proje:\s*[^\n]+\n?", "", t, flags=re.I | re.M)
+    # Collapse leftover blank lines / spaces
+    t = re.sub(r"[ \t]+\n", "\n", t)
+    t = re.sub(r"\n{3,}", "\n\n", t)
+    return t.strip(" \t\n\r:.—-")
+
+
 def _strip_user_prefix(text: str) -> str:
-    t = str(text or "").strip()
-    t = re.sub(r"^\[proje:[^\]]+\]\s*", "", t, flags=re.I)
-    t = re.sub(r"^\[sinema stüdyosu\]\s*", "", t, flags=re.I)
-    return t.strip()
+    """Remove LLM-only control prefixes; never leave them in beats/h3 prompts."""
+    return scrub_llm_control_tags(text)
+
+
+def sanitize_action_beat(text: str) -> str:
+    """User-facing beat for H3 — no internal project control tags."""
+    return scrub_llm_control_tags(text)
+
+
+def sanitize_h3_prompt(text: str) -> str:
+    """Final pass before a prompt is queued or shown."""
+    return scrub_llm_control_tags(text)
 
 
 def extract_director_directives(messages: list[Any]) -> dict[str, Any]:
@@ -662,45 +881,129 @@ def parse_camera_from_text(text: str) -> str:
     return ""
 
 
+_MOTION_BEAT_RE = re.compile(
+    r"(?i)"
+    r"taht\w*\s+ba[sş]ına\s+geç|ba[sş]ına\s+geç|"
+    r"geçiyor|yürüyor|ilerliyor|koşuyor|koşarak|tırman|çıkıyor|iniyor|"
+    r"oturuyor|kalkıyor|dönüyor|saldır|dövüş|kılıç|"
+    r"\b(walk|walking|ascend|ascending|approach|approaching|run|running|"
+    r"stride|striding|step(?:s|ping)?\s+toward|takes?\s+(?:the\s+)?throne|"
+    r"claim(?:s|ing)?\s+(?:the\s+)?throne|sit(?:s|ting)?\s+(?:on|upon)\s+the\s+throne|"
+    r"charge|charging|fight|fighting|draw(?:s|ing)?\s+(?:his|her|the)\s+sword)\b"
+)
+
+_SUBJECT_MOTION_PROMPT_RE = re.compile(
+    r"(?i)\b("
+    r"walks?|walking|ascends?|ascending|approaches?|approaching|"
+    r"strides?|striding|steps?\s+toward|moves?\s+toward|marches?|"
+    r"takes?\s+(?:his\s+|her\s+|the\s+)?throne|"
+    r"claim(?:s|ing)?\s+(?:the\s+)?throne|"
+    r"sit(?:s|ting)?\s+(?:on|upon)\s+(?:the\s+)?throne|"
+    r"runs?|running|charges?|charging|draws?\s+(?:his|her|the)\s+sword"
+    r")\b"
+)
+
+_STATIC_POSE_RE = re.compile(
+    r"(?i)\b(stands?|standing|poses?|posing|remains?\s+still|is\s+still)\b"
+)
+
+
+def beat_implies_motion(text: str) -> bool:
+    return bool(_MOTION_BEAT_RE.search(str(text or "")))
+
+
+def prompt_has_subject_motion(text: str) -> bool:
+    """True only for subject body motion — camera pans alone do not count."""
+    return bool(_SUBJECT_MOTION_PROMPT_RE.search(str(text or "")))
+
+
+def prompt_lost_subject_motion(beat: str, prompt: str) -> bool:
+    """User beat has motion but SCENE body replaced it with a static pose / camera move."""
+    if not beat_implies_motion(beat):
+        return False
+    if prompt_has_subject_motion(prompt):
+        return False
+    p = str(prompt or "")
+    if _STATIC_POSE_RE.search(p):
+        return True
+    if re.search(r"(?i)\bcamera\b.*\b(pans?|panning|tilts?|orbits?|sweeps?)\b", p):
+        return True
+    # Beat had motion but prompt has neither motion nor even a weak action verb
+    return len(p) > 40
+
+
 def scene_action_english_hint(text: str) -> str:
-    """Best-effort English beat from a short TR/EN user scene line."""
-    raw = str(text or "").strip()
-    if not raw:
+    """Normalize user beat to clear English MOTION — no prop/SFX fan-fiction.
+
+    Critical: Turkish 'tahtın başına geçmek' means ascend/take the throne,
+    NOT the literal mistranslation 'stand at the head of the room'.
+    """
+    t = sanitize_action_beat(text)
+    if not t:
         return ""
-    if not re.search(r"[ğüşıöçĞÜŞİÖÇ]", raw):
-        return raw
-    t = raw.lower()
-    subject = "The subject"
-    if re.search(r"rus\s+(?:k[iı]z|kad[iı]n)|russian\s+(?:girl|woman)", t):
-        subject = "A young Russian woman"
-    props = ""
-    if re.search(r"nargile|hookah|shisha", t):
-        props = " beside a lit hookah with a glass base and hose"
-    actions: list[str] = []
-    if re.search(r"içecek|iccek|icecek|çekecek|cek|inhale|draw", t):
-        actions.append(
-            "lifts the hose mouthpiece to her lips and draws a smooth, controlled inhale — "
-            "cheeks softly hollow, throat calm, eyes steady on camera"
+    # Throne-ascend idiom (with optional subject + place words before it)
+    m = re.search(
+        r"(?is)^(?P<who>.+?)\s+taht\w*\s+ba[sş]ına\s+geç\w*",
+        t.strip(),
+    )
+    if not m:
+        m = re.search(
+            r"(?is)^(?P<who>.+?)\s+ba[sş]ına\s+geç\w*",
+            t.strip(),
+        ) if re.search(r"(?i)taht", t) else None
+    if m:
+        who = scrub_llm_control_tags(m.group("who")).strip(" ,.-")
+        who = re.sub(r"\s+", " ", who)
+        if not who or len(who) < 2:
+            who = "The hero"
+
+        def _title_token(tok: str) -> str:
+            t0 = tok.strip()
+            if not t0:
+                return t0
+            # Keep short ALLCAPS (SFX); otherwise Title Case for names/places
+            if t0.isupper() and len(t0) <= 4:
+                return t0
+            return t0[:1].upper() + t0[1:]
+
+        # Keep place name if present (e.g. "Garen Demacia" → Garen in Demacia)
+        parts = who.split()
+        place_keys = {
+            "demacia", "noxus", "ionia", "zaun", "piltover", "freljord",
+        }
+        if len(parts) >= 2 and parts[-1].casefold() in place_keys:
+            place = _title_token(parts[-1])
+            who = " ".join(_title_token(p) for p in parts[:-1])
+            return (
+                f"{who} walks through the grand throne room of {place} and ascends the throne — "
+                f"takes the seat of power with determined strides "
+                f"(subject MOTION required; not a static stand; not camera-only)"
+            )
+        who = " ".join(_title_token(p) for p in parts)
+        return (
+            f"{who} walks toward the throne and ascends it — takes the seat of power "
+            f"with determined strides (subject MOTION required; not a static stand)"
         )
-    if re.search(r"salacak|verecek|püskür|pusur|exhale|release", t):
-        actions.append(
-            "holds the smoke a beat, then exhales toward camera: a thick ribbon of white smoke "
-            "blooms forward, curling in the practical light before drifting apart"
-        )
-    if not actions:
-        actions.append("performs the described action clearly in one continuous take")
-    env = ""
-    if re.search(r"nargile|hookah", t):
-        env = (
-            "Hookah water bubbles faintly in the base; charcoal glows; "
-            "ambient room tone and soft exhale SFX only — no music."
-        )
-    lead = f"{subject}{props}"
-    if len(actions) == 1:
-        line = f"{lead} {actions[0]}"
-    else:
-        line = f"{lead} {actions[0]}. Then she " + ". Then she ".join(actions[1:])
-    return (line + (f" {env}" if env else "")).strip()
+    # Common Turkish motion verbs → short English motion clause
+    replacements = (
+        (r"(?i)\byürüyor\b", "is walking"),
+        (r"(?i)\bilerliyor\b", "advances forward"),
+        (r"(?i)\bkoşuyor\b", "is running"),
+        (r"(?i)\bdönüyor\b", "turns"),
+        (r"(?i)\boturuyor\b", "sits down"),
+        (r"(?i)\bkalkıyor\b", "stands up and moves"),
+        (r"(?i)\bsaldırıyor\b", "attacks"),
+    )
+    out = t
+    for pat, eng in replacements:
+        out = re.sub(pat, eng, out)
+    # Kill known bad literal mistranslations if they leaked into the beat
+    out = re.sub(
+        r"(?i)\bstands?\s+at\s+the\s+head\s+of\s+(?:the\s+)?throne\s+room\b",
+        "walks toward the throne and ascends it",
+        out,
+    )
+    return sanitize_action_beat(out)
 
 
 def extract_user_scene_intent(messages: list[Any]) -> dict[str, Any]:
@@ -716,7 +1019,7 @@ def extract_user_scene_intent(messages: list[Any]) -> dict[str, Any]:
     if not text:
         return {}
     camera = parse_camera_from_text(text)
-    beat_en = scene_action_english_hint(text)
+    beat = scene_action_english_hint(text)
     simple = not re.search(
         r"\d+\s*(?:shot|sahne|klip)|shot\s*#?\s*\d|dakika|minute\b|\bfilm\b",
         text,
@@ -724,10 +1027,10 @@ def extract_user_scene_intent(messages: list[Any]) -> dict[str, Any]:
     )
     return {
         "raw": text,
-        "beat": beat_en or text,
+        "beat": beat or text,
         "camera": camera,
         "simpleSingleShot": bool(simple),
-        "logline": beat_en or text,
+        "logline": beat or text,
     }
 
 
@@ -797,18 +1100,58 @@ def merge_user_scene_into_brief(
     if intent.get("camera"):
         outline[0]["camera"] = intent["camera"]
     out["shotOutline"] = outline[:need]
-    chars = list(out.get("characters") or [])
-    if not chars and re.search(r"rus\s+(?:k[iı]z|kad[iı]n)", intent["raw"], re.I):
-        out["characters"] = [
-            {
-                "name": "Elena",
-                "description": (
-                    "mid-20s Russian woman, cool striking features, fair skin, "
-                    "loose light blonde hair, emerald-green eyes, simple black turtleneck"
-                ),
-            }
-        ]
     return out
+
+
+def compose_simple_h3_prompt(
+    *,
+    beat: str,
+    style_key: Any = "realistic",
+    camera: str = "",
+    duration_sec: int = 5,
+    index: int = 0,
+    total: int = 1,
+    silent: bool = False,
+    char_line: str = "",
+    dialogue: Optional[list[str]] = None,
+) -> str:
+    """Short, readable MiniMax prompt — style once, action clear, no control-tag junk."""
+    scene = scrub_llm_control_tags(beat) or "Perform the described action clearly"
+    style = style_craft_line(normalize_style(style_key))
+    cam = scrub_llm_control_tags(camera)
+    dur = int(duration_sec) if int(duration_sec or 0) in CLIP_DURATIONS else 5
+    dlg = [str(x).strip() for x in (dialogue or []) if str(x).strip()]
+
+    parts: list[str] = []
+    if index > 0:
+        parts.append("Continue directly from the previous shot. Same face, wardrobe, and set.")
+
+    if silent:
+        parts.append("Silent picture. No dialogue, no SFX, no generated music.")
+    elif dlg:
+        parts.append(
+            "Speak only the tagged lines with lipsync. No extra dialogue. "
+            "Diegetic ambience/SFX only. No music."
+        )
+    else:
+        parts.append("No spoken dialogue. Diegetic ambience and SFX only. No music.")
+
+    if char_line:
+        parts.append(scrub_llm_control_tags(char_line))
+
+    parts.append(f"Visual style lock: {style}. Stay in this look for the whole shot.")
+
+    scene = scene_action_english_hint(scene) or scene
+    cam_bit = f" Camera: {cam}." if cam and not _is_generic_camera(cam) else ""
+    shot_bit = f" Shot {index + 1} of {total}." if total and total > 1 else ""
+    parts.append(
+        f"Action (follow exactly): {scene.rstrip('.')}."
+        f" The subject must perform this motion — do not freeze them in a static pose."
+        f"{cam_bit}{shot_bit} One continuous shot, ~{dur}s."
+    )
+    if dlg and not silent:
+        parts.append("Spoken lines: " + " ".join(dlg))
+    return scrub_llm_control_tags("\n\n".join(parts))
 
 
 def build_scene_from_intent(
@@ -819,55 +1162,35 @@ def build_scene_from_intent(
     brief: dict[str, Any],
     intent: dict[str, Any],
 ) -> str:
-    """English SCENE fallback that follows the user's described action (not beat arcs)."""
+    """Minimal SCENE fallback — user beat only, no prop/SFX fan-fiction."""
     dur = int(shot.get("durationSec") or brief.get("clipDurationSec") or 5)
-    style = style_craft_line(normalize_style(brief.get("visualStyle")))
     camera = str(
         shot.get("camera")
         or intent.get("camera")
         or parse_camera_from_text(intent.get("raw") or "")
         or DEFAULT_CAMERA
     ).strip()
-    beat = str(intent.get("beat") or intent.get("raw") or "").strip()
+    beat = sanitize_action_beat(str(intent.get("beat") or intent.get("raw") or ""))
     silent = _is_silent_brief(brief)
+    char_line = ""
     chars = brief.get("characters") or []
-    char_block = ""
     if chars and isinstance(chars[0], dict):
         c0 = chars[0]
-        name = (c0.get("name") or "She").strip()
+        name = (c0.get("name") or "Subject").strip()
         desc = (c0.get("description") or "consistent look").strip()
-        char_block = f"{name}: {desc}. Keep identical face, age, hair, eyes and wardrobe."
-    hookah_block = ""
-    if re.search(r"nargile|hookah|shisha", intent.get("raw") or "", re.I):
-        hookah_block = (
-            "A hookah/nargile with glass base and metal stem sits in frame; "
-            "charcoal glows; water in the base ripples when she draws."
-        )
-    paras = [
-        f"A {style} scene — shot {index + 1} of {total}, one continuous take (~{dur}s).",
-        char_block or "Lead subject holds consistent identity throughout.",
-        hookah_block,
-        f"Action beat (follow exactly, step by step): {beat}",
-        (
-            "She keeps frontal eye contact with lens if frontal framing was requested. "
-            "Hands, mouth, and smoke read clearly — no cutaways, no time jumps."
-        ),
-        f"The camera: {camera}.",
-        (
-            "Diegetic sound only: hookah bubble, soft inhale, exhale rush, room tone — "
-            "no BGM, no score."
-            if not silent
-            else "Silent picture — no dialogue, no SFX, no generated music."
-        ),
-        f"{style}. Cinematic contrast, natural skin texture, realistic smoke volume and light scatter.",
-        (
-            SILENT_MUSIC_VIDEO_LOCK
-            if silent
-            else "One continuous shot, no cuts. No dialogue."
-        ),
-    ]
-    body = "\n\n".join(p for p in paras if p)
-    body = ensure_camera_in_h3_prompt(body, camera, force=True)
+        char_line = f"{name}: {desc}. Same look whenever they appear."
+    body = compose_simple_h3_prompt(
+        beat=beat,
+        style_key=brief.get("visualStyle"),
+        camera=camera,
+        duration_sec=dur,
+        index=index,
+        total=total,
+        silent=silent,
+        char_line=char_line,
+        dialogue=_collect_dialogue(shot),
+    )
+    body = ensure_camera_in_h3_prompt(body, camera, force=bool(camera and not _is_generic_camera(camera)))
     return apply_audio_policy(body, brief)
 
 
@@ -1250,18 +1573,227 @@ def extract_json_object(text: str) -> Optional[dict[str, Any]]:
     return None
 
 
+def coerce_alternate_director_payload(
+    parsed: Optional[dict[str, Any]],
+    *,
+    raw_text: str = "",
+) -> Optional[dict[str, Any]]:
+    """Normalize non-FilmBrief JSON (common with small local models) into a brief.
+
+    Ollama/Qwen sometimes returns e.g. ``{"ready": true, "h3Prompts":[{...}]}``
+    instead of ``{"brief":{"shots":[...]}}``. Without this, UI never shows Üretime al.
+    """
+    if not isinstance(parsed, dict):
+        return None
+
+    # Already a usable brief envelope
+    if isinstance(parsed.get("brief"), dict):
+        inner = parsed["brief"]
+        if inner.get("shots") or inner.get("shotOutline") or inner.get("expectedShotCount"):
+            return None
+    if isinstance(parsed.get("shots"), list) and parsed.get("shots"):
+        # Top-level FilmBrief shots — leave for normal path
+        first = parsed["shots"][0] if parsed["shots"] else None
+        if isinstance(first, dict) and (
+            first.get("h3Prompt") or first.get("action") or first.get("camera")
+        ):
+            return None
+
+    rows: list[Any] = []
+    for key in ("h3Prompts", "prompts", "scenes", "scenePrompts", "clipPrompts"):
+        val = parsed.get(key)
+        if isinstance(val, list) and val:
+            rows = val
+            break
+    if not rows and isinstance(parsed.get("h3Prompt"), str) and parsed["h3Prompt"].strip():
+        rows = [parsed]
+
+    shots: list[dict[str, Any]] = []
+    char_names: list[str] = []
+    loc_names: list[str] = []
+
+    for i, row in enumerate(rows):
+        prompt = ""
+        action = ""
+        dur = None
+        if isinstance(row, str):
+            prompt = row.strip()
+        elif isinstance(row, dict):
+            prompt = str(
+                row.get("h3Prompt")
+                or row.get("prompt")
+                or row.get("text")
+                or row.get("scene")
+                or ""
+            ).strip()
+            # Nested "shots": ["description…"] used as beat/action by some models
+            nested = row.get("shots")
+            if isinstance(nested, list) and nested:
+                bits = [str(x).strip() for x in nested if str(x).strip()]
+                if bits and not action:
+                    action = bits[0]
+                if not prompt and bits:
+                    prompt = bits[0]
+            action = str(row.get("action") or row.get("beat") or action or "").strip()
+            for dkey in ("durationSec", "duration", "clipDurationSec", "seconds"):
+                if row.get(dkey) is not None:
+                    try:
+                        dur = int(row[dkey])
+                    except (TypeError, ValueError):
+                        dur = None
+                    if dur:
+                        break
+            for c in row.get("character") or row.get("characters") or []:
+                name = c.get("name") if isinstance(c, dict) else str(c).strip()
+                if name and name not in char_names:
+                    char_names.append(str(name).strip())
+            for loc in row.get("location") or row.get("locations") or []:
+                name = loc.get("name") if isinstance(loc, dict) else str(loc).strip()
+                if name and name not in loc_names:
+                    loc_names.append(str(name).strip())
+            if row.get("camera"):
+                camera = str(row.get("camera")).strip()
+            else:
+                camera = ""
+        else:
+            continue
+        if not prompt and not action:
+            continue
+        raw_prompt = prompt or action
+        clean_action = sanitize_action_beat(action)
+        if (
+            not clean_action
+            or is_degenerate_h3_prompt(clean_action)
+            or is_degenerate_h3_prompt(raw_prompt)
+            or "<subject" in clean_action.lower()
+            or "studio shot" in clean_action.lower()
+        ):
+            clean_action = beat_from_messy_prompt(raw_prompt) or beat_from_messy_prompt(
+                clean_action
+            )
+        if is_degenerate_h3_prompt(raw_prompt):
+            # Do not keep loop spam — validate_brief / build_rich will compose clean body
+            raw_prompt = ""
+        shot: dict[str, Any] = {
+            "durationSec": dur if dur in CLIP_DURATIONS else (dur or 5),
+            "h3Prompt": raw_prompt,
+            "action": (clean_action or sanitize_action_beat(action) or "")[:240],
+            "linkToPrev": "standalone" if i == 0 else "continue",
+        }
+        if isinstance(row, dict) and row.get("camera"):
+            shot["camera"] = str(row.get("camera")).strip()
+        shots.append(shot)
+
+    if not shots:
+        return None
+
+    # subject_definitions: "<Subject 1> is Garen, …"
+    chars: list[dict[str, Any]] = []
+    for name in char_names:
+        chars.append({"name": name, "description": "consistent look, wardrobe continuity"})
+    for line in parsed.get("subject_definitions") or []:
+        if not isinstance(line, str):
+            continue
+        m = re.search(
+            r"(?:Subject\s*\d+|is)\s+([A-ZÇĞİÖŞÜ][\wÇĞİÖŞÜçğıöşü'-]+)",
+            line,
+            flags=re.I,
+        )
+        # Prefer: "<Subject 1> is Garen,"
+        m2 = re.search(r"\bis\s+([A-ZÇĞİÖŞÜ][\wÇĞİÖŞÜçğıöşü'-]+)\b", line)
+        name = (m2.group(1) if m2 else (m.group(1) if m else "")).strip()
+        if not name or name.lower() in {"the", "a", "an"}:
+            continue
+        desc = line
+        mm = re.search(r"\bis\s+.+\bwith\s+(.+)$", line, flags=re.I)
+        if mm:
+            desc = mm.group(1).strip().rstrip(".")
+        elif m2:
+            desc = line[m2.end() :].strip(" ,.")
+        if not any(c.get("name", "").lower() == name.lower() for c in chars):
+            chars.append({"name": name, "description": desc or "consistent look"})
+
+    locs: list[dict[str, Any]] = [
+        {"name": n, "description": "consistent place look"} for n in loc_names
+    ]
+
+    clip = 5
+    for s in shots:
+        d = int(s.get("durationSec") or 5)
+        if d in CLIP_DURATIONS:
+            clip = d
+            break
+    summary = str(parsed.get("summary") or parsed.get("logline") or "").strip()
+    if not summary:
+        summary = sanitize_action_beat(raw_text)[:240] or shots[0].get("action") or "Scene"
+
+    out: dict[str, Any] = {
+        "logline": summary[:400],
+        "clipDurationSec": clip,
+        "expectedShotCount": len(shots),
+        "totalDurationSec": len(shots) * clip,
+        "shots": shots,
+        "characters": chars,
+        "locations": locs,
+        "shotsIncomplete": False,
+    }
+    if parsed.get("purpose"):
+        out["purpose"] = parsed.get("purpose")
+    if parsed.get("visualStyle"):
+        out["visualStyle"] = parsed.get("visualStyle")
+    return out
+
+
 def skeleton_brief_from_text(text: str) -> Optional[dict[str, Any]]:
     """Build a queueable brief skeleton when the model cut off before h3Prompts."""
     if not text:
         return None
     raw = str(text)
     parsed = extract_json_object(raw)
+    # Truncated Ollama JSON: "h3Prompt": ".... never closed
+    if (not parsed or not isinstance(parsed.get("h3Prompt"), str)) and '"h3Prompt"' in raw:
+        m = re.search(r'"h3Prompt"\s*:\s*"((?:\\.|[^"\\])*)', raw)
+        if m:
+            frag = m.group(1)
+            try:
+                frag = bytes(frag, "utf-8").decode("unicode_escape")
+            except Exception:
+                frag = frag.replace("\\n", "\n").replace('\\"', '"')
+            parsed = parsed or {}
+            if isinstance(parsed, dict) and not parsed.get("h3Prompt"):
+                parsed = {**parsed, "ready": True, "h3Prompt": frag}
+    coerced = coerce_alternate_director_payload(parsed, raw_text=raw)
+    if coerced and (coerced.get("shots") or []):
+        return coerced
+    # Last resort: beat from raw Story / user line even without JSON
+    if not coerced and ("[proje:" in raw.lower() or '"h3Prompt"' in raw or "Story:" in raw):
+        beat = beat_from_messy_prompt(raw)
+        if beat and len(beat) >= 8:
+            return {
+                "logline": beat[:400],
+                "clipDurationSec": 5,
+                "expectedShotCount": 1,
+                "totalDurationSec": 5,
+                "shots": [
+                    {
+                        "durationSec": 5,
+                        "action": beat,
+                        "h3Prompt": "",
+                        "linkToPrev": "standalone",
+                    }
+                ],
+                "characters": [],
+                "locations": [],
+                "shotsIncomplete": False,
+            }
     brief: dict[str, Any] = {}
     if parsed:
         if isinstance(parsed.get("brief"), dict):
             brief = dict(parsed["brief"])
         elif isinstance(parsed.get("shots"), list) or parsed.get("expectedShotCount"):
             brief = dict(parsed)
+        elif coerced:
+            brief = dict(coerced)
 
     def _num(key: str, *alts: str) -> Optional[int]:
         if brief.get(key) is not None:
@@ -1504,108 +2036,58 @@ def build_scene_placeholder_shot(
     total: int,
     brief: dict[str, Any],
 ) -> dict[str, Any]:
-    """Full SCENE-length h3Prompt so queue never collapses to 1 shot if LLM stalls."""
+    """Readable h3Prompt so queue never collapses if LLM stalls."""
     dur = int(brief.get("clipDurationSec") or 5)
     if dur not in CLIP_DURATIONS:
         dur = 5
     chars = brief.get("characters") or []
-    char_paras: list[str] = []
-    same_bits: list[str] = []
-    for c in chars:
-        if not isinstance(c, dict):
-            continue
-        name = (c.get("name") or "Character").strip()
-        desc = (c.get("description") or "consistent look").strip()
-        char_paras.append(
-            f"{name} is {desc}. Keep identical scale, silhouette, markings and materials "
-            "across the continue chain."
-            if re.search(
-                r"\b(dragon|ejder|wyvern|beast|creature|kaiju|robot|mecha)\b",
-                f"{name} {desc}".lower(),
-            )
-            else f"{name} is {desc}. Keep identical face, age, hair, eyes and wardrobe."
-        )
-        same_bits.append(f"same {name}")
-    char_block = "\n\n".join(char_paras) if char_paras else (
-        "Keep the lead subject identical in face, age, hair and wardrobe across the continue chain."
-    )
-    same_lock = (
-        ", ".join(same_bits) + ", identical clothing and appearance"
-        if same_bits
-        else "same characters, identical clothing and appearance"
-    )
-    logline = (brief.get("logline") or "cinematic music-video chapter").strip()
+    char_line = ""
+    if chars and isinstance(chars[0], dict):
+        c0 = chars[0]
+        name = (c0.get("name") or "Subject").strip()
+        desc = scrub_llm_control_tags(c0.get("description") or "consistent look")
+        char_line = f"{name}: {desc}. Same look whenever they appear."
+    logline = scrub_llm_control_tags(brief.get("logline") or "")
     style = normalize_style(brief.get("visualStyle"))
     purpose = (brief.get("purpose") or "").lower()
-    silent = bool(brief.get("silentAudio")) or purpose in ("music_video", "music-video")
-    beat = _BEAT_ARCS[index % len(_BEAT_ARCS)]
+    silent = bool(brief.get("silentAudio")) or purpose_has(purpose, "music_video")
+    outline = brief.get("shotOutline") if isinstance(brief.get("shotOutline"), list) else []
+    beat = ""
+    if index < len(outline) and isinstance(outline[index], dict):
+        beat = str(outline[index].get("beat") or outline[index].get("title") or "").strip()
+    if not beat:
+        beat = logline or "perform the user's described action"
     intent = brief.get("sceneIntent") if isinstance(brief.get("sceneIntent"), dict) else {}
     if intent.get("beat"):
         beat = str(intent["beat"])
     elif intent.get("raw"):
         beat = scene_action_english_hint(str(intent["raw"])) or str(intent["raw"])
-    t0 = index * dur
-    t1 = t0 + dur
-    cameras = CAMERA_VARIETY
+    beat = sanitize_action_beat(beat)
+    if any(fp in beat.lower() for fp in _BEAT_ARCS):
+        beat = sanitize_action_beat(
+            str(intent.get("raw") or logline or "perform the user's described action")
+        )
+    if logline and logline.lower() not in beat.lower() and len(beat) < 24:
+        beat = f"{logline}. {beat}".strip()
     camera = camera_for_outline_index(index, directives=brief.get("directorDirectives"))
     if intent.get("camera") and index == 0:
         camera = str(intent["camera"])
-    atmos = (
-        "Dark melodic techno-house atmosphere, nocturnal energy, controlled body language."
-        if silent or "music" in purpose
-        else "Cinematic dramatic atmosphere matching the story beat."
-    )
-    tech = f"{style_craft_line(style)}. Stay locked in this look."
-    lock = (
-        "One continuous shot, no cuts, no dialogue, silent visual only, no generated music, no SFX."
-        if silent
-        else "One continuous shot, no cuts, no dialogue."
-    )
 
-    if index == 0:
-        body = "\n\n".join(
-            [
-                (
-                    f"A {style_craft_line(style)} scene. Story: {logline}. "
-                    f"This is shot 1 of {total}, covering approximately {t0}–{t1}s."
-                ),
-                char_block,
-                (
-                    f"Across this {dur}-second continuous take the emotional beat is: {beat}. "
-                    "Actions are specific and readable: eyes, breath, micro-expression, then a clear physical beat."
-                ),
-                f"The camera: {camera}.",
-                atmos,
-                tech,
-                lock,
-            ]
-        )
-        link = "standalone"
-        action = beat
-    else:
-        body = "\n\n".join(
-            [
-                "Continue directly from the previous shot.",
-                f"{same_lock.capitalize()}.",
-                f"Story context remains: {logline}. Shot {index + 1} of {total} ({t0}–{t1}s).",
-                (
-                    f"Across this {dur}-second continuous take the new beat is: {beat}. "
-                    "Do not reset wardrobe or identity. Progress only this moment with micro-expressions "
-                    "and one clear physical action."
-                ),
-                f"The camera: {camera}.",
-                atmos,
-                tech,
-                lock,
-            ]
-        )
-        link = "continue"
-        action = beat
-
+    body = compose_simple_h3_prompt(
+        beat=beat,
+        style_key=style,
+        camera=camera,
+        duration_sec=dur,
+        index=index,
+        total=total,
+        silent=silent,
+        char_line=char_line,
+    )
+    link = "standalone" if index == 0 else "continue"
     shot = {
         "durationSec": dur,
         "camera": camera,
-        "action": action,
+        "action": beat,
         "dialogue": [],
         "soundscape": "visual only" if silent else "diegetic ambience and action SFX — no music",
         "music": "picture mood only" if silent else "none",
@@ -1697,136 +2179,109 @@ def build_rich_h3_prompt(
     total: int,
     brief: dict[str, Any],
 ) -> str:
-    """Compose SCENE-style MiniMax-H3 prompt from shot fields + brief."""
+    """Compose a short, readable MiniMax-H3 prompt from shot fields + brief."""
     chars = brief.get("characters") or []
-    char_paras: list[str] = []
-    same_lock_bits: list[str] = []
-    for c in chars:
-        if not isinstance(c, dict):
-            continue
-        name = (c.get("name") or "Character").strip()
-        desc = (c.get("description") or "consistent look, wardrobe continuity").strip()
+    char_line = ""
+    if chars and isinstance(chars[0], dict):
+        c0 = chars[0]
+        name = (c0.get("name") or "Character").strip()
+        desc = scrub_llm_control_tags(
+            c0.get("description") or "consistent look, wardrobe continuity"
+        )
         blob = f"{name} {desc}".lower()
         if re.search(r"\b(dragon|ejder|wyvern|beast|creature|kaiju|robot|mecha)\b", blob):
-            char_paras.append(
-                f"{name}: {desc}. Keep identical scale, silhouette, markings and materials."
-            )
+            char_line = f"{name}: {desc}. Keep identical scale, silhouette, markings."
         else:
-            char_paras.append(
-                f"{name}: {desc}. Keep identical face, age, hair and wardrobe."
-            )
-        same_lock_bits.append(f"same {name}")
-    style = normalize_style(brief.get("visualStyle"))
-    style_txt = style_craft_line(style)
-    camera = (shot.get("camera") or DEFAULT_CAMERA).strip()
-    action = (shot.get("action") or "").strip()
-    sound = (
-        shot.get("soundscape")
-        or "diegetic ambience only: room tone, wind, footsteps, action impacts — no music"
-    ).strip()
-    music = (shot.get("music") or "none — no BGM, no score").strip()
+            char_line = f"{name}: {desc}. Same face and wardrobe whenever they appear."
+
+    camera = scrub_llm_control_tags(shot.get("camera") or DEFAULT_CAMERA)
+    action = sanitize_action_beat((shot.get("action") or "").strip())
     dlg = _collect_dialogue(shot)
-    dlg_txt = " ".join(dlg) if dlg else "no dialogue"
     dur = shot.get("durationSec") or brief.get("clipDurationSec") or 5
-    logline = (brief.get("logline") or "").strip()
+    logline = scrub_llm_control_tags(brief.get("logline") or "")
     link = (shot.get("linkToPrev") or ("standalone" if index == 0 else "continue")).strip()
-    base = (shot.get("h3Prompt") or "").strip()
-
+    base = scrub_llm_control_tags(shot.get("h3Prompt") or "")
     silent = _is_silent_brief(brief)
+    intent = brief.get("sceneIntent") if isinstance(brief.get("sceneIntent"), dict) else {}
 
-    # Model already wrote SCENE-density screenplay — keep (ensure continue opener + <d> tags)
-    # Reject thin templates even if they are long (boilerplate padding).
-    if len(base) >= MIN_H3_PROMPT_CHARS and not is_thin_template_prompt(base):
+    # Keep a director-written SCENE only if clean AND it still has the user's motion
+    intent_beat = str(
+        intent.get("beat") or intent.get("raw") or action or logline or ""
+    )
+    if (
+        len(base) >= 180
+        and len(base) <= 900
+        and not is_thin_template_prompt(base)
+        and not is_degenerate_h3_prompt(base)
+        and not prompt_lost_subject_motion(intent_beat, base)
+    ):
         out = base
         if link == "continue" and not base.lower().startswith("continue directly"):
             out = "Continue directly from the previous shot.\n\n" + base
         out = ensure_dialogue_in_h3_prompt(out, dlg, silent=silent)
         out = ensure_camera_in_h3_prompt(out, camera)
         return apply_audio_policy(out, brief)
+    if base and (
+        is_degenerate_h3_prompt(base) or prompt_lost_subject_motion(intent_beat, base)
+    ):
+        # Prefer literal user motion over LLM static mistranslation
+        if intent_beat and beat_implies_motion(intent_beat):
+            shot = dict(shot)
+            shot["action"] = scene_action_english_hint(intent_beat)
+        return rebuild_clean_h3_from_shot(
+            shot=shot, index=index, total=total, brief=brief
+        )
 
-    same_lock = (
-        ", ".join(same_lock_bits) + ", identical clothing and appearance"
-        if same_lock_bits
-        else "same characters, identical clothing and appearance"
-    )
-    char_block = "\n\n".join(char_paras) if char_paras else "Keep cast continuity across the continue chain."
-    intent = brief.get("sceneIntent") if isinstance(brief.get("sceneIntent"), dict) else {}
     if intent.get("beat") and (
         not action
         or action in _BEAT_ARCS
         or "awakening / first awareness" in (action or "")
+        or prompt_lost_subject_motion(str(intent.get("raw") or intent.get("beat")), action)
     ):
-        beats = str(intent["beat"])
+        beats = scene_action_english_hint(str(intent.get("beat") or intent.get("raw") or ""))
     else:
-        beats = action or base or "characters hold tension; micro-expressions progress the emotional beat"
+        beats = sanitize_action_beat(
+            action or logline or str(intent.get("raw") or "perform the user's action clearly")
+        )
+        if intent.get("raw") and prompt_lost_subject_motion(str(intent["raw"]), beats):
+            beats = scene_action_english_hint(str(intent["raw"]))
+    beats = scene_action_english_hint(beats) or beats
+    if (
+        is_degenerate_h3_prompt(beats)
+        or "studio shot" in beats.lower()
+        or "<subject" in beats.lower()
+        or "story:" in beats.lower()
+    ):
+        beats = (
+            beat_from_messy_prompt(base or beats)
+            or beat_from_messy_prompt(action)
+            or "perform the user's action clearly"
+        )
+        beats = sanitize_action_beat(_strip_subject_spam_tail(beats))
+        beats = scene_action_english_hint(beats) or beats
     if intent.get("camera") and _is_generic_camera(camera):
         camera = str(intent["camera"])
-    t0, t1 = 0, int(dur)
-    atmos = (
-        "Visual mood only (silent music video): " + (music or "picture mood only")
-        if silent
-        else (
-            f"Diegetic soundscape (NO MUSIC): {sound}. "
-            "No soundtrack, no BGM, no underscore."
-        )
-    )
 
-    if link == "continue" or index > 0:
-        paras = [
-            "Continue directly from the previous shot.",
-            f"{same_lock.capitalize()}.",
-            f"Story context remains: {logline}" if logline else "",
-            f"Across {t0}–{t1}s: {beats}.",
-            f"The camera: {camera}.",
-            atmos,
-            f"{style_txt}. Stay locked in this look. Cinematic contrast, "
-            "depth of field, 35mm lens language.",
-            (
-                SILENT_MUSIC_VIDEO_LOCK
-                if silent
-                else (
-                    f"One continuous shot, no cuts. Spoken line: {dlg_txt}. "
-                    "Clear spoken dialogue audio, mouth moves in sync."
-                    if dlg
-                    else "One continuous shot, no cuts. No dialogue."
-                )
-            ),
-        ]
-    else:
-        paras = [
-            (
-                f"A {style_txt} scene. {logline}"
-                if logline
-                else f"A {style_txt} scene with strong atmosphere."
-            ),
-            char_block,
-            "" if silent else f"Diegetic environment sound (NO MUSIC): {sound}.",
-            f"Across {t0}–{t1}s: {beats}.",
-            f"The camera: {camera}.",
-            atmos,
-            f"{style_txt}. Stay locked in this look. Cinematic contrast, "
-            "depth of field, 35mm lens language.",
-            (
-                SILENT_MUSIC_VIDEO_LOCK
-                if silent
-                else (
-                    f"One continuous shot, no cuts. Spoken line: {dlg_txt}. "
-                    "Clear spoken dialogue audio, mouth moves in sync."
-                    if dlg
-                    else "One continuous shot, no cuts. No dialogue."
-                )
-            ),
-        ]
-    body = "\n\n".join(p for p in paras if p)
+    body = compose_simple_h3_prompt(
+        beat=beats,
+        style_key=brief.get("visualStyle"),
+        camera=camera,
+        duration_sec=int(dur),
+        index=index,
+        total=total,
+        silent=silent,
+        char_line=char_line if index == 0 else "",
+        dialogue=dlg,
+    )
     body = ensure_dialogue_in_h3_prompt(body, dlg, silent=silent)
     out = apply_audio_policy(body, brief)
     if intent.get("raw") and is_thin_template_prompt(out):
         out = build_scene_from_intent(
             shot=shot, index=index, total=total, brief=brief, intent=intent
         )
-    # Mark so QA never treats this filler as director-level
     shot["_thin_template"] = is_thin_template_prompt(out)
     return out
+
 
 
 def _clean_shot(
@@ -1842,10 +2297,13 @@ def _clean_shot(
     if sd not in CLIP_DURATIONS:
         sd = 5
     dlg = _collect_dialogue(s)
-    action = (s.get("action") or "").strip()
-    prompt = (s.get("h3Prompt") or "").strip()
+    action = scrub_llm_control_tags((s.get("action") or "").strip())
+    prompt = scrub_llm_control_tags((s.get("h3Prompt") or "").strip())
     if not prompt and not action:
         return None
+    if is_degenerate_h3_prompt(action) or "studio shot" in action.lower() or "<subject" in action.lower():
+        action = beat_from_messy_prompt(prompt or action) or _strip_subject_spam_tail(action)
+    action = sanitize_action_beat(action)
     link = s.get("linkToPrev") or ("standalone" if i == 0 else "continue")
     if link not in ("standalone", "continue", "ref"):
         link = "continue" if i else "standalone"
@@ -1866,7 +2324,27 @@ def _clean_shot(
     if brief is not None:
         silent = _is_silent_brief(brief)
         # Preserve strong LLM SCENE bodies — do not rebuild into filler templates
-        if len(prompt) >= MIN_H3_PROMPT_CHARS and not is_thin_template_prompt(prompt):
+        intent = brief.get("sceneIntent") if isinstance(brief.get("sceneIntent"), dict) else {}
+        intent_beat = str(
+            intent.get("raw") or intent.get("beat") or shot.get("action") or ""
+        )
+        if intent_beat and (
+            prompt_lost_subject_motion(intent_beat, prompt)
+            or prompt_lost_subject_motion(intent_beat, shot.get("action") or "")
+        ):
+            shot["action"] = scene_action_english_hint(intent_beat)
+            shot["h3Prompt"] = rebuild_clean_h3_from_shot(
+                shot=shot, index=i, total=total_shots or (i + 1), brief=brief
+            )
+            shot["_thin_template"] = False
+            shot["_placeholder"] = False
+        elif (
+            len(prompt) >= 180
+            and len(prompt) <= 900
+            and not is_thin_template_prompt(prompt)
+            and not is_degenerate_h3_prompt(prompt)
+            and not prompt_lost_subject_motion(intent_beat, prompt)
+        ):
             body = prompt
             if link == "continue" and not prompt.lower().startswith("continue directly"):
                 body = "Continue directly from the previous shot.\n\n" + prompt
@@ -1877,10 +2355,24 @@ def _clean_shot(
             shot["_thin_template"] = False
             shot["_placeholder"] = False
         else:
+            if prompt and is_degenerate_h3_prompt(prompt):
+                shot["action"] = sanitize_action_beat(
+                    shot.get("action") or beat_from_messy_prompt(prompt)
+                )
+            if intent_beat and beat_implies_motion(intent_beat):
+                shot["action"] = scene_action_english_hint(intent_beat) or shot.get("action")
             shot["h3Prompt"] = build_rich_h3_prompt(
                 shot=shot, index=i, total=total_shots or (i + 1), brief=brief
             )
-            if is_thin_template_prompt(shot["h3Prompt"]):
+            if is_thin_template_prompt(shot["h3Prompt"]) or is_degenerate_h3_prompt(
+                shot["h3Prompt"]
+            ) or prompt_lost_subject_motion(intent_beat, shot["h3Prompt"]):
+                shot["h3Prompt"] = rebuild_clean_h3_from_shot(
+                    shot=shot, index=i, total=total_shots or (i + 1), brief=brief
+                )
+                shot["_thin_template"] = False
+                shot["_placeholder"] = False
+            elif is_thin_template_prompt(shot["h3Prompt"]):
                 shot["_thin_template"] = True
     return shot
 
@@ -1937,6 +2429,26 @@ def validate_brief(brief: dict[str, Any]) -> dict[str, Any]:
     brief["visualStyle"] = normalize_style(brief.get("visualStyle"))
     if brief.get("purpose"):
         brief["purpose"] = normalize_purpose(brief.get("purpose"))
+    if brief.get("logline"):
+        brief["logline"] = scrub_llm_control_tags(brief.get("logline"))
+    if isinstance(brief.get("sceneIntent"), dict):
+        si = dict(brief["sceneIntent"])
+        for k in ("raw", "beat", "logline"):
+            if si.get(k):
+                si[k] = scrub_llm_control_tags(si[k])
+        brief["sceneIntent"] = si
+    outline = brief.get("shotOutline")
+    if isinstance(outline, list):
+        cleaned_out = []
+        for row in outline:
+            if not isinstance(row, dict):
+                continue
+            r = dict(row)
+            for k in ("beat", "title", "action"):
+                if r.get(k):
+                    r[k] = scrub_llm_control_tags(r[k])
+            cleaned_out.append(r)
+        brief["shotOutline"] = cleaned_out
 
     total = brief.get("totalDurationSec")
     if total is not None:
@@ -2069,7 +2581,7 @@ def opening_message(lang: Any = None) -> str:
             "(character card, micro-action, camera — not keyword soup).\n"
             "**music video** = silent picture + song mux at the end.\n"
             "Type: short film / ad / trailer / social / documentary / intro / outro.\n"
-            "Look: realistic, anime, disney, game, 3D CGI, comic, illustration, oil paint, clay, found footage.\n"
+            "Look: realistic, anime, disney, game, arcane, 3D CGI, comic, illustration, oil paint, clay, found footage.\n"
             "Give duration + story + character/location; say when the idea is locked.\n"
             "The **Plan** tab lets you read and edit every shot.\n\n"
             "What are we making? Look and total duration in seconds?"
@@ -2081,7 +2593,7 @@ def opening_message(lang: Any = None) -> str:
         "(karakter kartı, mikro eylem, kamera — keyword soup yok).\n"
         "**müzik klibi** = sessiz görüntü + finalde şarkı mux.\n"
         "Tür: kısa film / reklam / trailer / sosyal / belgesel / intro / outro.\n"
-        "Tarz: gerçekçi, anime, disney, oyun, 3D CGI, çizgi roman, illüstrasyon, yağlı boya, kil, found footage.\n"
+        "Tarz: gerçekçi, anime, disney, oyun, arcane, 3D CGI, çizgi roman, illüstrasyon, yağlı boya, kil, found footage.\n"
         "Süre + hikâye + karakter/lokasyon ver; “tamam / N shot / fikrimiz bu” de.\n"
         "**Plan** sekmesinde tüm shot metinlerini görüp düzenleyebilirsin.\n\n"
         "Şimdi: ne üretiyoruz? Tarz ve toplam süre kaç sn?"
@@ -2100,7 +2612,7 @@ def fallback_director_reply(sess: dict[str, Any], user_msg: str = "", lang: Any 
         bits.append(f"purpose={purpose}" if ui == "en" else f"proje={purpose}")
     if style:
         bits.append(f"look={style}" if ui == "en" else f"tarz={style}")
-    if silent or purpose in ("music_video", "music-video"):
+    if silent or purpose_has(purpose, "music_video"):
         bits.append(
             "silent picture (song at the end)"
             if ui == "en"
@@ -2121,7 +2633,7 @@ def fallback_director_reply(sess: dict[str, Any], user_msg: str = "", lang: Any 
             "Şimdi kısa logline + ana karakter(ler) + lokasyon yaz; "
             f"ben de {clip}sn’lik SCENE zincirini kurayım."
         )
-    if purpose in ("music_video", "music-video") or silent:
+    if purpose_has(purpose, "music_video") or silent:
         if ui == "en":
             return (
                 f"We're in music-video mode ({ctx}). "
@@ -2158,7 +2670,7 @@ def fallback_director_reply(sess: dict[str, Any], user_msg: str = "", lang: Any 
     )
 
 
-MIN_H3_PROMPT_CHARS = 1100
+MIN_H3_PROMPT_CHARS = 220
 
 
 def format_project_bible(brief: dict[str, Any]) -> str:
@@ -2188,7 +2700,7 @@ def format_project_bible(brief: dict[str, Any]) -> str:
             else:
                 lines.append(f"- {c}")
     else:
-        lines.append("- (none listed — invent once and keep identical)")
+        lines.append("- (none listed — leave cast empty until the user names them)")
     lines.append("locations:")
     if isinstance(locs, list) and locs:
         for loc in locs:
@@ -2200,7 +2712,7 @@ def format_project_bible(brief: dict[str, Any]) -> str:
             else:
                 lines.append(f"- {loc}")
     else:
-        lines.append("- (derive from logline; keep identical)")
+        lines.append("- (none listed — leave location empty until the user names it)")
     return "\n".join(lines)
 
 
@@ -2287,7 +2799,209 @@ _TEMPLATE_FINGERPRINTS = (
     "keep identical face, age, hair, eyes and wardrobe",
     "story context remains:",
     "emotional beat is:",
+    "action beat (follow exactly):",
+    "atmosphere only as required by the beat",
+    "stay locked in this look. cinematic contrast",
 )
+
+
+
+def is_degenerate_h3_prompt(text: str) -> bool:
+    """True for loop/spam/control-tag junk from small local models — must rebuild."""
+    t = str(text or "").strip()
+    if not t:
+        return True
+    low = t.lower()
+    if "[proje:" in low or ("clipdurationsec=" in low and "story:" in low):
+        return True
+    # Model meta prefix (our compose_simple never emits "Studio shot N · t2v")
+    if re.search(r"\bstudio shot\s*\d+", low) and ("t2v" in low or "i2v" in low):
+        return True
+    if "studio shot" in low and ("t2v" in low or "continue" in low):
+        if low.count("<subject") >= 2 or low.count("is the main character") >= 1:
+            return True
+    # Subject/Location identity spam (even short truncated dumps)
+    if low.count("<subject") >= 2 or low.count("<location") >= 2:
+        return True
+    if low.count("<subject 1>") >= 3 or low.count("<location 1>") >= 3:
+        return True
+    if "<subject" in low and (
+        "is the main character" in low
+        or "is the protagonist" in low
+        or "is the subject" in low
+    ):
+        return True
+    if low.count("is the protagonist") >= 2 or low.count("is the main character") >= 2:
+        return True
+    if low.count("is the subject, and") >= 2:
+        return True
+    # Exact phrase repetition (model stuck in a loop)
+    for n in (40, 60, 80, 120):
+        if len(t) < n * 3:
+            continue
+        chunk = t[:n]
+        if t.count(chunk) >= 4:
+            return True
+    # Unique-char density collapse on long bodies
+    if len(t) > 1200:
+        # sliding 48-char windows uniqueness
+        windows = {t[i : i + 48] for i in range(0, min(len(t), 4000), 24)}
+        if len(windows) < 12:
+            return True
+        # word repetition ratio
+        words = re.findall(r"[A-Za-zÇĞİÖŞÜçğıöşü']+", t)
+        if len(words) > 80:
+            uniq = len({w.lower() for w in words})
+            if uniq / max(1, len(words)) < 0.18:
+                return True
+    return False
+
+
+def _strip_subject_spam_tail(text: str) -> str:
+    """Cut identity-loop tails like '<Subject 1> is the main character…'."""
+    s = str(text or "")
+    s = re.split(r"<\s*Subject\s*\d+\s*>", s, maxsplit=1, flags=re.I)[0]
+    s = re.split(r"<\s*Location\s*\d+\s*>", s, maxsplit=1, flags=re.I)[0]
+    s = re.split(
+        r"\b(?:is the main character|is the protagonist|is the subject)\b",
+        s,
+        maxsplit=1,
+        flags=re.I,
+    )[0]
+    return s.strip(" \t\n\r:.—-,;")
+
+
+def beat_from_messy_prompt(text: str) -> str:
+    """Pull the real user action out of a polluted / looped h3Prompt."""
+    t = scrub_llm_control_tags(text or "")
+    if not t:
+        return ""
+    # Story: / Action beat: may be mid-line (after style sentence)
+    m = re.search(
+        r"(?is)\b(?:story|action beat(?:\s*\(follow exactly\))?)\s*:\s*(.+)",
+        t,
+    )
+    if m:
+        rest = scrub_llm_control_tags(m.group(1))
+        for piece in re.split(r"[\n\r]+", rest):
+            cand = _strip_subject_spam_tail(scrub_llm_control_tags(piece)).strip(" .")
+            if len(cand) < 6:
+                continue
+            low = cand.lower()
+            if "fortiche" in low or low.startswith("a arcane") or "painterly" in low[:48]:
+                continue
+            if "subject" in low and "is the" in low:
+                continue
+            if re.search(r"\bstudio shot\s*\d+", low):
+                continue
+            return cand[:300]
+    # First non-boilerplate line
+    skip = (
+        "visual style",
+        "arcane /",
+        "no spoken",
+        "silent picture",
+        "studio shot",
+        "one continuous",
+        "the camera",
+        "atmosphere",
+        "<subject",
+        "<location",
+        "<picture",
+        "keep this look",
+        "stay in this look",
+        "diegetic",
+        "fortiche",
+        "painterly",
+    )
+    for line in t.splitlines():
+        s = _strip_subject_spam_tail(scrub_llm_control_tags(line)).strip()
+        if len(s) < 8:
+            continue
+        low = s.lower()
+        if any(low.startswith(x) or x in low[:28] for x in skip):
+            continue
+        if "subject" in low and "is the" in low:
+            continue
+        if re.search(r"\bstudio shot\s*\d+", low):
+            continue
+        return s[:300]
+    # Last resort: strip meta + spam, keep a short middle clause
+    cleaned = _strip_subject_spam_tail(t)
+    cleaned = re.sub(r"(?is)\bstudio shot\s*\d+\s*[·.•-]?\s*(?:t2v|i2v)\b", " ", cleaned)
+    cleaned = re.sub(r"(?is)\b(?:story|action beat)\s*:\s*", " ", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" .")
+    if len(cleaned) > 8 and not is_degenerate_h3_prompt(cleaned):
+        return cleaned[:220]
+    return ""
+
+
+def rebuild_clean_h3_from_shot(
+    *,
+    shot: dict[str, Any],
+    index: int,
+    total: int,
+    brief: dict[str, Any],
+) -> str:
+    """Force a short Vista-style prompt; never keep loop spam."""
+    chars = brief.get("characters") or []
+    char_line = ""
+    if chars and isinstance(chars[0], dict) and index == 0:
+        c0 = chars[0]
+        name = (c0.get("name") or "Subject").strip()
+        desc = scrub_llm_control_tags(c0.get("description") or "consistent look")
+        char_line = f"{name}: {desc}. Same look whenever they appear."
+    intent = brief.get("sceneIntent") if isinstance(brief.get("sceneIntent"), dict) else {}
+    beat = sanitize_action_beat(
+        str(
+            shot.get("action")
+            or intent.get("beat")
+            or intent.get("raw")
+            or brief.get("logline")
+            or ""
+        )
+    )
+    messy = str(shot.get("h3Prompt") or "")
+    if (
+        not beat
+        or len(beat) < 8
+        or is_degenerate_h3_prompt(beat)
+        or "<subject" in beat.lower()
+        or "studio shot" in beat.lower()
+        or "story:" in beat.lower()
+        or prompt_lost_subject_motion(str(intent.get("raw") or ""), beat)
+    ):
+        src = str(intent.get("raw") or intent.get("beat") or messy or beat)
+        beat = (
+            scene_action_english_hint(src)
+            or beat_from_messy_prompt(messy)
+            or beat_from_messy_prompt(beat)
+            or beat
+            or "perform the described action"
+        )
+    beat = scene_action_english_hint(beat) or sanitize_action_beat(
+        _strip_subject_spam_tail(beat)
+    )
+    if not beat or is_degenerate_h3_prompt(beat):
+        beat = "perform the described action"
+    camera = scrub_llm_control_tags(
+        shot.get("camera")
+        or intent.get("camera")
+        or parse_camera_from_text(str(intent.get("raw") or beat))
+        or DEFAULT_CAMERA
+    )
+    body = compose_simple_h3_prompt(
+        beat=beat,
+        style_key=brief.get("visualStyle"),
+        camera=camera,
+        duration_sec=int(shot.get("durationSec") or brief.get("clipDurationSec") or 5),
+        index=index,
+        total=total,
+        silent=_is_silent_brief(brief),
+        char_line=char_line,
+        dialogue=_collect_dialogue(shot),
+    )
+    return apply_audio_policy(body, brief)
 
 
 def is_thin_template_prompt(text: str) -> bool:
@@ -2313,19 +3027,24 @@ def score_h3_prompt(
     index: int = 0,
     silent: bool = False,
     shot: Optional[dict[str, Any]] = None,
+    min_chars: Optional[int] = None,
 ) -> dict[str, Any]:
     """Heuristic quality gate for director-level SCENE bodies."""
     p = (text or "").strip()
     reasons: list[str] = []
     n = len(p)
+    need_chars = int(min_chars) if min_chars is not None else MIN_H3_PROMPT_CHARS
+    if need_chars < 160:
+        need_chars = 160
     if shot and (shot.get("_placeholder") or shot.get("_thin_template")):
         reasons.append("placeholder_shot")
     if is_thin_template_prompt(p):
         reasons.append("thin_template")
-    if n < MIN_H3_PROMPT_CHARS:
-        reasons.append(f"too_short:{n}<{MIN_H3_PROMPT_CHARS}")
+    if n < need_chars:
+        reasons.append(f"too_short:{n}<{need_chars}")
     paras = [x for x in re.split(r"\n\s*\n", p) if x.strip()]
-    if len(paras) < 6:
+    min_paras = 2 if need_chars <= 400 else 4
+    if len(paras) < min_paras:
         reasons.append(f"few_paragraphs:{len(paras)}")
     plow = p.lower()
     if index > 0 and not plow.startswith("continue directly"):
@@ -2359,7 +3078,7 @@ def score_h3_prompt(
         "creature_human_boilerplate",
     )
     hard_hit = [r for r in reasons if any(r.startswith(h) for h in hard_prefixes)]
-    ok = len(hard_hit) == 0 and n >= MIN_H3_PROMPT_CHARS
+    ok = len(hard_hit) == 0 and n >= max(160, min(need_chars, MIN_H3_PROMPT_CHARS))
     return {"ok": ok, "chars": n, "reasons": reasons, "paragraphs": len(paras)}
 
 
@@ -2386,9 +3105,13 @@ def outline_generation_user_prompt(brief: dict[str, Any]) -> str:
     scene_bit = ""
     if intent.get("raw"):
         scene_bit = (
-            f"\nUSER SCENE (shot 1 beat MUST follow this — inhale/exhale steps, frontal if requested):\n"
+            f"\nUSER SCENE (shot 1 beat MUST follow this literally — "
+            f"do not invent props, SFX, or business not in the line):\n"
             f"{intent['raw']}\n"
-            f"English: {intent.get('beat') or intent['raw']}\n"
+            f"English motion lock: {scene_action_english_hint(intent['raw'])}\n"
+            "If the user wrote motion (walk, ascend throne, fight…), the beat MUST keep "
+            "SUBJECT MOTION. Never replace with a static stand + camera pan. "
+            "Turkish 'tahtın başına geçmek' = ascend/take the throne, NOT 'stand at the head'.\n"
         )
         if intent.get("camera"):
             scene_bit += f"Camera for shot 1: {intent['camera']}\n"
@@ -2441,14 +3164,22 @@ def single_shot_user_prompt(
     intent = brief.get("sceneIntent") if isinstance(brief.get("sceneIntent"), dict) else {}
     scene_block = ""
     if intent.get("raw"):
+        eng = scene_action_english_hint(str(intent.get("beat") or intent["raw"]))
         scene_block = (
             "\nUSER SCENE (mandatory — write THIS action in English SCENE; "
             "no generic 'awakening' beats, no unrelated arcs):\n"
             f"Original: {intent['raw']}\n"
-            f"English beat: {intent.get('beat') or intent['raw']}\n"
+            f"English motion lock: {eng}\n"
+            "SUBJECT MOTION required when the lock has walk/ascend/fight — "
+            "never replace with a static stand + camera pan. "
+            "Turkish 'tahtın başına geçmek' = ascend/take the throne, NOT stand at the head.\n"
         )
         if intent.get("camera"):
             scene_block += f"Required camera/framing: {intent['camera']}\n"
+    if index == 0 and intent.get("raw"):
+        beat = scene_action_english_hint(str(intent.get("beat") or intent["raw"])) or beat
+    else:
+        beat = scene_action_english_hint(str(beat)) or beat
     cast_names: list[str] = []
     for c in brief.get("characters") or []:
         if isinstance(c, dict) and (c.get("name") or "").strip():
@@ -2487,12 +3218,11 @@ def single_shot_user_prompt(
         '{"shot":{'
         f'"durationSec":{dur},"camera":"...","action":"...","dialogue":[],'
         '"soundscape":"...","music":"none","linkToPrev":'
-        f'"standalone|continue","h3Prompt":"FULL multi-paragraph SCENE ≥{MIN_H3_PROMPT_CHARS} chars"'
+        f'"standalone|continue","h3Prompt":"short clear English shot brief ~200-500 chars"'
         "}}\n"
-        "Rules: English SCENE screenplay; character cards on shot 1; "
-        "when linkToPrev=continue, start with 'Continue directly from the previous shot.' "
-        "+ Same X, same Y, identical clothing; micro-actions only; "
-        "no keyword soup; no BGM unless silent music-video lock."
+        "Rules: English; clear action + camera; style lock once; "
+        "when linkToPrev=continue, start with 'Continue directly from the previous shot.'; "
+        "no [proje:] metadata; no keyword soup; no BGM unless silent music-video lock."
     )
 
 
@@ -2513,8 +3243,8 @@ def expand_shots_user_prompt(brief: dict[str, Any], start: int, end: int, need: 
         f"previous_shots_tail={json.dumps(prev_tail, ensure_ascii=False)}\n"
         "Return ONLY valid JSON: {\"shots\":[...]} with exactly "
         f"{end - start + 1} shots. Each shot needs camera, action, dialogue[], "
-        "soundscape, music, and a FULL cinematic SCENE screenplay as h3Prompt "
-        f"(≥{MIN_H3_PROMPT_CHARS} chars, multi-paragraph beat-by-beat — NOT keyword prompts). "
+        "soundscape, music, and a SHORT clear English h3Prompt "
+        "(~200–500 chars — style lock once + action + camera; NOT a novel). "
         "Continue shots MUST start with 'Continue directly from the previous shot.' "
-        "Keep character age/wardrobe identical. No vague one-liners."
+        "Never paste [proje:] or session metadata into h3Prompt."
     )

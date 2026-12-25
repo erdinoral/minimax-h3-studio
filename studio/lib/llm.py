@@ -1,10 +1,11 @@
 """Multi-provider LLM client for H3 Director.
 
-Providers: ollama | openai | nvidia | gemini | grok | claude
+Providers: embedded | ollama | openai | nvidia | gemini | grok | claude
 API keys live in studio/data/llm_settings.json (gitignored).
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 from pathlib import Path
@@ -13,8 +14,20 @@ from typing import Any, Optional
 import httpx
 
 from lib.ollama import OllamaClient, OLLAMA_URL
+from lib.embedded_llm import (
+    DEFAULT_EMBEDDED_MODEL,
+    DEFAULT_LOCAL_TIER,
+    EMBEDDED_CATALOG,
+    embedded_id_for_tier,
+    embedded_llm,
+    min_chars_for_tier,
+    normalize_local_tier,
+    pick_ollama_for_tier,
+    public_tiers,
+    tier_for_embedded_model,
+)
 
-PROVIDERS = ("ollama", "openai", "nvidia", "gemini", "grok", "claude")
+PROVIDERS = ("embedded", "ollama", "openai", "nvidia", "gemini", "grok", "claude")
 NVIDIA_API_BASE = "https://integrate.api.nvidia.com/v1"
 
 # Prefer current AI Studio models — gemini-2.5-* is closed to many new keys (404).
@@ -95,7 +108,7 @@ def _migrate_provider_keys(cfg: dict[str, Any]) -> bool:
 
 
 DEFAULT_SETTINGS: dict[str, Any] = {
-    "provider": "ollama",
+    "provider": "embedded",
     "ollama_base_url": "",
     "openai_api_key": "",
     "nvidia_api_key": "",
@@ -103,6 +116,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "grok_api_key": "",
     "claude_api_key": "",
     "ollama_model": "",
+    "embedded_model": DEFAULT_EMBEDDED_MODEL,
+    "local_tier": DEFAULT_LOCAL_TIER,
     "openai_model": OPENAI_MODELS[0],
     "nvidia_model": NVIDIA_MODELS[0],
     "gemini_model": GEMINI_MODELS[0],
@@ -192,10 +207,23 @@ class LlmRouter:
             ):
                 continue
             cfg[k] = v if not isinstance(v, str) else v.strip()
-        provider = (cfg.get("provider") or "ollama").lower()
+        provider = (cfg.get("provider") or "embedded").lower()
         if provider not in PROVIDERS:
-            provider = "ollama"
+            provider = "embedded"
         cfg["provider"] = provider
+        if "local_tier" in patch or cfg.get("local_tier"):
+            cfg["local_tier"] = normalize_local_tier(cfg.get("local_tier"))
+        else:
+            cfg["local_tier"] = DEFAULT_LOCAL_TIER
+        mid = (cfg.get("embedded_model") or "").strip()
+        if mid not in EMBEDDED_CATALOG:
+            mid = embedded_id_for_tier(cfg["local_tier"])
+            cfg["embedded_model"] = mid
+        # If tier changed explicitly, sync embedded model to that tier's GGUF
+        if "local_tier" in patch:
+            cfg["embedded_model"] = embedded_id_for_tier(cfg["local_tier"])
+        elif mid in EMBEDDED_CATALOG:
+            cfg["local_tier"] = tier_for_embedded_model(mid)
         self.settings_path.parent.mkdir(parents=True, exist_ok=True)
         self.settings_path.write_text(
             json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8"
@@ -211,10 +239,13 @@ class LlmRouter:
     def public_settings(self) -> dict[str, Any]:
         cfg = self.load()
         return {
-            "provider": cfg.get("provider") or "ollama",
+            "provider": cfg.get("provider") or "embedded",
             "providers": list(PROVIDERS),
             "ollama_base_url": cfg.get("ollama_base_url") or "",
             "ollama_model": cfg.get("ollama_model") or "",
+            "embedded_model": cfg.get("embedded_model") or DEFAULT_EMBEDDED_MODEL,
+            "local_tier": normalize_local_tier(cfg.get("local_tier")),
+            "local_tiers": public_tiers(),
             "openai_model": cfg.get("openai_model") or OPENAI_MODELS[0],
             "nvidia_model": cfg.get("nvidia_model") or NVIDIA_MODELS[0],
             "gemini_model": _normalize_gemini_model(cfg.get("gemini_model")),
@@ -235,18 +266,125 @@ class LlmRouter:
             "gemini_models": list(GEMINI_MODELS),
             "grok_models": list(GROK_MODELS),
             "claude_models": list(CLAUDE_MODELS),
+            "embedded_models": list(EMBEDDED_CATALOG.keys()),
+            "embedded_labels": {
+                k: (v.get("label") or k) for k, v in EMBEDDED_CATALOG.items()
+            },
         }
 
     def provider(self) -> str:
-        return (self.load().get("provider") or "ollama").lower()
+        return (self.load().get("provider") or "embedded").lower()
 
     async def healthy(self) -> bool:
         p = await self.probe()
         return bool(p.get("online"))
 
+    def local_tier(self) -> str:
+        return normalize_local_tier(self.load().get("local_tier"))
+
+    async def prefer_local(
+        self, *, prefer: str = "auto", tier: Optional[str] = None
+    ) -> dict[str, Any]:
+        """Switch Director to a local provider at a hardware tier (light/mid/high ≤9B).
+
+        prefer: auto | ollama | embedded
+        - auto: Ollama if reachable, else embedded GGUF (download on first use)
+        """
+        want = (prefer or "auto").strip().lower()
+        if want not in ("auto", "ollama", "embedded"):
+            want = "auto"
+        tier_id = normalize_local_tier(tier or self.load().get("local_tier"))
+
+        ollama_probe = await self.ollama.probe()
+        ollama_ok = bool(ollama_probe.get("online"))
+        models = list(ollama_probe.get("models") or [])
+
+        if want == "ollama" or (want == "auto" and ollama_ok):
+            if not ollama_ok:
+                return {
+                    "ok": False,
+                    "online": False,
+                    "provider": "ollama",
+                    "local_tier": tier_id,
+                    "detail": ollama_probe.get("detail") or "connect_refused",
+                    "hint": "Ollama kapalı — `ollama serve` çalıştır veya Gömülü Qwen seç.",
+                }
+            model = pick_ollama_for_tier(models, tier_id) or (
+                self.ollama.pick_default_model(models) if models else ""
+            )
+            if not model:
+                tips = {
+                    "light": "ollama pull qwen3:1.7b",
+                    "mid": "ollama pull qwen3:4b",
+                    "high": "ollama pull qwen3:8b  # ≈9B sınıfı",
+                    "adult": "ollama pull dolphin3:8b  # veya dolphin-llama3:8b",
+                }
+                return {
+                    "ok": False,
+                    "online": False,
+                    "provider": "ollama",
+                    "local_tier": tier_id,
+                    "detail": "no_models",
+                    "hint": f"Ollama’da uygun model yok — {tips.get(tier_id, tips['mid'])}",
+                }
+            self.save(
+                {
+                    "provider": "ollama",
+                    "ollama_model": model,
+                    "local_tier": tier_id,
+                }
+            )
+            probe = await self.probe()
+            return {
+                "ok": True,
+                "online": bool(probe.get("online")),
+                "provider": "ollama",
+                "local_tier": tier_id,
+                "default_model": probe.get("default_model") or model,
+                "models": probe.get("models") or models,
+                "detail": probe.get("detail") or "ok",
+                "mode": "ollama",
+            }
+
+        # embedded path — download tier GGUF
+        mid = embedded_id_for_tier(tier_id)
+        try:
+            await asyncio.to_thread(embedded_llm.ensure_model, mid)
+            embedded_llm.ensure_llama_cpp()
+        except Exception as e:
+            return {
+                "ok": False,
+                "online": False,
+                "provider": "embedded",
+                "local_tier": tier_id,
+                "detail": str(e)[:240],
+                "hint": "Gömülü LLM kurulamadı — Pinokio Update/Install (llama-cpp-python).",
+            }
+        self.save(
+            {
+                "provider": "embedded",
+                "embedded_model": mid,
+                "local_tier": tier_id,
+            }
+        )
+        probe = await self.probe()
+        return {
+            "ok": True,
+            "online": bool(probe.get("online")),
+            "provider": "embedded",
+            "local_tier": tier_id,
+            "default_model": probe.get("default_model") or mid,
+            "models": probe.get("models") or [mid],
+            "detail": probe.get("detail") or "ok",
+            "mode": "embedded",
+            "hint": None
+            if probe.get("online")
+            else "Model indirildi; ilk sohbet/analiz yükler (~indirilen GB).",
+        }
+
     async def probe(self) -> dict[str, Any]:
         cfg = self.load()
-        provider = (cfg.get("provider") or "ollama").lower()
+        provider = (cfg.get("provider") or "embedded").lower()
         if provider == "openai":
             return await self._probe_openai(cfg)
         if provider == "nvidia":
@@ -257,6 +395,8 @@ class LlmRouter:
             return await self._probe_grok(cfg)
         if provider == "claude":
             return await self._probe_claude(cfg)
+        if provider == "embedded":
+            return await embedded_llm.probe(cfg.get("embedded_model"))
         return await self._probe_ollama(cfg)
 
     async def _probe_ollama(self, cfg: dict[str, Any]) -> dict[str, Any]:
@@ -491,12 +631,15 @@ class LlmRouter:
             return (cfg.get("grok_model") or GROK_MODELS[0]).strip()
         if provider == "claude":
             return (cfg.get("claude_model") or CLAUDE_MODELS[0]).strip()
+        if provider == "embedded":
+            mid = (cfg.get("embedded_model") or DEFAULT_EMBEDDED_MODEL).strip()
+            return mid if mid in EMBEDDED_CATALOG else DEFAULT_EMBEDDED_MODEL
         if cfg.get("ollama_model"):
             return str(cfg["ollama_model"]).strip()
         names = await self.ollama.list_models()
         picked = self.ollama.pick_default_model(names)
         if not picked:
-            raise RuntimeError("Ollama'da model yok")
+            raise RuntimeError("Ollama'da model yok — Ayarlar’dan Gömülü Qwen seçebilirsin")
         return picked
 
     async def chat(
@@ -544,13 +687,25 @@ class LlmRouter:
                 model, messages, temperature=temperature, format_json=format_json,
                 num_predict=num_predict, retries=retries,
             )
+        if provider == "embedded":
+            return await embedded_llm.chat(
+                model or DEFAULT_EMBEDDED_MODEL,
+                messages,
+                temperature=temperature,
+                format_json=format_json,
+                num_predict=num_predict,
+                on_progress=on_progress,
+            )
         return await self.ollama.chat(
             model, messages, temperature=temperature, format_json=format_json,
             keep_alive=keep_alive, think=think, retries=retries, num_predict=num_predict,
         )
 
     async def unload_for_production(self) -> list[str]:
-        if self.provider() != "ollama":
+        prov = self.provider()
+        if prov == "embedded":
+            return await asyncio.to_thread(embedded_llm.unload)
+        if prov != "ollama":
             return []
         return await self.ollama.unload_all()
 

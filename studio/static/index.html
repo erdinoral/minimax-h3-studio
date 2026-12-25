@@ -4,9 +4,19 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>H3 Studio</title>
-  <link rel="stylesheet" href="/static/app.css?v=cinema78" />
+  <script>
+    (function () {
+      try {
+        var v = localStorage.getItem("h3-chrome-fit");
+        if (v !== "0" && v !== "false") document.documentElement.classList.add("chrome-fit");
+      } catch (e) {}
+    })();
+  </script>
+  <link rel="stylesheet" href="/static/app.css?v=film121" />
+  <link rel="stylesheet" href="/static/chrome-fit.css?v=film121" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;700&family=Instrument+Serif:ital@0;1&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/film-workspace.css?v=film5" />
 </head>
 <body>
   <header class="topbar">
@@ -82,6 +92,7 @@
             <button type="button" class="chip" data-group="style" data-style="anime" aria-pressed="false">anime</button>
             <button type="button" class="chip" data-group="style" data-style="disney" aria-pressed="false">disney</button>
             <button type="button" class="chip" data-group="style" data-style="game" aria-pressed="false">oyun</button>
+            <button type="button" class="chip" data-group="style" data-style="arcane" aria-pressed="false">arcane</button>
             <button type="button" class="chip" data-group="style" data-style="cgi_3d" aria-pressed="false">3D CGI</button>
             <button type="button" class="chip" data-group="style" data-style="comic" aria-pressed="false">çizgi roman</button>
             <button type="button" class="chip" data-group="style" data-style="illustration" aria-pressed="false">illüstrasyon</button>
@@ -491,23 +502,59 @@
     </div>
   </div>
 
-  <div class="overlay hidden" id="view-cinema">
-    <div class="gallery-panel cinema-panel is-mode-seamless">
+  <div class="overlay cinema-dock hidden" id="view-cinema">
+    <div class="gallery-panel cinema-panel is-mode-assets">
       <header>
         <h2>Direktör · Sinema stüdyosu</h2>
-        <select id="cinema-film-select" title="Film"></select>
-        <button type="button" class="btn-ghost" id="btn-cinema-film-new">Yeni film</button>
+        <label class="cinema-film-picker">
+          <span class="cinema-film-picker-label" id="cinema-film-label">Kayıt</span>
+          <select id="cinema-film-select" title="Film"></select>
+        </label>
+        <button type="button" class="btn-ghost" id="btn-cinema-film-new">Yeni</button>
+        <button type="button" class="btn-ghost" id="btn-cinema-film-del" title="Seçili kaydı sil">Sil</button>
         <input type="text" id="cinema-title" placeholder="Film adı" />
         <button type="button" class="btn-ghost" id="btn-cinema-export">Zip</button>
         <label class="file-pick file-pick-inline">
           <input type="file" id="cinema-import-file" class="file-pick-input" accept=".zip,application/zip" />
           <span class="file-pick-btn" id="cinema-import-btn">İçe aktar</span>
         </label>
-        <button type="button" class="menu-btn" id="btn-cinema-close">← Studio</button>
+        <button type="button" class="menu-btn" id="btn-cinema-close">Sahne</button>
       </header>
+      <details class="film-production-settings"><summary>Görsel stil, ses ve üretim ayarları</summary>
       <div class="cinema-setup-bar">
-        <div class="film-pills" id="cinema-pills"></div>
-        <div class="cinema-knobs">
+        <div class="cinema-setup-primary-row">
+          <div class="cinema-setup-groups" id="cinema-setup-groups">
+            <div class="cinema-setup-group" data-setup-group="purpose">
+              <span class="cinema-setup-group-label" id="cinema-group-purpose-label">Tür</span>
+              <div class="film-pills" id="cinema-pills-purpose" aria-label="Tür"></div>
+            </div>
+            <div class="cinema-setup-group" data-setup-group="style">
+              <span class="cinema-setup-group-label" id="cinema-group-style-label">Stil</span>
+              <div class="film-pills" id="cinema-pills-style" aria-label="Stil"></div>
+            </div>
+            <div class="cinema-setup-group" data-setup-group="camera">
+              <span class="cinema-setup-group-label" id="cinema-group-camera-label">Kamera</span>
+              <div class="film-pills" id="cinema-pills-camera" aria-label="Kamera"></div>
+            </div>
+            <div class="cinema-setup-group" data-setup-group="palette">
+              <span class="cinema-setup-group-label" id="cinema-group-palette-label">Palet</span>
+              <div class="film-pills" id="cinema-pills-palette" aria-label="Palet"></div>
+            </div>
+            <div class="cinema-setup-group" data-setup-group="lighting">
+              <span class="cinema-setup-group-label" id="cinema-group-lighting-label">Işık</span>
+              <div class="film-pills" id="cinema-pills-lighting" aria-label="Işık"></div>
+            </div>
+            <div class="cinema-setup-group" data-setup-group="era">
+              <span class="cinema-setup-group-label" id="cinema-group-era-label">Çağ</span>
+              <div class="film-pills" id="cinema-pills-era" aria-label="Çağ"></div>
+            </div>
+            <div class="cinema-setup-group" data-setup-group="look">
+              <span class="cinema-setup-group-label" id="cinema-group-look-label">Hızlı paket</span>
+              <div class="film-pills" id="cinema-pills-look" aria-label="Hızlı paket"></div>
+            </div>
+          </div>
+        </div>
+        <div class="cinema-knobs cinema-knobs-primary">
           <label><span id="cinema-dur-label">Süre</span>
             <select id="cinema-duration">
               <option value="4">4 sn</option>
@@ -520,41 +567,50 @@
           </label>
           <div class="chips cinema-quality-chips" id="cinema-speed-chips">
             <button type="button" class="chip" data-speed="draft" id="cinema-speed-draft">Taslak</button>
-            <button type="button" class="chip" data-speed="final" id="cinema-speed-final">Final</button>
+            <button type="button" class="chip" data-speed="mid" id="cinema-speed-mid">Orta</button>
+            <button type="button" class="chip" data-speed="high" id="cinema-speed-high">Yüksek</button>
           </div>
-          <div class="chips cinema-quality-chips" id="cinema-quality-chips">
-            <button type="button" class="chip" data-quality="352">352p</button>
-            <button type="button" class="chip" data-quality="480">480p</button>
-            <button type="button" class="chip" data-quality="608">608p</button>
-            <button type="button" class="chip" data-quality="736">736p</button>
-            <button type="button" class="chip" data-quality="768">768p</button>
-            <button type="button" class="chip" data-quality="1088">1088p</button>
-          </div>
-          <label><span id="cinema-steps-label">Adım</span>
-            <input type="number" id="cinema-steps" min="1" max="50" value="20" />
-          </label>
-          <label><span id="cinema-seed-label">Seed</span>
-            <input type="number" id="cinema-seed" value="-1" />
-          </label>
-          <label class="cinema-seamless-label" title="Aynı seed ile look kıyasla">
-            <input type="checkbox" id="cinema-seed-lock" />
-            <span id="cinema-seed-lock-label">Seed kilidi</span>
-          </label>
-          <label><span id="cinema-lora-label">LoRA</span>
-            <select id="cinema-lora-select">
-              <option value="">Yok (varsayılan)</option>
-            </select>
-          </label>
           <div class="chips cinema-studio-mode" id="cinema-studio-mode" role="group" aria-label="Üretim modu">
-            <button type="button" class="chip on" data-cinemamode="seamless" id="cinema-mode-seamless">Kesintisiz · ~1 dk</button>
-            <button type="button" class="chip" data-cinemamode="assets" id="cinema-mode-assets">Karakter / mekan</button>
+            <button type="button" class="chip" data-cinemamode="seamless" id="cinema-mode-seamless">Kesintisiz · ~1 dk</button>
+            <button type="button" class="chip on" data-cinemamode="assets" id="cinema-mode-assets">Yüz &amp; mekan kilidi</button>
           </div>
           <input type="checkbox" id="cinema-seamless" class="hidden" tabindex="-1" aria-hidden="true" />
-          <p class="muted mode-hint" id="cinema-mode-hint">Tek take, kesiksiz ses · en fazla 8 shot · karakter/mekan kartı gerekmez</p>
-          <p class="muted mode-hint hidden" id="cinema-prod-hint"></p>
           <button type="button" class="btn-ghost" id="btn-cinema-save">Kaydet</button>
           <button type="button" class="cta" id="btn-cinema-produce">Filmi kuyruğa al</button>
         </div>
+        <p class="muted mode-hint" id="cinema-mode-hint">Kart ekle, shot’ta adını yaz — yüz ve mekân kilitlenir</p>
+        <details class="cinema-fold-details cinema-advanced-fold" id="cinema-advanced">
+          <summary>
+            <span id="cinema-advanced-sum">Gelişmiş üretim</span>
+            <span class="cinema-advanced-meta" id="cinema-advanced-meta"></span>
+          </summary>
+          <div class="cinema-knobs cinema-knobs-advanced">
+            <div class="chips cinema-quality-chips" id="cinema-quality-chips">
+              <button type="button" class="chip" data-quality="352">352p</button>
+              <button type="button" class="chip" data-quality="480">480p</button>
+              <button type="button" class="chip" data-quality="608">608p</button>
+              <button type="button" class="chip" data-quality="736">736p</button>
+              <button type="button" class="chip" data-quality="768">768p</button>
+              <button type="button" class="chip" data-quality="1088">1088p</button>
+            </div>
+            <label><span id="cinema-steps-label">İnce ayar</span>
+              <input type="number" id="cinema-steps" min="1" max="50" value="18" />
+            </label>
+            <label><span id="cinema-seed-label">Görünüm kodu</span>
+              <input type="number" id="cinema-seed" value="-1" />
+            </label>
+            <label class="cinema-seamless-label" title="Aynı görünüm koduyla tekrar üret">
+              <input type="checkbox" id="cinema-seed-lock" />
+              <span id="cinema-seed-lock-label">Aynı görünümü kilitle</span>
+            </label>
+            <label><span id="cinema-lora-label">Stil eklentisi</span>
+              <select id="cinema-lora-select">
+                <option value="">Yok (varsayılan)</option>
+              </select>
+            </label>
+            <p class="muted mode-hint hidden" id="cinema-prod-hint" aria-hidden="true"></p>
+          </div>
+        </details>
         <div class="cinema-audio-bar">
           <div class="chips" id="cinema-audio-mode">
             <button type="button" class="chip on" data-audio="film" id="cinema-audio-film">H3 konuşsun (diyalog+SFX)</button>
@@ -571,6 +627,11 @@
           <a class="muted hidden" id="cinema-final-link" href="#" target="_blank" rel="noopener">Son filmi aç</a>
         </div>
       </div>
+      </details>
+      <div class="cinema-cast-lock-banner" id="cinema-cast-lock-banner">
+        <strong id="cinema-cast-lock-title">Yüz &amp; mekan kilidi</strong>
+        <span id="cinema-cast-lock-body">Solda kart ekle, shot metninde adını yaz (Ada, Rooftop). Aynı yüz ve mekan her shot’ta korunur — ürünün ana gücü bu.</span>
+      </div>
       <div class="cinema-grid">
         <div class="cinema-col cinema-col-stack">
           <section class="cinema-stack" data-fold="characters">
@@ -580,10 +641,90 @@
             </button>
             <div class="cinema-fold-summary" id="cinema-char-summary"></div>
             <div class="cinema-fold-body">
-              <p class="muted mode-hint" id="cinema-char-hint">Ad + foto → shot’ta isim geçince yüz kilitlenir.</p>
-              <div id="cinema-chars" class="cinema-cards"></div>
+              <div class="chips cinema-asset-tabs" data-asset-kind="character" role="tablist">
+                <button type="button" class="chip on" data-asset-tab="list" id="cinema-char-tab-list">Bu film</button>
+                <button type="button" class="chip" data-asset-tab="library" id="cinema-char-tab-library">Kütüphane</button>
+                <button type="button" class="chip" data-asset-tab="create" id="cinema-char-tab-create">Oluştur</button>
+              </div>
+              <div class="cinema-asset-tab-panel" data-asset-kind="character" data-asset-panel="list">
+                <p class="muted mode-hint" id="cinema-char-hint">Bu filmdeki karakterler. Shot metninde adını yazınca yüz kilitlenir. İstersen Kaydet ile kütüphaneye al.</p>
+                <div id="cinema-chars" class="cinema-cards"></div>
+                <button type="button" class="btn-secondary cinema-add-btn" id="btn-cinema-add-char">Karakter ekle+</button>
+              </div>
+              <div class="cinema-asset-tab-panel hidden" data-asset-kind="character" data-asset-panel="library">
+                <p class="muted mode-hint" id="cinema-char-lib-hint">Kalıcı karakterler — Filme ekle ile buraya çek.</p>
+                <div id="cinema-char-library" class="cinema-library-list"></div>
+              </div>
+              <div class="cinema-asset-tab-panel hidden" data-asset-kind="character" data-asset-panel="create">
+                <p class="muted mode-hint" id="cinema-char-create-hint">Ayarlar ön ayarına göre · isteğe bağlı yüz fotoğrafı · son kare still · video silinir. Bittince otomatik kütüphaneye kaydolur.</p>
+                <label class="cinema-field-label" id="cinema-char-create-name-label">Karakter adı</label>
+                <input type="text" id="cinema-char-create-name" placeholder="Ada" />
+                <label class="cinema-field-label" id="cinema-char-create-notes-label">Görünüm</label>
+                <textarea id="cinema-char-create-notes" rows="4" placeholder="Yaş, yüz, saç, kıyafet, duruş…"></textarea>
+                <label class="cinema-field-label" id="cinema-char-create-face-label">Yüz referansı (opsiyonel)</label>
+                <p class="muted mode-hint" id="cinema-char-create-face-hint">Varsa sheet bu yüze benzeyecek.</p>
+                <div class="cinema-sheet-ref-row">
+                  <label class="file-pick">
+                    <input type="file" id="cinema-char-face-file" class="file-pick-input" accept="image/*" />
+                    <span class="file-pick-btn" id="cinema-char-face-pick">Yüz seç</span>
+                    <span class="file-pick-name" id="cinema-char-face-name">Seçilmedi</span>
+                  </label>
+                  <button type="button" class="btn-secondary hidden" id="btn-cinema-char-face-clear">Kaldır</button>
+                </div>
+                <div id="cinema-char-face-preview" class="cinema-sheet-ref-preview hidden"></div>
+                <div class="row-btns cinema-create-actions">
+                  <button type="button" class="cta" id="btn-cinema-create-char">Görsel oluştur</button>
+                  <button type="button" class="btn-secondary hidden" id="btn-cinema-save-char-lib">Kütüphaneye kaydet</button>
+                </div>
+                <p class="muted" id="cinema-char-create-status"></p>
+              </div>
             </div>
-            <button type="button" class="btn-secondary cinema-add-btn" id="btn-cinema-add-char">Karakter ekle+</button>
+          </section>
+          <section class="cinema-stack" data-fold="creatures">
+            <button type="button" class="cinema-col-head cinema-fold-toggle" data-fold="creatures" aria-expanded="true">
+              <span class="cinema-fold-title" id="cinema-creature-title">Yaratıklar</span>
+              <span class="cinema-fold-meta"><span id="cinema-creature-count">0</span> <span class="cinema-fold-chevron" aria-hidden="true">▾</span></span>
+            </button>
+            <div class="cinema-fold-summary" id="cinema-creature-summary"></div>
+            <div class="cinema-fold-body">
+              <div class="chips cinema-asset-tabs" data-asset-kind="creature" role="tablist">
+                <button type="button" class="chip on" data-asset-tab="list" id="cinema-creature-tab-list">Bu film</button>
+                <button type="button" class="chip" data-asset-tab="library" id="cinema-creature-tab-library">Kütüphane</button>
+                <button type="button" class="chip" data-asset-tab="create" id="cinema-creature-tab-create">Oluştur</button>
+              </div>
+              <div class="cinema-asset-tab-panel" data-asset-kind="creature" data-asset-panel="list">
+                <p class="muted mode-hint" id="cinema-creature-hint">Ejderha, canavar, hayvan… Shot’ta adı yazınca görsel kilitlenir.</p>
+                <div id="cinema-creatures" class="cinema-cards"></div>
+                <button type="button" class="btn-secondary cinema-add-btn" id="btn-cinema-add-creature">Yaratık ekle+</button>
+              </div>
+              <div class="cinema-asset-tab-panel hidden" data-asset-kind="creature" data-asset-panel="library">
+                <p class="muted mode-hint" id="cinema-creature-lib-hint">Kalıcı yaratıklar — Filme ekle ile buraya çek.</p>
+                <div id="cinema-creature-library" class="cinema-library-list"></div>
+              </div>
+              <div class="cinema-asset-tab-panel hidden" data-asset-kind="creature" data-asset-panel="create">
+                <p class="muted mode-hint" id="cinema-creature-create-hint">Tam yaratık sheet (insan/maske yok). 3 panel: kafa · önden gövde · arkadan.</p>
+                <label class="cinema-field-label" id="cinema-creature-create-name-label">Yaratık adı</label>
+                <input type="text" id="cinema-creature-create-name" placeholder="Emberborn Dragon" />
+                <label class="cinema-field-label" id="cinema-creature-create-notes-label">Anatomi / görünüm</label>
+                <textarea id="cinema-creature-create-notes" rows="4" placeholder="full non-human dragon, four legs, wings, scales, glowing eyes — no human, no mask, no cosplay"></textarea>
+                <label class="cinema-field-label" id="cinema-creature-create-ref-label">Referans görsel (opsiyonel)</label>
+                <p class="muted mode-hint" id="cinema-creature-create-ref-hint">Varsa sheet bu yaratığa benzeyecek.</p>
+                <div class="cinema-sheet-ref-row">
+                  <label class="file-pick">
+                    <input type="file" id="cinema-creature-ref-file" class="file-pick-input" accept="image/*" />
+                    <span class="file-pick-btn" id="cinema-creature-ref-pick">Görsel seç</span>
+                    <span class="file-pick-name" id="cinema-creature-ref-name">Seçilmedi</span>
+                  </label>
+                  <button type="button" class="btn-secondary hidden" id="btn-cinema-creature-ref-clear">Kaldır</button>
+                </div>
+                <div id="cinema-creature-ref-preview" class="cinema-sheet-ref-preview hidden"></div>
+                <div class="row-btns cinema-create-actions">
+                  <button type="button" class="cta" id="btn-cinema-create-creature">Görsel oluştur</button>
+                  <button type="button" class="btn-secondary hidden" id="btn-cinema-save-creature-lib">Kütüphaneye kaydet</button>
+                </div>
+                <p class="muted" id="cinema-creature-create-status"></p>
+              </div>
+            </div>
           </section>
           <section class="cinema-stack" data-fold="locations">
             <button type="button" class="cinema-col-head cinema-fold-toggle" data-fold="locations" aria-expanded="true">
@@ -592,10 +733,44 @@
             </button>
             <div class="cinema-fold-summary" id="cinema-loc-summary"></div>
             <div class="cinema-fold-body">
-              <p class="muted mode-hint" id="cinema-loc-hint">Ad + görsel → shot’ta isim geçince mekan kilitlenir.</p>
-              <div id="cinema-locs" class="cinema-cards"></div>
+              <div class="chips cinema-asset-tabs" data-asset-kind="location" role="tablist">
+                <button type="button" class="chip on" data-asset-tab="list" id="cinema-loc-tab-list">Bu film</button>
+                <button type="button" class="chip" data-asset-tab="library" id="cinema-loc-tab-library">Kütüphane</button>
+                <button type="button" class="chip" data-asset-tab="create" id="cinema-loc-tab-create">Oluştur</button>
+              </div>
+              <div class="cinema-asset-tab-panel" data-asset-kind="location" data-asset-panel="list">
+                <p class="muted mode-hint" id="cinema-loc-hint">Bu filmdeki mekânlar. Shot’ta adı yazınca kilitlenir.</p>
+                <div id="cinema-locs" class="cinema-cards"></div>
+                <button type="button" class="btn-secondary cinema-add-btn" id="btn-cinema-add-loc">Mekan ekle+</button>
+              </div>
+              <div class="cinema-asset-tab-panel hidden" data-asset-kind="location" data-asset-panel="library">
+                <p class="muted mode-hint" id="cinema-loc-lib-hint">Kalıcı mekânlar — Filme ekle ile buraya çek.</p>
+                <div id="cinema-loc-library" class="cinema-library-list"></div>
+              </div>
+              <div class="cinema-asset-tab-panel hidden" data-asset-kind="location" data-asset-panel="create">
+                <p class="muted mode-hint" id="cinema-loc-create-hint">Ön ayar · isteğe bağlı mekan foto · son kare still · video silinir · otomatik kütüphaneye kaydolur. Tek kare: bütün mekan bir görselde.</p>
+                <label class="cinema-field-label" id="cinema-loc-create-name-label">Mekan adı</label>
+                <input type="text" id="cinema-loc-create-name" placeholder="Rooftop" />
+                <label class="cinema-field-label" id="cinema-loc-create-notes-label">Tanım</label>
+                <textarea id="cinema-loc-create-notes" rows="4" placeholder="Mimari, ışık, malzemeler, atmosfer…"></textarea>
+                <label class="cinema-field-label" id="cinema-loc-create-ref-label">Mekan referansı (opsiyonel)</label>
+                <p class="muted mode-hint" id="cinema-loc-create-ref-hint">Varsa sheet bu mekâna benzeyecek.</p>
+                <div class="cinema-sheet-ref-row">
+                  <label class="file-pick">
+                    <input type="file" id="cinema-loc-ref-file" class="file-pick-input" accept="image/*" />
+                    <span class="file-pick-btn" id="cinema-loc-ref-pick">Görsel seç</span>
+                    <span class="file-pick-name" id="cinema-loc-ref-name">Seçilmedi</span>
+                  </label>
+                  <button type="button" class="btn-secondary hidden" id="btn-cinema-loc-ref-clear">Kaldır</button>
+                </div>
+                <div id="cinema-loc-ref-preview" class="cinema-sheet-ref-preview hidden"></div>
+                <div class="row-btns cinema-create-actions">
+                  <button type="button" class="cta" id="btn-cinema-create-loc">Görsel oluştur</button>
+                  <button type="button" class="btn-secondary hidden" id="btn-cinema-save-loc-lib">Kütüphaneye kaydet</button>
+                </div>
+                <p class="muted" id="cinema-loc-create-status"></p>
+              </div>
             </div>
-            <button type="button" class="btn-secondary cinema-add-btn" id="btn-cinema-add-loc">Mekan ekle+</button>
           </section>
         </div>
         <section class="cinema-col cinema-script-col">
@@ -603,7 +778,8 @@
             <h3 id="cinema-script-title">Senaryo / shot listesi</h3>
             <button type="button" class="cta" id="btn-cinema-plan">Planla</button>
           </div>
-          <textarea id="cinema-shot-draft" rows="4" placeholder="Shot metnini yaz… örn. Ada walks into Rooftop at dusk, coat catching wind."></textarea>
+          <p class="cinema-draft-guide" id="cinema-draft-guide">Kim · nerede · ne yapıyor · kamera — örn. Ada · Rooftop · yavaş yürür · karşıdan orta plan</p>
+          <textarea id="cinema-shot-draft" rows="4" placeholder="Ada walks onto Rooftop at dusk, coat catching wind. Frontal medium shot, eye-level."></textarea>
           <div class="cinema-shot-add">
             <button type="button" class="btn-secondary" id="btn-cinema-add-t2v">+ Yeni video</button>
             <button type="button" class="btn-secondary" id="btn-cinema-add-cont">+ Continue</button>
@@ -616,6 +792,10 @@
           </details>
         </section>
       </div>
+      <details class="film-workspace-fold" id="film-workspace-fold">
+        <summary>İsteğe bağlı: bölüm düzeni ve çekime özel referans seçimi</summary>
+        <div id="film-workspace"></div>
+      </details>
       <section class="cinema-timeline" aria-label="Zaman çizelgesi">
         <div class="cinema-timeline-head">
           <div>
@@ -647,6 +827,8 @@
           <label><span>Karakter adı</span><input id="cinema-character-name" type="text" /></label>
           <label><span>Görünüm / tanım</span><textarea id="cinema-character-notes" rows="4"></textarea></label>
           <label><span>Ses</span><textarea id="cinema-character-voice" rows="2"></textarea></label>
+          <label><span>Ana kimlik (aynı yüz)</span><select id="cinema-character-identity"></select></label>
+          <label><span>Görünüm adı</span><input id="cinema-character-appearance" placeholder="Örn. Zırhlı" /></label>
           <label><span>Karakter LoRA</span><select id="cinema-character-lora"></select></label>
           <div class="row-btns">
             <button type="button" class="btn-secondary" id="btn-cinema-character-cancel">İptal</button>
@@ -780,7 +962,7 @@
           </label>
         </div>
         <label class="check"><input type="checkbox" id="notify-batch-done" checked /> <span id="notify-on-batch-label">Seri / kuyruk bitince bildir</span></label>
-        <label class="check"><input type="checkbox" id="notify-each-clip" /> <span id="notify-on-each-label">Her klip bitince bildir (30 shot = 30 bildirim)</span></label>
+        <label class="check"><input type="checkbox" id="notify-each-clip" /> <span id="notify-on-each-label">Her klip bitince video gönder (Telegram)</span></label>
         <label class="check"><input type="checkbox" id="notify-error" checked /> <span id="notify-on-error-label">Hata olunca bildir</span></label>
         <div class="batch-add-row">
           <button type="button" class="btn-secondary" id="btn-notify-save">Bildirim ayarlarını kaydet</button>
@@ -848,7 +1030,8 @@
     </div>
   </div>
 
-  <script src="/static/i18n.js?v=cinema78"></script>
-  <script src="/static/app.js?v=cinema78"></script>
+  <script src="/static/i18n.js?v=film120"></script>
+  <script src="/static/film-workspace.js?v=film5"></script>
+  <script src="/static/app.js?v=film120"></script>
 </body>
 </html>

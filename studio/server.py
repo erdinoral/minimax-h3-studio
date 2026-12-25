@@ -37,7 +37,7 @@ from lib.comfy import (
     enhance_ref_prompt,
     MULTISHOT_MAX_SHOTS,
 )
-from lib import h3_models
+from lib import h3_models, film_project
 from lib.loras import (
     LORAS_DIR,
     dest_for,
@@ -75,14 +75,20 @@ from lib.director import (
     score_h3_prompt,
     single_shot_user_prompt,
     skeleton_brief_from_text,
+    coerce_alternate_director_payload,
     system_prompt,
     ui_lang_addendum,
     normalize_ui_lang,
+    build_role_system,
     validate_brief,
     _clean_shot,
     force_continue_chain,
     expected_shot_count,
     MIN_H3_PROMPT_CHARS,
+    purpose_has,
+    normalize_purpose,
+    style_craft_line,
+    normalize_style,
 )
 from lib.frames import duration_to_length, extract_last_frame, resize_image, strip_audio
 from lib.music import (
@@ -97,7 +103,14 @@ from lib.music import (
     suggested_sections,
     update_meta,
 )
+from lib.lyrics_asr import transcribe_lyrics
+from lib.lrclib import fetch_lrclib_lyrics, resolve_track_meta
 from lib.llm import LlmRouter
+from lib.embedded_llm import (
+    min_chars_for_tier,
+    normalize_local_tier,
+    num_predict_for_tier,
+)
 from lib.notify import NotifyService
 from lib.ollama import OllamaClient
 from lib import slog
@@ -156,6 +169,20 @@ def _save_studio_settings(patch: dict[str, Any]) -> dict[str, Any]:
 
 def _adult_content_enabled() -> bool:
     return bool(_load_studio_settings().get("adult_content_enabled"))
+
+
+def _adult_llm_mode(*, purpose: Optional[str] = None, brief: Optional[dict] = None) -> bool:
+    """True when Studio +18 is on AND (adult purpose or uncensored local tier)."""
+    if not _adult_content_enabled():
+        return False
+    from lib.embedded_llm import is_adult_tier
+
+    if is_adult_tier(llm.local_tier()):
+        return True
+    pur = (purpose or "").strip().lower()
+    if brief and isinstance(brief, dict):
+        pur = pur or str(brief.get("purpose") or "").strip().lower()
+    return pur in ("adult", "18+", "nsfw", "mature")
 
 
 def _enforce_adult_policy(*, purpose: Optional[str] = None, lora_id: str = "", lora_name: str = "") -> None:
@@ -241,8 +268,11 @@ def _prompt_optimize_instruction(enabled: bool) -> str:
     return (
         "\n\nPROMPT OPTIMIZE: Rewrite and optimize raw scene text into production-ready "
         "MiniMax H3 SCENE prompts. Preserve names, identity, wardrobe, location, "
-        "camera, duration, dialogue tags, and audio intent. Return structured prompts, "
-        "not an explanation."
+        "SUBJECT MOTION / action verbs, camera, duration, dialogue tags, and audio intent. "
+        "If the draft has walking, ascending a throne, fighting, etc., keep that body motion — "
+        "never replace it with a static stand plus a camera pan. "
+        "Turkish 'tahtın başına geçmek' means ascend/take the throne, NOT stand at the head of the room. "
+        "Return structured prompts, not an explanation."
     )
 
 def _normalize_http_url(raw: str, default: str) -> str:
@@ -552,6 +582,7 @@ async def _rewrite_scene_text(
     *,
     enabled: bool,
     context: str = "",
+    adult_mode: bool = False,
 ) -> str:
     """LLM SCENE polish when prompt-optimize toggle is on (instruction-following, not LoRA)."""
     text = (raw or "").strip()
@@ -561,16 +592,37 @@ async def _rewrite_scene_text(
         model = await llm.resolve_model(None)
     except Exception:
         return text
+    from lib.director import ADULT_NSFW_ADDENDUM
+    from lib.embedded_llm import is_adult_tier
+
+    ctx = (context or "").strip()
+    adult = bool(adult_mode) or _adult_llm_mode()
+    if not adult and ctx:
+        low = ctx.lower()
+        if any(x in low for x in ("purpose=adult", "purpose:adult", "adult", "nsfw", "+18")):
+            adult = _adult_content_enabled()
+    if is_adult_tier(llm.local_tier()) and _adult_content_enabled():
+        adult = True
+
     sys = (
         "You are a MiniMax H3 prompt editor. Rewrite the user draft into ONE production-ready "
         "cinematic SCENE screenplay paragraph block in English. "
-        "Preserve character names, wardrobe, location, camera intent, duration cues, "
+        "Preserve character names, wardrobe, location, SUBJECT MOTION, camera intent, duration cues, "
         "<d>[Lang]…</d> dialogue tags, and silent/audio policy. "
+        "Subject action beats (walk, ascend throne, fight, turn) override atmosphere. "
+        "Never swap motion for a static stand + camera pan. "
+        "Turkish 'tahtın başına geçmek' = ascend/take the throne, NOT 'stand at the head of the room'. "
         "Do not explain. Output only the rewritten SCENE body."
         + _prompt_optimize_instruction(True)
     )
-    if context.strip():
-        sys += "\n\nCONTEXT:\n" + context.strip()[:2000]
+    if adult:
+        sys += "\n\n" + ADULT_NSFW_ADDENDUM
+        sys += (
+            "\nPROMPT OPTIMIZE (+18): Keep explicit nudity/sex acts the user wrote; "
+            "expand into cinematic body/camera detail. Do not sanitize or refuse."
+        )
+    if ctx:
+        sys += "\n\nCONTEXT:\n" + ctx[:2000]
     try:
         out = await llm.chat(
             model,
@@ -585,9 +637,19 @@ async def _rewrite_scene_text(
         )
         cleaned = (out or "").strip()
         if cleaned.startswith("```"):
-            cleaned = re.sub(r"^```(?:\w+)?\s*", "", cleaned)
-            cleaned = re.sub(r"\s*```$", "", cleaned).strip()
-        return cleaned if len(cleaned) >= 40 else text
+            cleaned = cleaned.strip("`")
+            if cleaned.lower().startswith("english"):
+                cleaned = cleaned[7:].lstrip()
+            if cleaned.lower().startswith("text"):
+                cleaned = cleaned[4:].lstrip()
+        # Strip markdown fences more carefully
+        if "```" in (out or ""):
+            import re as _re
+
+            m = _re.search(r"```(?:\w+)?\s*([\s\S]*?)```", out or "")
+            if m:
+                cleaned = m.group(1).strip()
+        return cleaned or text
     except Exception as e:
         slog.warn("prompt rewrite skipped", err=e)
         return text
@@ -853,6 +915,11 @@ def _archive_job_to_gallery(job: dict) -> None:
         "cinema_batch": job.get("cinema_batch"),
         "score_id": job.get("score_id"),
         "purpose": job.get("purpose"),
+        "steps": job.get("steps"),
+        "shot_count": job.get("shot_count"),
+        "silent_audio": job.get("silent_audio"),
+        "sampler": job.get("sampler"),
+        "scheduler": job.get("scheduler"),
         "created_at": job.get("created_at"),
         "started_at": job.get("started_at"),
         "done_at": done_at,
@@ -1042,6 +1109,8 @@ class GenerateBody(BaseModel):
     lora_name: Optional[str] = None
     lora_strength: Optional[float] = None
     sage_attention: Optional[str] = "auto"
+    # Sheet create: do not pull existing cinema card stills into Ref2VA (stale/missing files).
+    skip_cinema_assets: bool = False
 
     @field_validator("seed", "steps", mode="before")
     @classmethod
@@ -1099,6 +1168,7 @@ class BatchBody(BaseModel):
 
 
 class CinemaProduceBody(BaseModel):
+    film_id: Optional[str] = None
     shots: Optional[list[Any]] = None
     script: Optional[str] = None
     shot_modes: Optional[list[str]] = None
@@ -1261,6 +1331,10 @@ async def _brief_from_director_text(
             brief_src = parsed
         elif isinstance(parsed.get("shotOutline"), list):
             brief_src = parsed
+        else:
+            alt = coerce_alternate_director_payload(parsed, raw_text=content)
+            if alt:
+                brief_src = alt
     if not isinstance(brief_src, dict) or (
         not (brief_src.get("shots") or [])
         and not brief_src.get("expectedShotCount")
@@ -1276,10 +1350,7 @@ async def _brief_from_director_text(
         brief_src["purpose"] = sess["purpose"]
     if sess.get("visual_style"):
         brief_src["visualStyle"] = sess["visual_style"]
-    if sess.get("silent_audio") or (brief_src.get("purpose") or "").lower() in (
-        "music_video",
-        "music-video",
-    ):
+    if sess.get("silent_audio") or purpose_has(brief_src.get("purpose"), "music_video"):
         brief_src["silentAudio"] = True
     brief = _apply_session_timing(validate_brief(brief_src), sess)
     brief = merge_session_directives(brief, sess)
@@ -1350,12 +1421,16 @@ def _apply_session_timing(brief: dict, sess: Optional[dict] = None) -> dict:
     return validate_brief(brief)
 
 
-def _emit_director_status(text: str) -> None:
+def _emit_director_status(text: str, **extra: Any) -> None:
     progress = _director_progress.get()
     if not progress:
         return
     try:
-        progress({"type": "status", "text": text})
+        ev: dict[str, Any] = {"type": "status", "text": text}
+        for k, v in extra.items():
+            if v is not None:
+                ev[k] = v
+        progress(ev)
     except Exception:
         pass
 
@@ -1370,13 +1445,19 @@ async def _generate_shot_outline(brief: dict, model: str) -> dict:
     if len(existing) >= need:
         brief["shotOutline"] = existing[:need]
         return brief
-    _emit_director_status(f"FAZ A — {need} shot başlığı yazılıyor…")
+    _emit_director_status(f"FAZ A — {need} shot başlığı yazılıyor…", phase="outline", current=0, total=need)
+    local = bool(brief.get("_localLlm")) or llm.provider() in ("ollama", "embedded")
+    tier = normalize_local_tier(brief.get("_localTier") or llm.local_tier()) if local else None
+    # After song analysis, outline fill is Director craft
+    sys_a = build_role_system(
+        "director",
+        local=local,
+        local_tier=tier,
+        adult_mode=_adult_llm_mode(brief=brief),
+        extra="FAZ A only: return shotOutline JSON. No h3Prompt. No chat.",
+    )
     messages = [
-        {
-            "role": "system",
-            "content": system_prompt()
-            + "\n\nFAZ A only: return shotOutline JSON. No h3Prompt. No chat.",
-        },
+        {"role": "system", "content": sys_a},
         {"role": "user", "content": outline_generation_user_prompt(brief)},
     ]
     try:
@@ -1425,6 +1506,9 @@ async def _write_one_shot_from_outline(
     silent = bool(brief.get("silentAudio"))
     progress = _director_progress.get()
     feedback = ""
+    local = bool(brief.get("_localLlm")) or llm.provider() in ("ollama", "embedded")
+    tier = normalize_local_tier(brief.get("_localTier") or llm.local_tier())
+    need_chars = min_chars_for_tier(tier) if local else MIN_H3_PROMPT_CHARS
     # 2 attempts max — with Gemini thinking off this is enough; 3× hung streams = UI freeze
     for attempt in range(2):
         user = single_shot_user_prompt(
@@ -1438,21 +1522,27 @@ async def _write_one_shot_from_outline(
             user += (
                 f"\n\nPREVIOUS DRAFT FAILED QA: {feedback}. "
                 "Rewrite as a FULL English cinematic SCENE screenplay "
-                f"(≥{MIN_H3_PROMPT_CHARS} chars, 8+ short paragraphs). "
+                f"(≥{need_chars} chars, 8+ short paragraphs). "
                 "NO template lines like 'Across 0–5s', 'picture mood only', "
                 "'body systems activate', or Turkish outside <d> tags. "
                 "Describe concrete scales, scales/claws/wings/eyes, location, light, "
                 "micro-actions and camera — not wardrobe boilerplate for creatures."
             )
+        sys_faz = build_role_system(
+            "director",
+            local=local,
+            local_tier=tier if local else None,
+            adult_mode=_adult_llm_mode(brief=brief),
+            extra=(
+                "FAZ B: write exactly ONE shot JSON. No chat. "
+                f"h3Prompt ≥{need_chars} chars, English SCENE only. "
+                "Never use filler templates. You are the Director finishing SCENE craft."
+            ),
+        )
         messages = [
             {
                 "role": "system",
-                "content": (
-                    system_prompt()
-                    + "\n\nFAZ B: write exactly ONE shot JSON. No chat. "
-                    f"h3Prompt ≥{MIN_H3_PROMPT_CHARS} chars, English SCENE only. "
-                    "Never use filler templates."
-                ),
+                "content": sys_faz,
             },
             {"role": "user", "content": user},
         ]
@@ -1465,10 +1555,10 @@ async def _write_one_shot_from_outline(
                     format_json=True,
                     think=False,
                     retries=1,
-                    num_predict=4096,
+                    num_predict=num_predict_for_tier(tier) if local else 4096,
                     on_progress=progress,
                 ),
-                timeout=70.0,
+                timeout=90.0 if local else 70.0,
             )
         except asyncio.TimeoutError:
             print(f"shot {index + 1} write timeout attempt={attempt + 1}", flush=True)
@@ -1503,7 +1593,7 @@ async def _write_one_shot_from_outline(
             continue
         # Re-apply without thin rebuild overwriting a good LLM body
         body = str(cleaned.get("h3Prompt") or "")
-        if is_thin_template_prompt(body) or len(body) < MIN_H3_PROMPT_CHARS:
+        if is_thin_template_prompt(body) or len(body) < need_chars:
             # Keep raw LLM body if _clean_shot/build_rich degraded it
             raw_body = str(raw_shot.get("h3Prompt") or "")
             if len(raw_body) >= len(body):
@@ -1520,6 +1610,7 @@ async def _write_one_shot_from_outline(
             index=index,
             silent=silent,
             shot=cleaned,
+            min_chars=need_chars if local else None,
         )
         if score["ok"]:
             cleaned["_placeholder"] = False
@@ -1548,6 +1639,16 @@ async def _expand_brief_shots(brief: dict, model: str) -> dict:
     if not need:
         return ensure_shot_count_sync(brief)
 
+    local = bool(brief.get("_localLlm")) or llm.provider() in ("ollama", "embedded")
+    # Local tiers: softer SCENE gate so light/mid models can finish offline
+    local_tier = normalize_local_tier(
+        brief.get("_localTier") or llm.local_tier()
+    )
+    min_chars = min_chars_for_tier(local_tier) if local else None
+    if local:
+        brief["_localTier"] = local_tier
+        brief["_localLlm"] = True
+
     # Keep strong existing shots; rewrite only missing/thin slots
     strong: list[Optional[dict]] = [None] * int(need)
     for i, s in enumerate(shots[: int(need)]):
@@ -1559,6 +1660,7 @@ async def _expand_brief_shots(brief: dict, model: str) -> dict:
             index=i,
             silent=bool(brief.get("silentAudio")),
             shot=s,
+            min_chars=min_chars,
         )
         if sc["ok"]:
             strong[i] = s
@@ -1583,8 +1685,10 @@ async def _expand_brief_shots(brief: dict, model: str) -> dict:
 
     final: list[dict] = []
     failed = 0
-    # Hard wall so chat never hangs forever (12 shots × retries was unbounded)
-    deadline = time.monotonic() + max(90.0, min(360.0, float(need) * 25.0))
+    # Local LLM is slower but no API rate limit — allow longer wall clock
+    per = 45.0 if local else 25.0
+    cap = 900.0 if local else 360.0
+    deadline = time.monotonic() + max(120.0, min(cap, float(need) * per))
     for i in range(int(need)):
         if strong[i] is not None:
             final.append(strong[i])  # type: ignore[arg-type]
@@ -1595,7 +1699,10 @@ async def _expand_brief_shots(brief: dict, model: str) -> dict:
                 flush=True,
             )
             _emit_director_status(
-                f"FAZ B süre doldu — kalan shot’lar placeholder ({i + 1}/{need})"
+                f"FAZ B süre doldu — kalan shot’lar placeholder ({i + 1}/{need})",
+                phase="expand",
+                current=i + 1,
+                total=int(need),
             )
             for j in range(i, int(need)):
                 if strong[j] is not None:
@@ -1616,7 +1723,10 @@ async def _expand_brief_shots(brief: dict, model: str) -> dict:
             "camera": camera_for_outline_index(i, directives=directives),
         }
         _emit_director_status(
-            f"FAZ B — shot {i + 1}/{need} SCENE yazılıyor… ({row.get('title') or ''})"
+            f"FAZ B — shot {i + 1}/{need} SCENE yazılıyor… ({row.get('title') or ''})",
+            phase="expand",
+            current=i + 1,
+            total=int(need),
         )
         prev = final[-1] if final else None
         written = await _write_one_shot_from_outline(
@@ -1632,6 +1742,7 @@ async def _expand_brief_shots(brief: dict, model: str) -> dict:
             index=i,
             silent=bool(brief.get("silentAudio")),
             shot=written,
+            min_chars=min_chars,
         )["ok"]:
             final.append(written)
         else:
@@ -1966,16 +2077,16 @@ async def get_job(job_id: str):
 
 
 async def _free_llm_for_production() -> list[str]:
-    """Unload local Ollama models so VRAM is free for Comfy/H3 (cloud LLM = no-op)."""
+    """Unload local LLM (Ollama / gömülü GGUF) so VRAM is free for Comfy/H3."""
     global _last_llm_free_at
-    if llm.provider() != "ollama":
+    if llm.provider() not in ("ollama", "embedded"):
         return []
     # Avoid unloading on every continue clip in a batch (wastes 10–30s each)
     if time.time() - _last_llm_free_at < 120:
         return []
     try:
         freed = await llm.unload_for_production()
-        if _director_model and _director_model not in freed:
+        if llm.provider() == "ollama" and _director_model and _director_model not in freed:
             try:
                 await ollama.unload(_director_model)
                 freed.append(_director_model)
@@ -1983,10 +2094,10 @@ async def _free_llm_for_production() -> list[str]:
                 pass
         _last_llm_free_at = time.time()
         if freed:
-            slog.info("ollama unloaded for production", models=freed)
+            slog.info("local llm unloaded for production", models=freed, provider=llm.provider())
         return freed
     except Exception as e:
-        slog.warn("ollama unload skip", err=e)
+        slog.warn("local llm unload skip", err=e)
         return []
 
 
@@ -2128,8 +2239,10 @@ async def generate(body: GenerateBody):
     # I2V / FL2VA (first/last frame) stay on those graphs; otherwise named
     # cinema assets become Ref2VA pictures when the prompt mentions them.
     # Continue must stay last-frame I2V — character names must not steal Ref2VA.
+    # Sheet create must not inherit old card stills (often missing from Comfy input).
     skip_cinema_images = (
-        (bool(first_frame or last_frame) and mode == "t2v")
+        bool(getattr(body, "skip_cinema_assets", False))
+        or (bool(first_frame or last_frame) and mode == "t2v")
         or mode in ("continue", "face_continue")
     )
     if cinema_bound["hits"] and not skip_cinema_images:
@@ -2141,6 +2254,16 @@ async def generate(body: GenerateBody):
                 else "ref"
             )
             continue_from = None
+    elif skip_cinema_images and getattr(body, "skip_cinema_assets", False):
+        # Keep caller refs only; still allow LoRA from bind if present
+        cinema_bound = {
+            **cinema_bound,
+            "ref_images": list(ref_images or []),
+            "prompt": body.prompt,
+            "hits": [],
+            "has_character": False,
+            "has_location": False,
+        }
 
     ref_role = None
     if mode == "face":
@@ -2245,6 +2368,10 @@ async def generate(body: GenerateBody):
 
 @app.post("/api/batch")
 async def batch(body: BatchBody):
+    return await _batch(body)
+
+
+async def _batch(body: BatchBody, prepared=None):
     if body.duration not in ALLOWED_DURATIONS:
         raise HTTPException(400, f"duration must be one of {ALLOWED_DURATIONS}")
     if str(body.quality) not in QUALITY_SHORT_EDGE:
@@ -2333,33 +2460,60 @@ async def batch(body: BatchBody):
                 cont_from = None
                 # First shot with face lock → Ref2VA face; else plain t2v
                 mode = "face" if face_refs else "t2v"
-            bound = cinema.bind_prompt(
-                text,
-                existing_refs=list(face_refs) if face_refs else [],
-                lora_id=getattr(body, "lora_id", None) or "",
-            )
-            shot_text = bound["prompt"] if bound.get("hits") else text
-            if mode in ("continue", "face_continue"):
-                # Prefer locked face stills; also absorb newly bound character portraits
-                shot_refs = list(face_refs) if face_refs else []
-                if body.face_lock and bound.get("has_character"):
-                    extra = [str(x) for x in (bound.get("ref_images") or []) if x]
-                    if extra:
-                        face_refs = list(dict.fromkeys([*face_refs, *extra]))[:9]
-                        shot_refs = list(face_refs)
-                if face_refs:
-                    mode = "face_continue"
+            if prepared is not None:
+                bound = prepared[i]
+                shot_text = bound["prompt"]
+                shot_refs = list(bound.get("ref_images") or [])
+                # Ref2VA has nine slots; reserve one for the previous frame.
+                if cont_from and len(shot_refs) <= 8:
+                    mode = "face_continue" if shot_refs else "continue"
+                else:
+                    cont_from = None
+                    mode = "ref" if shot_refs else "t2v"
+                if bound.get("first_frame_name"):
+                    cont_from = None
+                    mode = "face_continue" if shot_refs else "t2v"
             else:
-                shot_refs = bound["ref_images"] or (list(face_refs) if face_refs else [])
-            if bound.get("hits") and shot_refs and mode == "t2v":
-                mode = (
-                    "face"
-                    if bound["has_character"] and not bound["has_location"]
-                    else "ref"
+                bound = cinema.bind_prompt(
+                    text,
+                    existing_refs=list(face_refs) if face_refs else [],
+                    lora_id=getattr(body, "lora_id", None) or "",
                 )
-            # Accumulate character/face stills so later continues stay face_continue
-            if body.face_lock and shot_refs:
-                face_refs = list(dict.fromkeys([*face_refs, *shot_refs]))[:9]
+                shot_text = bound["prompt"] if bound.get("hits") else text
+                # Only character portraits belong in face_lock / face_continue.
+                # Location + creature stills must NEVER accumulate into face_refs —
+                # that was breaking shot-to-shot continuity (refs fighting last frame).
+                shot_portraits = cinema.bound_character_portraits(text)
+                if mode in ("continue", "face_continue"):
+                    if body.face_lock and shot_portraits:
+                        face_refs = list(dict.fromkeys([*face_refs, *shot_portraits]))[:9]
+                        # Lean refs: characters named in THIS shot (last frame carries the rest)
+                        shot_refs = shot_portraits[:3]
+                        mode = "face_continue"
+                    else:
+                        # Cutaway / creature-only / no cast still → pure last-frame continue
+                        shot_refs = []
+                        mode = "continue"
+                else:
+                    if body.face_lock and shot_portraits:
+                        face_refs = list(dict.fromkeys([*face_refs, *shot_portraits]))[:9]
+                    # This shot's visual refs may include place/creature; do not fold them into face_refs
+                    bound_files = [str(x) for x in (bound.get("ref_images") or []) if x]
+                    if bound_files:
+                        shot_refs = list(
+                            dict.fromkeys([*(shot_portraits if body.face_lock else []), *bound_files])
+                        )[:9]
+                    else:
+                        shot_refs = list(shot_portraits) if (body.face_lock and shot_portraits) else []
+                    if bound.get("hits") and shot_refs and mode == "t2v":
+                        # Character-only → face lock. Place/creature present → soft ref (not face).
+                        mode = (
+                            "face"
+                            if bound.get("has_character")
+                            and not bound.get("has_location")
+                            and not bound.get("has_creature")
+                            else "ref"
+                        )
             lora_src, graph = _lora_src_for_shot(body, bound, mode)
             shot_steps, shot_sampler, shot_scheduler = _with_lora_preset(
                 lora_src, base_steps, base_sampler, base_scheduler, graph=graph
@@ -2379,9 +2533,18 @@ async def batch(body: BatchBody):
                 "scheduler": shot_scheduler,
                 "progress_label": "sırada",
                 "continue_from": cont_from,
-                "first_frame_name": None,
+                "first_frame_name": bound.get("first_frame_name") if prepared is not None else None,
                 "ref_images": shot_refs,
-                "ref_image_size": "max" if shot_refs else None,
+                "ref_image_size": (
+                    None
+                    if not shot_refs
+                    else (
+                        "match"
+                        if bound.get("has_location")
+                        or mode == "ref"
+                        else "max"
+                    )
+                ),
                 "ref_role": (
                     "face"
                     if mode in ("face", "face_continue")
@@ -2922,7 +3085,7 @@ def _brief_from_cinema_board(
         style = "realistic"
     silent = bool(
         (lib.get("audio") or {}).get("mode") == "silent"
-        or purpose in ("music_video", "music-video")
+        or purpose_has(purpose, "music_video")
     )
     ll = (
         logline
@@ -3245,6 +3408,77 @@ async def cinema_del_character(asset_id: str):
     return {"ok": True, "id": asset_id}
 
 
+@app.post("/api/cinema/creature")
+async def cinema_add_creature(body: dict[str, Any]):
+    return cinema.upsert_asset("creature", body or {})
+
+
+@app.patch("/api/cinema/creature/{asset_id}")
+async def cinema_patch_creature(asset_id: str, body: dict[str, Any]):
+    updated = cinema.update_asset("creature", asset_id, body or {})
+    if not updated:
+        raise HTTPException(404, "yaratık yok")
+    return updated
+
+
+@app.delete("/api/cinema/creature/{asset_id}")
+async def cinema_del_creature(asset_id: str):
+    data = cinema.load()
+    found = next((x for x in (data.get("creatures") or []) if str(x.get("id") or "") == str(asset_id)), None)
+    name = str((found or {}).get("name") or "").strip()
+    if not cinema.delete_asset("creature", asset_id):
+        raise HTTPException(404, "yaratık yok")
+    _remember_removed_asset("creature", name, asset_id)
+    return {"ok": True, "id": asset_id}
+
+
+@app.get("/api/cinema/library")
+async def cinema_library_get(kind: Optional[str] = None):
+    """Global character/location/creature library (persists across films)."""
+    k = (kind or "").strip().lower()
+    if k in ("character", "location", "creature"):
+        return {"ok": True, **cinema.list_library(k)}
+    return {"ok": True, **cinema.list_library()}
+
+
+class CinemaLibrarySaveBody(BaseModel):
+    kind: str = "character"
+    asset_id: str = Field(..., min_length=1)
+
+
+class CinemaLibraryPullBody(BaseModel):
+    kind: str = "character"
+    library_id: str = Field(..., min_length=1)
+
+
+@app.post("/api/cinema/library/save")
+async def cinema_library_save(body: CinemaLibrarySaveBody):
+    kind, _ = cinema.asset_kind_key(body.kind)
+    try:
+        saved = cinema.save_film_asset_to_library(kind, body.asset_id)
+    except ValueError as e:
+        raise HTTPException(404, str(e)) from e
+    return {"ok": True, "asset": saved, "kind": kind, "library": cinema.list_library(kind)}
+
+
+@app.post("/api/cinema/library/pull")
+async def cinema_library_pull(body: CinemaLibraryPullBody):
+    kind, _ = cinema.asset_kind_key(body.kind)
+    try:
+        asset = cinema.pull_library_to_film(kind, body.library_id)
+    except ValueError as e:
+        raise HTTPException(404, str(e)) from e
+    return {"ok": True, "asset": asset, "kind": kind, "cinema": cinema.load()}
+
+
+@app.delete("/api/cinema/library/{kind}/{asset_id}")
+async def cinema_library_delete(kind: str, asset_id: str):
+    k, _ = cinema.asset_kind_key(kind)
+    if not cinema.delete_library_asset(k, asset_id):
+        raise HTTPException(404, "kütüphanede yok")
+    return {"ok": True, "id": asset_id, "kind": k}
+
+
 @app.post("/api/cinema/location")
 async def cinema_add_location(body: dict[str, Any]):
     return cinema.upsert_asset("location", body or {})
@@ -3468,6 +3702,8 @@ async def _queue_cinema_seamless(
         )
         texts.append(bound["prompt"] if bound.get("hits") else text)
         bound_hits.append(bound)
+    # Multishot re-samples audio each --- block; lock one diegetic bed across shots.
+    texts = cinema.apply_seamless_audio_continuity(texts, silent=silent)
     merged_hits = {"hits": []}
     for b in bound_hits:
         merged_hits["hits"].extend(b.get("hits") or [])
@@ -3560,6 +3796,35 @@ def _brief_to_cinema_shots(shots: list[dict]) -> list[dict[str, Any]]:
     return out
 
 
+@app.post("/api/cinema/shots/{shot_id}/approve")
+async def cinema_approve_shot(shot_id: str, body: dict):
+    lib = cinema.load()
+    if body.get("film_id") != lib.get("film_id"):
+        raise HTTPException(409, "Aktif film değişti.")
+    shot = next((s for s in lib.get("shots", []) if s.get("id") == shot_id), None)
+    job = _clip_record(str(body.get("job_id") or ""))
+    if not shot or not job or job.get("status") != "done" or job.get("shot_id") != shot_id:
+        raise HTTPException(400, "Bu çekime ait tamamlanmış bir sonuç seçin.")
+    if job.get("shot_signature") != film_project.signature(shot):
+        raise HTTPException(409, "Çekimin aksiyonu veya referansları bu sonuçtan sonra değişmiş. Yeni bir alternatif üretin.")
+    shot["selected_job"] = job["id"]
+    shot["approved_signature"] = job["shot_signature"]
+    shot["review"] = "approved"
+    cinema.save(lib)
+    return shot
+
+
+@app.post("/api/cinema/outline-preview")
+async def cinema_outline_preview(body: dict):
+    text = str(body.get("text") or "")
+    if len(text) > 1_000_000:
+        raise HTTPException(400, "Dosya çok büyük (en fazla 1 MB metin).")
+    try:
+        return film_project.parse_markdown(text)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
 @app.post("/api/cinema/produce")
 async def cinema_produce(body: CinemaProduceBody):
     """Queue cinema shots; each shot is New Video (t2v) or Continue (last-frame)."""
@@ -3573,7 +3838,9 @@ async def cinema_produce(body: CinemaProduceBody):
         lib["setup"] = cinema._clean_setup(body.setup)
     audio = cinema._clean_audio(body.audio if body.audio is not None else lib.get("audio"))
     lib["audio"] = audio
-    lib["shots"] = parsed
+    if body.film_id and body.film_id != lib.get("film_id"):
+        raise HTTPException(409, "Aktif film değişti. Sayfayı yenileyin.")
+    all_shots = lib.get("shots") or []
     lib["script"] = "\n\n---\n\n".join(s["text"] for s in parsed)
     lib["duration"] = body.duration
     lib["quality"] = normalize_quality(body.quality)
@@ -3597,32 +3864,43 @@ async def cinema_produce(body: CinemaProduceBody):
     cinema_batch = str(uuid.uuid4())[:8]
     lib["audio"] = audio
     cinema.save(lib)
+    shot_texts = [str(s.get("text") or "").strip() for s in parsed]
+    allow_dialogue = (not silent) and cinema.prompts_have_dialogue(shot_texts)
     head = "\n\n".join(
         x
         for x in (
             look,
-            "" if silent else cinema.film_audio_preamble(audio),
-            "" if silent else cinema.cast_voice_bible(lib),
+            "" if silent else cinema.film_audio_preamble(audio, allow_dialogue=allow_dialogue),
+            "" if silent or not allow_dialogue or any("bindings" in s for s in parsed) else cinema.cast_voice_bible(lib),
         )
         if x
     )
     # Cutaway / no cast overlap with previous shot → t2v (avoid wrong last-frame drift)
     parsed = cinema.apply_reentry_modes(parsed, lib)
-    lib["shots"] = parsed
     cinema.save(lib)
     prompts = [cinema.apply_look(s["text"], head) for s in parsed]
     modes = [s["mode"] for s in parsed]
-    # Face-lock refs: only character portraits named in the shots.
-    # Location plates must not kill Multishot — they are not face lock.
+    prepared = [cinema.bind_prompt(p, lib=lib, shot=s) for p, s in zip(prompts, parsed)]
+    errors = [f"Çekim {i + 1}: {e}" for i, b in enumerate(prepared) for e in b.get("errors", [])]
+    if errors:
+        raise HTTPException(400, "\n".join(errors))
+    # All cinema refs are shot-local, including legacy name-based projects.
+    explicit = any("bindings" in s for s in parsed)
+
+    # Face-lock refs for the batch body: only used when shots lack explicit bindings.
+    # With bindings, prepared[].ref_images is the sole source — never accumulate film-wide faces.
     cast_refs: list[str] = []
-    for p in prompts:
-        for f in cinema.bound_character_portraits(p, lib):
-            if f not in cast_refs:
-                cast_refs.append(f)
-    cast_refs = cast_refs[:9]
-    still_lock = bool(cast_refs)
+    if not explicit:
+        for p in prompts:
+            for f in cinema.bound_character_portraits(p, lib):
+                if f not in cast_refs:
+                    cast_refs.append(f)
+        cast_refs = cast_refs[:9]
+    still_lock = bool(cast_refs) or (
+        explicit and any(b.get("has_character") for b in prepared)
+    )
     want_seamless = bool(body.seamless)
-    if want_seamless and still_lock:
+    if want_seamless and (still_lock or explicit):
         want_seamless = False
     if want_seamless:
         queued = await _queue_cinema_seamless(
@@ -3637,7 +3915,7 @@ async def cinema_produce(body: CinemaProduceBody):
         )
     else:
         chain_modes = modes
-        if body.seamless:
+        if body.seamless and not explicit:
             chain_modes = ["t2v"] + ["continue"] * max(0, len(prompts) - 1)
         bb = BatchBody(
             prompts=prompts,
@@ -3665,11 +3943,14 @@ async def cinema_produce(body: CinemaProduceBody):
             score_id=audio.get("score_id") or None,
             lane="director",
         )
-        queued = await batch(bb)
+        queued = await _batch(bb, prepared=prepared)
     for i, job in enumerate(queued.get("jobs") or []):
         if i < len(parsed):
             job["shot_id"] = parsed[i].get("id")
             job["shot_index"] = i + 1
+            job["film_id"] = lib.get("film_id")
+            job["shot_signature"] = film_project.signature(next((s for s in all_shots if s.get("id") == parsed[i].get("id")), parsed[i]))
+            job["reference_snapshot"] = parsed[i].get("bindings", [])
     if queued.get("jobs"):
         _save_jobs()
     audio["last_batch"] = cinema_batch
@@ -4054,7 +4335,10 @@ async def cinema_films_post(body: CinemaFilmBody):
         except FileNotFoundError:
             raise HTTPException(404, "film yok")
     if act == "delete":
-        return cinema.delete_film(body.id or "")
+        try:
+            return cinema.delete_film(body.id or "")
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
     raise HTTPException(400, "action: new | switch | delete")
 
 
@@ -4090,6 +4374,228 @@ class CinemaStillBody(BaseModel):
     job_id: str
     asset_id: str
     kind: str = "character"
+
+
+class CinemaSheetBody(BaseModel):
+    kind: str = "character"  # character | location
+    name: str = Field(..., min_length=1)
+    notes: str = ""
+    asset_id: Optional[str] = None
+    duration: int = 5
+    quality: str = "736"
+    steps: int = 18
+    aspect: str = "16:9"
+    style: Optional[str] = None
+    seed: int = -1
+    # Optional Comfy upload name(s) from /api/refs/upload
+    ref_image: Optional[str] = None
+    ref_images: Optional[list[str]] = None
+
+    @field_validator("ref_images", mode="before")
+    @classmethod
+    def _sheet_refs(cls, v: Any) -> Optional[list[str]]:
+        if v is None or v == "":
+            return None
+        if isinstance(v, str):
+            return [v] if v.strip() else None
+        if isinstance(v, list):
+            out = [str(x).strip() for x in v if str(x).strip()]
+            return out[:3] or None
+        return None
+
+
+async def _maybe_attach_sheet_still(job: dict) -> None:
+    """After a sheet generate job finishes, keep only the last-frame still; discard video."""
+    aid = str(job.get("sheet_asset_id") or "").strip()
+    if not aid:
+        return
+    kind = "location" if str(job.get("sheet_kind") or "") == "location" else (
+        "creature" if str(job.get("sheet_kind") or "") == "creature" else "character"
+    )
+    try:
+        if not job.get("last_frame_path"):
+            await _prepare_last_frame(job, upload=True)
+    except Exception as e:
+        slog.warn_job(job, "sheet last frame prep", err=e)
+        return
+    src = Path(job.get("last_frame_path") or "")
+    if not src.is_file():
+        slog.warn_job(job, "sheet still missing frame file")
+        return
+    lib = cinema.load()
+    _, key = cinema.asset_kind_key(kind)
+    found = next((x for x in lib.get(key) or [] if str(x.get("id")) == aid), None)
+    if not found:
+        slog.warn_job(job, "sheet asset missing", asset=aid[:8])
+        return
+    images = list(found.get("images") or [])
+    if len(images) >= cinema.MAX_ASSET_IMAGES:
+        slog.warn_job(job, "sheet asset image cap")
+        return
+    rid = str(uuid.uuid4())[:12]
+    dest = REFS / f"h3_sheet_{rid}.png"
+    REFS.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(src, dest)
+    try:
+        comfy_name = await comfy.upload_image(dest, dest.name)
+    except Exception as e:
+        slog.warn_job(job, "sheet still comfy upload", err=e)
+        return
+    images.insert(0, {"file": comfy_name, "url": f"/api/refs/{comfy_name}"})
+    found["images"] = images[: cinema.MAX_ASSET_IMAGES]
+    cinema.upsert_asset(kind, found)
+    # Persist into global library so film switches / empty saves don't lose the sheet
+    try:
+        lib_saved = cinema.save_film_asset_to_library(kind, aid)
+        job["library_id"] = lib_saved.get("id")
+        job["library_saved"] = True
+    except Exception as e:
+        slog.warn_job(job, "sheet library save", err=e)
+    job["sheet_still_url"] = f"/api/refs/{comfy_name}"
+    job["sheet_attached"] = True
+    # Ephemeral sheet: drop the video — only the still matters for refs
+    if job.get("sheet_ephemeral") is not False:
+        for key_path in ("local_path",):
+            p = Path(job.get(key_path) or "")
+            if p.is_file():
+                try:
+                    p.unlink()
+                except OSError as e:
+                    slog.warn_job(job, "sheet video unlink", err=e)
+        clip_fallback = CLIPS / f"{job.get('id')}.mp4"
+        if clip_fallback.is_file():
+            try:
+                clip_fallback.unlink()
+            except OSError:
+                pass
+        gal = GALLERY / f"{job.get('id')}.mp4"
+        if gal.is_file():
+            try:
+                gal.unlink()
+            except OSError:
+                pass
+        # Drop gallery entry if archived earlier
+        global _gallery
+        jid = str(job.get("id") or "")
+        if jid:
+            _gallery[:] = [g for g in _gallery if str(g.get("id")) != jid]
+            try:
+                _save_gallery()
+            except Exception:
+                pass
+        job["output"] = None
+        job["local_path"] = None
+        job["download_name"] = None
+        job["discarded_video"] = True
+        job["progress_label"] = "still hazır · video silindi"
+    _save_jobs()
+    slog.info_job(job, "sheet still attached", kind=kind, asset=aid[:8])
+
+
+@app.post("/api/cinema/generate-sheet")
+async def cinema_generate_sheet(body: CinemaSheetBody):
+    """Queue a silent H3 clip that renders a 3-panel character/location reference sheet."""
+    if not await comfy.healthy():
+        raise HTTPException(503, "ComfyUI kapalı")
+    kind_raw = str(body.kind or "character").lower()
+    kind, _ = cinema.asset_kind_key(kind_raw)
+    name = (body.name or "").strip()
+    if not name:
+        raise HTTPException(400, "ad gerekli")
+    notes = (body.notes or "").strip()
+    style_key = normalize_style(body.style) if body.style else "realistic"
+    # Prefer cinema setup style when caller omitted
+    if not body.style:
+        lib0 = cinema.load()
+        setup = lib0.get("setup") if isinstance(lib0.get("setup"), dict) else {}
+        style_key = normalize_style(setup.get("style") or "realistic")
+    style_line = style_craft_line(style_key)
+    refs: list[str] = []
+    if body.ref_images:
+        refs.extend(str(x) for x in body.ref_images if str(x).strip())
+    one = (body.ref_image or "").strip()
+    if one and one not in refs:
+        refs.insert(0, one)
+    refs = refs[:3]
+    has_ref = bool(refs)
+    if kind == "location":
+        prompt = cinema.build_location_sheet_prompt(
+            name, notes, style_line=style_line, has_place_ref=has_ref
+        )
+    else:
+        prompt = cinema.build_character_sheet_prompt(
+            name,
+            notes,
+            style_line=style_line,
+            has_face_ref=has_ref,
+            force_creature=(kind == "creature"),
+        )
+    asset_payload: dict[str, Any] = {
+        "name": name,
+        "notes": notes,
+    }
+    if body.asset_id:
+        asset_payload["id"] = body.asset_id
+    if has_ref:
+        asset_payload["source_ref"] = refs[0]
+    asset = cinema.upsert_asset(kind, asset_payload)
+    # Use caller's speed preset (Taslak/Orta/Yüksek); keep last frame, discard video
+    quality = normalize_quality(body.quality or "736")
+    steps = body.steps if body.steps and body.steps > 0 else 18
+    dur = int(body.duration) if body.duration and int(body.duration) > 0 else 5
+    dur = max(4, min(dur, 10))
+    gen_kwargs: dict[str, Any] = {
+        "prompt": prompt,
+        "duration": dur,
+        "aspect": body.aspect or "16:9",
+        "quality": quality,
+        "seed": body.seed if body.seed is not None else -1,
+        "steps": steps,
+        "silent_audio": True,
+        "purpose": "short_film",
+        "lane": "director",
+        "prompt_rewriter_enabled": False,
+    }
+    if has_ref:
+        if kind == "character":
+            gen_kwargs["mode"] = "face"
+            gen_kwargs["ref_images"] = refs
+            gen_kwargs["ref_image_size"] = "max"
+        else:
+            # location + creature: visual ref, not face-lock
+            gen_kwargs["mode"] = "ref"
+            gen_kwargs["ref_images"] = refs
+            gen_kwargs["ref_image_size"] = "match"
+        # Don't merge existing Garen/… card stills into this sheet job
+        gen_kwargs["skip_cinema_assets"] = True
+    else:
+        gen_kwargs["skip_cinema_assets"] = True
+    job = await generate(GenerateBody(**gen_kwargs))
+    jid = str(job.get("id") or "")
+    for j in _jobs:
+        if str(j.get("id")) == jid:
+            j["sheet_asset_id"] = asset.get("id")
+            j["sheet_kind"] = kind
+            j["sheet_name"] = name
+            j["sheet_ephemeral"] = True
+            j["sheet_has_ref"] = has_ref
+            j["frame_length"] = duration_to_length(dur)
+            j["duration"] = dur
+            j["lane"] = "director"
+            ref_bit = (
+                " +yüz" if has_ref and kind == "character" else (" +mekân" if has_ref else "")
+            )
+            j["progress_label"] = f"sheet{ref_bit} · {quality}p/{steps} → still"
+            job = j
+            break
+    _save_jobs()
+    return {
+        "job": job,
+        "asset": asset,
+        "prompt": prompt,
+        "kind": kind,
+        "ref_images": refs,
+    }
 
 
 @app.post("/api/cinema/still-from-clip")
@@ -4236,7 +4742,7 @@ async def storyboard(body: StoryboardBody):
 
 
 @app.get("/api/refs/{filename}")
-async def get_ref(filename: str):
+async def get_ref(filename: str, download: int = 0):
     name = Path(filename).name
     path = REFS / name
     if not path.exists():
@@ -4247,6 +4753,13 @@ async def get_ref(filename: str):
         media = "image/jpeg"
     elif low.endswith(".webp"):
         media = "image/webp"
+    if download:
+        return FileResponse(
+            path,
+            media_type=media,
+            filename=name,
+            content_disposition_type="attachment",
+        )
     return FileResponse(path, media_type=media)
 
 
@@ -4312,11 +4825,13 @@ class LlmSettingsBody(BaseModel):
     grok_api_key: Optional[str] = None
     claude_api_key: Optional[str] = None
     ollama_model: Optional[str] = None
+    embedded_model: Optional[str] = None
     openai_model: Optional[str] = None
     nvidia_model: Optional[str] = None
     gemini_model: Optional[str] = None
     grok_model: Optional[str] = None
     claude_model: Optional[str] = None
+    local_tier: Optional[str] = None
 
 
 @app.get("/api/production")
@@ -4381,6 +4896,43 @@ async def llm_settings_set(body: LlmSettingsBody):
         "detail": probe.get("detail"),
         "models": probe.get("models") or [],
         "default_model": _director_model,
+    }
+
+
+class PreferLocalBody(BaseModel):
+    prefer: str = "auto"  # auto | ollama | embedded
+    tier: Optional[str] = None  # light | mid | high | adult
+
+
+@app.post("/api/llm/prefer-local")
+async def llm_prefer_local(body: PreferLocalBody = PreferLocalBody()):
+    """One-click local LLM at a hardware tier — Director + song analysis."""
+    global _director_model
+    from lib.embedded_llm import is_adult_tier, normalize_local_tier
+
+    tier_req = normalize_local_tier(body.tier)
+    if is_adult_tier(tier_req) and not _adult_content_enabled():
+        raise HTTPException(
+            403,
+            "Sansürsüz +18 LLM için önce Ayarlar → +18 modunu aç.",
+        )
+    result = await llm.prefer_local(
+        prefer=body.prefer or "auto",
+        tier=tier_req,
+    )
+    if result.get("ok") and result.get("default_model"):
+        _director_model = result["default_model"]
+    slog.info(
+        "llm prefer-local",
+        ok=result.get("ok"),
+        provider=result.get("provider"),
+        tier=result.get("local_tier"),
+        model=result.get("default_model"),
+        detail=result.get("detail"),
+    )
+    return {
+        **llm.public_settings(),
+        **result,
     }
 
 
@@ -4881,7 +5433,7 @@ async def director_bible_generate(body: BibleGenerateBody):
         purpose=genre,
         visual_style=style,
         clip_duration=clip,
-        silent_audio=genre in ("music_video", "music-video"),
+        silent_audio=purpose_has(genre, "music_video"),
         ui_lang=(_sessions.get(body.session_id) or {}).get("ui_lang"),
     )
     # stash bible on session after chat
@@ -4980,7 +5532,8 @@ async def _director_chat_impl(body: DirectorChatBody):
             "gemini": "Gemini API key yok/geçersiz — aistudio.google.com/apikey",
             "grok": "Grok (xAI) API key yok/geçersiz — console.x.ai",
             "claude": "Claude API key yok/geçersiz — console.anthropic.com",
-            "ollama": "Ollama kapalı — `ollama serve` veya Ayarlar’dan bulut LLM seç.",
+            "ollama": "Ollama kapalı — `ollama serve` veya Ayarlar’dan Gömülü Qwen / bulut LLM seç.",
+            "embedded": "Gömülü LLM hazır değil — Pinokio Update/Install (llama-cpp-python) sonra Yönetmeni uygula.",
         }
         raise HTTPException(503, hints.get(prov, "Yönetmen LLM hazır değil — Ayarlar’ı kontrol et."))
     sid = body.session_id
@@ -5002,7 +5555,7 @@ async def _director_chat_impl(body: DirectorChatBody):
         sess["visual_style"] = body.visual_style
     if body.silent_audio is not None:
         sess["silent_audio"] = bool(body.silent_audio)
-    elif (sess.get("purpose") or "").lower() in ("music_video", "music-video"):
+    elif purpose_has(sess.get("purpose"), "music_video"):
         sess["silent_audio"] = True
     if body.clip_duration in ALLOWED_DURATIONS:
         sess["clip_duration"] = int(body.clip_duration)
@@ -5011,30 +5564,10 @@ async def _director_chat_impl(body: DirectorChatBody):
 
     user_msg = (body.message or "").strip()
     if user_msg:
-        # Inject selected project mode so the model keeps purpose/audio policy
-        purpose = sess.get("purpose")
-        style = sess.get("visual_style")
-        silent = bool(sess.get("silent_audio"))
-        prefix_bits = []
-        clip = sess.get("clip_duration")
-        if clip in ALLOWED_DURATIONS:
-            prefix_bits.append(
-                f"clipDurationSec={clip} (her shot TAM {clip}sn; 5sn'ye bölme; "
-                f"N=ceil(toplam/{clip}))"
-            )
-        if purpose:
-            prefix_bits.append(f"purpose={purpose}")
-        if style:
-            prefix_bits.append(f"visualStyle={style}")
-        if silent or (purpose or "").lower() in ("music_video", "music-video"):
-            prefix_bits.append(
-                "silentAudio=true (no dialogue/SFX/generated music — visuals only)"
-            )
-        if prefix_bits and not user_msg.startswith("[proje:"):
-            user_msg = f"[proje: {', '.join(prefix_bits)}]\n{user_msg}"
-        if sess.get("cinema_studio") and "[sinema stüdyosu]" not in user_msg.lower():
-            user_msg = "[sinema stüdyosu] " + user_msg
-        sess["messages"].append({"role": "user", "content": user_msg})
+        # Keep user chat clean — project locks go into the system prompt only.
+        # Never prepend [proje:] / [sinema stüdyosu] onto the user line (models copy them into h3Prompt).
+        user_clean = (body.message or "").strip()
+        sess["messages"].append({"role": "user", "content": user_clean})
         if isinstance(sess.get("brief"), dict):
             sess["brief"] = merge_session_directives(sess["brief"], sess)
 
@@ -5080,9 +5613,38 @@ async def _director_chat_impl(body: DirectorChatBody):
                 }
 
     # Ask model; empty answers are retried inside llm.chat, then local fallback
-    sys = system_prompt()
-    sys = (sys or "") + ui_lang_addendum(ui_lang)
-    sys = (sys or "") + _prompt_optimize_instruction(body.prompt_rewriter_enabled)
+    local_now = llm.provider() in ("ollama", "embedded")
+    sys = build_role_system(
+        "director",
+        ui_lang=ui_lang,
+        local=local_now,
+        local_tier=llm.local_tier() if local_now else None,
+        adult_mode=_adult_llm_mode(
+            purpose=sess.get("purpose"),
+            brief=sess.get("brief") if isinstance(sess.get("brief"), dict) else None,
+        ),
+        extra=_prompt_optimize_instruction(body.prompt_rewriter_enabled),
+    )
+    # Session project locks — system only (never in user chat / h3Prompt)
+    purpose = sess.get("purpose")
+    style = sess.get("visual_style")
+    silent = bool(sess.get("silent_audio"))
+    clip = sess.get("clip_duration")
+    lock_bits = []
+    if clip in ALLOWED_DURATIONS:
+        lock_bits.append(f"clipDurationSec={clip} (each shot exactly {clip}s)")
+    if purpose:
+        lock_bits.append(f"purpose={purpose}")
+    if style:
+        lock_bits.append(f"visualStyle={style}")
+    if silent or purpose_has(purpose, "music_video"):
+        lock_bits.append("silentAudio=true")
+    if lock_bits:
+        sys = (sys or "") + (
+            "\n\n## PROJECT LOCK (fill brief fields from these; "
+            "NEVER copy this block into h3Prompt, action, beat, or logline)\n"
+            + ", ".join(lock_bits)
+        )
     if plan_mode:
         sys = (sys or "") + "\n\n" + PLAN_MODE_ADDENDUM
         if ui_lang == "en":
@@ -5183,6 +5745,7 @@ async def _director_chat_impl(body: DirectorChatBody):
             or brief_cand.get("expectedShotCount")
             or brief_cand.get("characters")
             or brief_cand.get("shotOutline")
+            or brief_cand.get("h3Prompts")
             or parsed.get("ready") is True
             or str(parsed.get("phase") or "").lower() == "outline"
         ):
@@ -5191,12 +5754,18 @@ async def _director_chat_impl(body: DirectorChatBody):
             should_finalize = True
         elif str(parsed.get("phase") or "").lower() == "outline":
             should_finalize = True
+        elif isinstance(parsed.get("h3Prompts"), list) and parsed.get("h3Prompts"):
+            should_finalize = True
+        elif isinstance(parsed.get("h3Prompt"), str) and len(parsed.get("h3Prompt") or "") > 40:
+            should_finalize = True
     if not should_finalize and content and (
         (
             re.search(r'"shots"\s*:\s*\[', content)
             and re.search(r'"expectedShotCount"\s*:\s*\d+', content)
         )
         or re.search(r'"shotOutline"\s*:\s*\[', content)
+        or re.search(r'"h3Prompts"\s*:\s*\[', content)
+        or re.search(r'"h3Prompt"\s*:\s*"', content)
     ):
         should_finalize = True
 
@@ -5220,14 +5789,20 @@ async def _director_chat_impl(body: DirectorChatBody):
         if note not in (reply or ""):
             reply = ((reply or "").rstrip() + "\n\n" + note).strip()
     elif should_finalize:
-        if _looks_like_finished_plan(content) and (
-            not parsed
-            or not (
-                isinstance(parsed.get("brief"), dict)
-                and (parsed["brief"].get("shots") or [])
+        has_full_shots = bool(
+            parsed
+            and (
+                (
+                    isinstance(parsed.get("brief"), dict)
+                    and (parsed["brief"].get("shots") or [])
+                )
+                or (isinstance(parsed.get("shots"), list) and parsed.get("shots"))
+                or (isinstance(parsed.get("h3Prompts"), list) and parsed.get("h3Prompts"))
+                or (isinstance(parsed.get("prompts"), list) and parsed.get("prompts"))
+                or (isinstance(parsed.get("h3Prompt"), str) and len(parsed.get("h3Prompt") or "") > 40)
             )
-            and not (isinstance(parsed.get("shots"), list) and parsed.get("shots"))
-        ):
+        )
+        if _looks_like_finished_plan(content) and not has_full_shots:
             mid = (
                 "İskelet alındı — önce shot başlıkları, sonra her SCENE tek tek yazılıyor…"
             )
@@ -5265,11 +5840,30 @@ async def _director_chat_impl(body: DirectorChatBody):
             ready = True
             sess["brief"] = _scrub_brief_removed(brief, sess)
             sess["ready"] = True
-            if brief.get("purpose") == "music_video":
-                sess["purpose"] = "music_video"
+            if purpose_has(brief.get("purpose"), "music_video"):
+                sess["purpose"] = normalize_purpose(brief.get("purpose")) or brief.get("purpose")
                 sess["silent_audio"] = True
         elif parsed and parsed.get("reply"):
             reply = str(parsed["reply"])
+        elif parsed and (
+            parsed.get("ready") is True
+            or parsed.get("h3Prompts")
+            or parsed.get("h3Prompt")
+            or parsed.get("summary")
+        ):
+            # Model claimed ready but payload could not be coerced — don't dump raw JSON
+            reply = (
+                "Senaryo metni geldi ama shot listesine çevrilemedi. "
+                "Sohbete **üret** veya **tamam** yaz — son cevabı yeniden kilitleyeceğim. "
+                "Olmazsa Plan sekmesinden Brief üret / kısa bir shot iste."
+            )
+        elif content.strip().startswith("{") and (
+            '"h3Prompt"' in content or '"ready"' in content
+        ):
+            reply = (
+                "Model ham JSON döndü; sohbette göstermiyorum. "
+                "**üret** yazarak kilitlemeyi dene veya sahneyi bir cümleyle yeniden anlat."
+            )
 
     sess["messages"].append({"role": "assistant", "content": reply})
     sess["last_raw"] = content
@@ -5343,7 +5937,7 @@ async def director_recover(body: DirectorRecoverBody):
         brief_src["clipDurationSec"] = int(sess["clip_duration"])
     if sess.get("purpose"):
         brief_src["purpose"] = sess["purpose"]
-    if sess.get("silent_audio") or (brief_src.get("purpose") or "") == "music_video":
+    if sess.get("silent_audio") or purpose_has(brief_src.get("purpose"), "music_video"):
         brief_src["silentAudio"] = True
     brief = _apply_session_timing(validate_brief(brief_src), sess)
     model = sess.get("model") or _director_model or "qwen3:8b"
@@ -5382,9 +5976,9 @@ async def director_recover(body: DirectorRecoverBody):
     sess["brief"] = brief
     sess["ready"] = True
     sess["last_raw"] = raw
-    if brief.get("purpose") == "music_video":
+    if purpose_has(brief.get("purpose"), "music_video"):
         sess["silent_audio"] = True
-        sess["purpose"] = "music_video"
+        sess["purpose"] = normalize_purpose(brief.get("purpose")) or brief.get("purpose")
     n = len(brief["shots"])
     need = brief.get("expectedShotCount") or n
     reply = (
@@ -5481,10 +6075,7 @@ async def director_commit(body: DirectorCommitBody):
     if body.silent_audio is not None:
         brief["silentAudio"] = bool(body.silent_audio)
         sess["silent_audio"] = bool(body.silent_audio)
-    elif sess.get("silent_audio") or (brief.get("purpose") or "").lower() in (
-        "music_video",
-        "music-video",
-    ):
+    elif sess.get("silent_audio") or purpose_has(brief.get("purpose"), "music_video"):
         brief["silentAudio"] = True
     brief = ensure_shot_count_sync(validate_brief(brief))
     # ensure_shot_count_sync will respect brief["force_continue"]; use resulting shots directly
@@ -5613,6 +6204,7 @@ class MusicAnalyzeBody(BaseModel):
     visual_style: str = "realistic"
     model: Optional[str] = None
     expand: bool = True
+    typography: bool = False
 
 
 class MusicMuxBody(BaseModel):
@@ -5700,8 +6292,227 @@ async def music_delete(music_id: str):
     return {"ok": True, "id": music_id}
 
 
+class MusicTranscribeBody(BaseModel):
+    prefer: Optional[str] = None  # auto | lrclib | openai | gemini | local
+    track_name: Optional[str] = None
+    artist_name: Optional[str] = None
+    album_name: Optional[str] = None
+
+
+@app.post("/api/music/{music_id}/transcribe")
+async def music_transcribe(music_id: str, body: Optional[MusicTranscribeBody] = None):
+    """Extract lyrics: LRCLIB (LRCGET API) → OpenAI Whisper → Gemini → local Whisper."""
+    if not re.fullmatch(r"[0-9a-fA-F-]{36}", music_id):
+        raise HTTPException(400, "geçersiz şarkı kimliği")
+    try:
+        meta = load_meta(MUSIC, music_id)
+    except FileNotFoundError:
+        raise HTTPException(404, "şarkı yok — önce yükle")
+    audio = Path(meta.get("path") or "")
+    if not audio.exists():
+        raise HTTPException(404, "şarkı dosyası yok")
+    b = body or MusicTranscribeBody()
+    prefer = (b.prefer or "auto").strip().lower()
+    resolved = resolve_track_meta(
+        filename=str(meta.get("filename") or ""),
+        audio_path=audio,
+        track_name=(b.track_name or meta.get("trackName") or "").strip(),
+        artist_name=(b.artist_name or meta.get("artistName") or "").strip(),
+        album_name=(b.album_name or meta.get("albumName") or "").strip(),
+    )
+    duration = float(meta.get("durationSec") or 0)
+    errors: list[str] = []
+    result: Optional[dict[str, Any]] = None
+
+    try_lrclib = prefer in ("auto", "lrclib")
+    if try_lrclib and resolved["track_name"] and resolved["artist_name"]:
+        try:
+            result = await fetch_lrclib_lyrics(
+                track_name=resolved["track_name"],
+                artist_name=resolved["artist_name"],
+                duration_sec=duration or None,
+                album_name=resolved.get("album_name") or "",
+            )
+            if result.get("instrumental") and not (result.get("lyrics") or result.get("text")):
+                if prefer == "lrclib":
+                    raise HTTPException(422, "LRCLIB: enstrümantal (söz yok)")
+                result = None
+                errors.append("lrclib: instrumental")
+        except HTTPException:
+            raise
+        except Exception as e:
+            errors.append(f"lrclib: {e}")
+            if prefer == "lrclib":
+                raise HTTPException(502, str(e))
+            result = None
+    elif prefer == "lrclib":
+        raise HTTPException(
+            400,
+            "LRCLIB için şarkı adı + sanatçı yaz "
+            "(veya dosyayı 'Sanatçı - Şarkı.mp3' olarak adlandır)",
+        )
+
+    if result is None and prefer != "lrclib":
+        cfg = llm.load()
+        asr_prefer = prefer if prefer in ("openai", "gemini", "local") else "auto"
+        try:
+            result = await transcribe_lyrics(
+                audio,
+                openai_api_key=(cfg.get("openai_api_key") or "").strip(),
+                gemini_api_key=(cfg.get("gemini_api_key") or "").strip(),
+                prefer=asr_prefer,
+                max_sec=min(600.0, duration + 5 if duration else 600.0),
+            )
+        except Exception as e:
+            errors.append(f"asr: {e}")
+            raise HTTPException(
+                502,
+                str(e)
+                if not errors
+                else (str(e) + " · " + " · ".join(errors)),
+            )
+
+    if not result:
+        raise HTTPException(
+            502,
+            "Lyric çıkarılamadı — " + (" · ".join(errors) if errors else "sağlayıcı yok"),
+        )
+
+    text = (result.get("text") or "").strip()
+    srt = (result.get("srt") or "").strip()
+    lrc = (result.get("lrc") or "").strip()
+    stored = (result.get("lyrics") or "").strip()
+    if not stored:
+        if lrc:
+            stored = lrc
+        elif srt and "-->" in srt:
+            stored = srt
+        else:
+            stored = text
+    if not stored:
+        raise HTTPException(422, "Vokal / söz algılanamadı (enstrümantal olabilir)")
+
+    update_meta(
+        MUSIC,
+        music_id,
+        lyrics=stored,
+        lyricsPlain=text,
+        lyricsSrt=srt,
+        lyricsLrc=lrc,
+        lyricsProvider=result.get("provider") or "",
+        lyricsAt=time.time(),
+        trackName=result.get("trackName") or resolved.get("track_name") or "",
+        artistName=result.get("artistName") or resolved.get("artist_name") or "",
+        albumName=result.get("albumName") or resolved.get("album_name") or "",
+    )
+    slog.info(
+        "music lyrics transcribed",
+        id=music_id[:8],
+        provider=result.get("provider"),
+        chars=len(stored),
+    )
+    return {
+        "ok": True,
+        "music_id": music_id,
+        "provider": result.get("provider"),
+        "text": text,
+        "srt": srt,
+        "lrc": lrc,
+        "lyrics": stored,
+        "track_name": result.get("trackName") or resolved.get("track_name") or "",
+        "artist_name": result.get("artistName") or resolved.get("artist_name") or "",
+        "errors": errors,
+    }
+
+
 @app.post("/api/music/analyze")
 async def music_analyze(body: MusicAnalyzeBody):
+    """Build SCENE brief from song duration (+ optional lyrics) via Director LLM → session brief."""
+    return await _music_analyze_impl(body)
+
+
+@app.post("/api/music/analyze/stream")
+async def music_analyze_stream(body: MusicAnalyzeBody):
+    """SSE: status heartbeats while analyzing song → same result as /api/music/analyze."""
+    q: asyncio.Queue = asyncio.Queue()
+
+    def on_progress(ev: dict[str, Any]) -> None:
+        try:
+            q.put_nowait(ev if isinstance(ev, dict) else {"type": "status", "text": str(ev)})
+        except Exception:
+            pass
+
+    async def produce() -> None:
+        token = _director_progress.set(on_progress)
+        try:
+            result = await _music_analyze_impl(body)
+            await q.put({"type": "result", "data": result})
+        except HTTPException as e:
+            await q.put(
+                {
+                    "type": "error",
+                    "detail": e.detail,
+                    "status": e.status_code,
+                }
+            )
+        except Exception as e:
+            await q.put({"type": "error", "detail": str(e)})
+        finally:
+            _director_progress.reset(token)
+            await q.put(None)
+
+    async def event_gen():
+        task = asyncio.create_task(produce())
+        yield (
+            "data: "
+            + json.dumps(
+                {
+                    "type": "status",
+                    "text": "Şarkı analizi başlıyor…",
+                    "phase": "start",
+                    "pct": 2,
+                },
+                ensure_ascii=False,
+            )
+            + "\n\n"
+        )
+        while True:
+            try:
+                ev = await asyncio.wait_for(q.get(), timeout=1.0)
+            except asyncio.TimeoutError:
+                yield (
+                    "data: "
+                    + json.dumps({"type": "heartbeat", "t": int(time.time())})
+                    + "\n\n"
+                )
+                if task.done():
+                    while not q.empty():
+                        ev = q.get_nowait()
+                        if ev is None:
+                            break
+                        yield "data: " + json.dumps(ev, ensure_ascii=False) + "\n\n"
+                    break
+                continue
+            if ev is None:
+                break
+            yield "data: " + json.dumps(ev, ensure_ascii=False) + "\n\n"
+        try:
+            await task
+        except Exception:
+            pass
+
+    return StreamingResponse(
+        event_gen(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+async def _music_analyze_impl(body: MusicAnalyzeBody):
     """Build SCENE brief from song duration (+ optional lyrics) via Director LLM → session brief."""
     if not await llm.healthy():
         raise HTTPException(
@@ -5716,12 +6527,23 @@ async def music_analyze(body: MusicAnalyzeBody):
     clip = body.clip_duration if body.clip_duration in ALLOWED_DURATIONS else 5
     lyrics = (body.lyrics or "").strip()
     concept = (body.concept or "").strip()
+    typography = bool(body.typography)
+    dur_f = float(meta.get("durationSec") or 0)
+    need0 = expected_shot_count(int(round(dur_f)), clip) if dur_f else 1
+    _emit_director_status(
+        f"Enerji ölçülüyor · {dur_f:.1f}sn → ~{need0}×{clip}sn…",
+        phase="measure",
+        pct=8,
+        current=0,
+        total=need0,
+    )
     update_meta(
         MUSIC,
         body.music_id,
         lyrics=lyrics,
         concept=concept,
         clipDurationSec=clip,
+        typography=typography,
     )
     meta = load_meta(MUSIC, body.music_id)
     audio_path = Path(meta.get("path") or "")
@@ -5754,6 +6576,9 @@ async def music_analyze(body: MusicAnalyzeBody):
     sess["model"] = model
     sess["music_id"] = body.music_id
 
+    local_llm = llm.provider() in ("ollama", "embedded")
+    local_tier = llm.local_tier() if local_llm else None
+
     seed = build_song_director_seed(
         meta=meta,
         clip_sec=clip,
@@ -5761,9 +6586,32 @@ async def music_analyze(body: MusicAnalyzeBody):
         concept=concept,
         visual_style=body.visual_style or "realistic",
         timeline=timeline,
+        typography=typography,
+        local_tier=local_tier if local_llm else None,
     )
     sess["messages"].append({"role": "user", "content": seed})
-    history = [{"role": "system", "content": (system_prompt() or "") + ui_lang_addendum(ui_lang)}] + sess["messages"][-24:]
+    sys_txt = build_role_system(
+        "music_analyst",
+        ui_lang=ui_lang,
+        local=local_llm,
+        local_tier=local_tier,
+    )
+    history = [{"role": "system", "content": sys_txt}] + sess["messages"][-24:]
+    _emit_director_status(
+        f"Şarkı analisti çalışıyor — {need0} shot’lık plan…",
+        phase="llm",
+        pct=18,
+        current=0,
+        total=need0,
+    )
+    if local_llm:
+        _emit_director_status(
+            f"Şarkı analisti · {local_tier} · {llm.provider()} · {model}",
+            phase="llm",
+            pct=20,
+            current=0,
+            total=need0,
+        )
     try:
         content = await llm.chat(
             model,
@@ -5771,7 +6619,7 @@ async def music_analyze(body: MusicAnalyzeBody):
             temperature=0.5,
             think=False,
             retries=3,
-            num_predict=4096,
+            num_predict=num_predict_for_tier(local_tier) if local_llm else 4096,
         )
     except Exception as e:
         raise HTTPException(502, f"Yönetmen LLM hata ({llm.provider()}): {e}")
@@ -5810,14 +6658,26 @@ async def music_analyze(body: MusicAnalyzeBody):
         brief["clipDurationSec"] = clip
         brief["totalDurationSec"] = dur_i
         brief["expectedShotCount"] = expected_shot_count(dur_i, clip)
+        if local_llm:
+            brief["_localLlm"] = True
+            brief["_localTier"] = local_tier or llm.local_tier()
         brief = validate_brief(brief)
         sess["purpose"] = "music_video"
         sess["silent_audio"] = True
         sess["visual_style"] = brief.get("visualStyle")
-        if body.expand and brief.get("shotsIncomplete") and brief.get("expectedShotCount"):
+        need = int(brief.get("expectedShotCount") or need0 or 1)
+        have = len(brief.get("shots") or [])
+        if body.expand and need and (brief.get("shotsIncomplete") or have < need):
+            _emit_director_status(
+                f"Shot’lar genişletiliyor ({have}/{need})…",
+                phase="expand",
+                pct=25,
+                current=have,
+                total=need,
+            )
             reply = (
                 f"{reply}\n\nEksik shot’lar tamamlanıyor "
-                f"({len(brief.get('shots') or [])}/{brief['expectedShotCount']})…"
+                f"({have}/{need})…"
             )
             sess["messages"].append({"role": "assistant", "content": reply})
             _sessions[sid] = sess
@@ -5844,9 +6704,10 @@ async def music_analyze(body: MusicAnalyzeBody):
     n = len(brief["shots"])
     need = brief.get("expectedShotCount") or n
     reply = (
-        f"Şarkı analizi hazır: {meta.get('filename')} · {meta.get('durationSec')}sn → "
+        f"Şarkı analizi hazır (Analist): {meta.get('filename')} · {meta.get('durationSec')}sn → "
         f"{n} shot (hedef {need}). Görüntü şarkı enerjisine göre yazıldı; lip-sync yok. "
-        "**Üretime al** → bitince **Şarkılı final**."
+        "**Üretime al** → bitince **Şarkılı final**. "
+        "Devam düzenleme için Yönetmen sohbetini kullan."
     )
     if brief.get("shotsIncomplete"):
         reply += f"\n\nUyarı: {n}/{need} shot — yine de kuyruğa alabilirsin."
@@ -5858,6 +6719,13 @@ async def music_analyze(body: MusicAnalyzeBody):
     _save_sessions()
     update_meta(MUSIC, body.music_id, lastSessionId=sid, lastShotCount=n)
     slog.info("music analyze ok", music_id=body.music_id, shots=n, need=need)
+    _emit_director_status(
+        f"Analiz tamam · {n}/{need} shot",
+        phase="done",
+        pct=100,
+        current=n,
+        total=need,
+    )
     return {
         "session_id": sid,
         "ready": True,
@@ -5895,7 +6763,7 @@ async def music_mux(body: MusicMuxBody):
             if not j.get("music_id"):
                 raise HTTPException(
                     400,
-                    f"job {jid[:8]} bu şarkıya bağlı değil — önce Şarkıdan brief → kuyruğa al",
+                    f"job {jid[:8]} bu şarkıya bağlı değil — önce Şarkı analizi → Üretime al",
                 )
             jobs.append(j)
     else:
@@ -6029,6 +6897,16 @@ async def _prepare_last_frame(job: dict, *, upload: bool = True) -> Path:
 
 async def _resolve_first_frame(job: dict) -> Optional[str]:
     if job.get("first_frame_name"):
+        if "reference_snapshot" in job and not job.get("first_frame_path"):
+            name = Path(job["first_frame_name"]).name
+            src = REFS / name
+            if not src.is_file(): src = COMFY_INPUT / name
+            if not src.is_file(): raise RuntimeError("Onaylı başlangıç karesi eksik")
+            w, h = snap_h3_size(int(job["width"]), int(job["height"]))
+            sized = FRAMES / f"{job['id']}_approved_{w}x{h}.png"
+            resize_image(src, sized, w, h)
+            job["first_frame_path"] = str(sized)
+            job["first_frame_name"] = await comfy.upload_image(sized, sized.name)
         return job["first_frame_name"]
     parent_id = job.get("continue_from")
     if not parent_id:
@@ -6085,6 +6963,32 @@ def _queue_has_prompt(pid: str, items: list) -> bool:
     return False
 
 
+async def _ensure_comfy_ref_images(names: list[str]) -> list[str]:
+    """Make sure each ref exists in Comfy input/; re-upload from Studio REFS if needed."""
+    out: list[str] = []
+    seen: set[str] = set()
+    for raw in names or []:
+        name = Path(str(raw or "")).name.strip()
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        comfy_path = COMFY_INPUT / name
+        studio_path = REFS / name
+        if comfy_path.is_file() and comfy_path.stat().st_size > 32:
+            out.append(name)
+            continue
+        if studio_path.is_file() and studio_path.stat().st_size > 32:
+            try:
+                await comfy.upload_image(studio_path, name)
+                out.append(name)
+                slog.info("ref re-uploaded to comfy", file=name[:48])
+            except Exception as e:
+                slog.warn("ref re-upload failed", file=name[:48], err=e)
+            continue
+        slog.warn("ref image missing — dropped", file=name[:48])
+    return out
+
+
 async def _run_job(job: dict):
     job["status"] = "running"
     job["error"] = None
@@ -6119,9 +7023,23 @@ async def _run_job(job: dict):
         if job.get("width") != w or job.get("height") != h:
             job["width"], job["height"] = w, h
             _save_jobs()
-        length = duration_to_length(int(job["duration"]))
+        length = int(job.get("frame_length") or 0) or duration_to_length(int(job["duration"]))
+        if length < 5:
+            length = 5
+        # H3 grid: keep 17k+5 alignment
+        length = length + (5 - (length % 17)) % 17
         silent = bool(job.get("silent_audio") or job.get("music_id"))
         mode = (job.get("mode") or "t2v").lower()
+        # Drop / re-upload refs so Comfy LoadImage never sees a ghost filename
+        if job.get("ref_images"):
+            fixed_refs = await _ensure_comfy_ref_images(
+                [str(x) for x in (job.get("ref_images") or []) if x]
+            )
+            if "reference_snapshot" in job and len(fixed_refs) != len(job.get("ref_images") or []):
+                raise RuntimeError("Sabit referans eksik; çekim farklı görsellerle üretilemez.")
+            if fixed_refs != list(job.get("ref_images") or []):
+                job["ref_images"] = fixed_refs
+                _save_jobs()
         face_refs = [
             str(x)
             for x in (job.get("ref_images") or [])
@@ -6155,7 +7073,10 @@ async def _run_job(job: dict):
         elif mode in ("ref", "face", "v2v"):
             refs = [str(x) for x in (job.get("ref_images") or []) if x]
             if not refs and not ref_videos:
-                raise RuntimeError("Referans görsel/video eksik")
+                raise RuntimeError(
+                    "Referans görsel/video eksik veya Comfy’da bulunamadı "
+                    "(silinmiş sheet still olabilir — karakter kartından görseli yenile)"
+                )
             size_mode = job.get("ref_image_size") or ("max" if mode == "face" else "match")
             prompt = build_ref2va_prompt(
                 text=job["prompt"],
@@ -6190,12 +7111,12 @@ async def _run_job(job: dict):
             if len(refs) > 9:
                 refs = face_refs[:8] + [first]
                 n_face = len(refs) - 1
-            text = enhance_ref_prompt(
-                job["prompt"],
-                n_images=len(refs),
-                role="face_continue",
-                n_face=n_face,
-            )
+            if "reference_snapshot" in job:
+                text = job["prompt"] + f"\n<Picture {len(refs)}> is the approved starting composition. Begin with this composition and continue its action. Preserve the separate entity assignments of every earlier Picture; do not merge their identities."
+            else:
+                text = enhance_ref_prompt(
+                    job["prompt"], n_images=len(refs), role="face_continue", n_face=n_face,
+                )
             size_mode = job.get("ref_image_size") or "max"
             prompt = build_ref2va_prompt(
                 text=text,
@@ -6369,16 +7290,29 @@ async def _run_job(job: dict):
                 job["done_at"] = time.time()
                 job.pop("_reattach", None)
                 _save_jobs()
-                try:
-                    _archive_job_to_gallery(job)
-                except Exception as e:
-                    slog.warn_job(job, "gallery archive failed", err=e)
-                slog.info_job(job, "done", file=video_meta.get("filename"))
+                sheet_job = bool(job.get("sheet_asset_id"))
+                if sheet_job:
+                    try:
+                        await _maybe_attach_sheet_still(job)
+                    except Exception as e:
+                        slog.warn_job(job, "sheet still attach failed", err=e)
+                else:
+                    try:
+                        _archive_job_to_gallery(job)
+                    except Exception as e:
+                        slog.warn_job(job, "gallery archive failed", err=e)
+                slog.info_job(
+                    job,
+                    "done",
+                    file=None if job.get("discarded_video") else video_meta.get("filename"),
+                    sheet=sheet_job,
+                )
                 await _notify_job(job, "done")
-                try:
-                    await _maybe_auto_mux_cinema(job)
-                except Exception as e:
-                    slog.warn("cinema auto mux skip", err=e)
+                if not sheet_job:
+                    try:
+                        await _maybe_auto_mux_cinema(job)
+                    except Exception as e:
+                        slog.warn("cinema auto mux skip", err=e)
                 return
 
             # Not in history yet — soft progress by elapsed time
@@ -6647,11 +7581,30 @@ async def ws_system(ws: WebSocket):
 async def index():
     return FileResponse(
         STATIC / "index.html",
+        media_type="text/html; charset=utf-8",
         headers={"Cache-Control": "no-store, max-age=0"},
     )
 
 
-app.mount("/static", StaticFiles(directory=str(STATIC)), name="static")
+class Utf8StaticFiles(StaticFiles):
+    """Serve text assets as UTF-8 so Turkish UI strings are not Latin-1 mojibake."""
+
+    async def get_response(self, path: str, scope):
+        response = await super().get_response(path, scope)
+        ctype = (response.headers.get("content-type") or "").split(";")[0].strip().lower()
+        if ctype in (
+            "text/css",
+            "text/html",
+            "text/javascript",
+            "application/javascript",
+            "application/json",
+            "image/svg+xml",
+        ):
+            response.headers["content-type"] = f"{ctype}; charset=utf-8"
+        return response
+
+
+app.mount("/static", Utf8StaticFiles(directory=str(STATIC)), name="static")
 
 
 if __name__ == "__main__":

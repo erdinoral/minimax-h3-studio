@@ -8,9 +8,11 @@ Bu paket yerel üretim, referans hazırlama, Direktör, Motion, Continuum, kalit
 
 ## Ne için hangi dosya?
 
+- **Filmde her saniye zorunlu.** [Saniye dökümü ve teslim kontrolü](h3-studio-production/references/shot-coverage.md) tek planlar ve üretim promptları dahil tüm filmi kapsar.
+- [Film yönetimi ve H3 örneği](h3-studio-production/references/film-direction.md) beş Higgsfield metninden oyunculuk, aksiyon, gerilim ve tek çekim tekniklerini uyarlar.
+- **Reklam, ürün demosu veya sinematik tempo:** [Ad direction](h3-studio-production/references/ad-direction.md). İlk iki saniyede görünür değişim, tek bağlı kullanım, tutulan sonuç.
 - **Film/storyboard/çekim listesi hazırlamadan önce:** [Sinematografi rehberi](h3-studio-production/references/cinematography.md). Önce karar sırası ve son kontrol listesini, sonra gereken tekniği oku. Kadraj, lens, hareket, aks, coverage, ışık, ses ve kurgu kararlarını birlikte ele alır.
 - **Açı, birden fazla kurulum veya çekim listesi:** [Plan coverage kuralı](h3-studio-production/references/shot-coverage.md). Aynı beş satır normal promptta ve Continuum bölümünde geçerlidir.
-- **Reklam, ürün demosu veya sinematik tempo:** [Ad direction](h3-studio-production/references/ad-direction.md). İlk iki saniyede görünür değişim, tek bağlı kullanım, tutulan sonuç.
 
 - [Bölümler ve doğru kullanım](h3-studio-production/references/workspaces.md): Sahne/Direktör, H3 Image karakter referansları, FaceSwap/Character Swap ayrımı, müzik ve Sprites.
 - [Yerel tercihler ve sık hatalar](h3-studio-production/references/local-profile.md): gerçek uygulama yolu, Taslak/kalite, beş saniyelik bölümler, kuyruk ve film koruma.
@@ -26,7 +28,7 @@ Bu paket yerel üretim, referans hazırlama, Direktör, Motion, Continuum, kalit
 
 **Üretimi yürütme:** Yukarıdaki `h3-studio-production` paketi. Çalışan uygulamayı ve gerçek ayarları kontrol eder.
 
-**Senaryo / içe aktarılacak JSON:** [h3-studio-authoring](h3-studio-authoring/SKILL.md). Kamera ve sahne diliyle birlikte [standart](../schemas/h3-cinema-v1.example.json) veya [seamless](../schemas/h3-cinema-seamless-v1.example.json) şema kullanılır.
+**Senaryo / içe aktarılacak JSON:** [h3-studio-authoring](h3-studio-authoring/SKILL.md). Kamera ve sahne diliyle birlikte [standart](../schemas/h3-cinema-v1.example.json) veya [seamless](../schemas/h3-cinema-seamless-v1.example.json) şema kullanılır. Şablonun `_instructions.production_skills` bloğu saniye kuralı, beş plan maddesi ve film yönetimi özetini JSON içinde taşır; aktarımda AI’ın yalnızca o dosyaya bakması yeterlidir (`beats` = yerel saniye satırları).
 
 **Modelin prompt biçimi:** [H3 Prompt Writing](../prompts/h3_skill/SKILL.md). Base ve Ref2VA rehberleri birbirinin yerine geçirilmez.
 

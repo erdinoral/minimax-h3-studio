@@ -18,6 +18,9 @@ class FaceSwapPromptTest(unittest.TestCase):
         self.assertTrue(result.endswith(original))
         locked = enhance_video_ref_prompt(original, n_videos=1, role='face_swap', n_images=1, face_target='person on the left')
         self.assertIn('Face lock: change only the person on the left.', locked)
+        self.assertIn('do not draw a face onto the back of the head', locked)
+        self.assertIn('Keep the selected person\'s head facing the same direction as in the source.', locked)
+        self.assertIn('Do not apply the reference identity to any other person.', locked)
         self.assertTrue(locked.endswith(original))
         self.assertEqual(enhance_video_ref_prompt(result, n_videos=1, role='face_swap', n_images=1), result)
 
@@ -35,6 +38,58 @@ class FaceSwapPromptTest(unittest.TestCase):
             locked,
         )
         self.assertEqual(enhance_video_ref_prompt('Portrait', n_videos=0, role='face_swap'), 'Portrait')
+
+    def test_one_binding_keeps_the_single_face_contract(self):
+        original = 'Edit <Video 1>.'
+        one = [{'target_id': 'f1', 'target_label': 'person on the left', 'ref_name': 'a.png'}]
+        locked = enhance_video_ref_prompt(
+            original, n_videos=1, role='face_swap', n_images=1,
+            face_target='person on the left', swap_bindings=one,
+        )
+        self.assertIn('Change only the selected person\'s facial identity', locked)
+        self.assertIn('<Picture 1> supplies facial identity only', locked)
+        self.assertIn('Face lock: change only the person on the left.', locked)
+        self.assertNotIn('listed faces', locked)
+
+    def test_two_face_bindings_map_each_picture_and_keep_unlisted_faces(self):
+        original = 'Edit <Video 1>.'
+        bindings = [
+            {'target_id': 'f1', 'target_label': 'person on the left', 'ref_name': 'a.png'},
+            {'target_id': 'f2', 'target_label': 'person on the right', 'ref_name': 'b.png'},
+        ]
+        result = enhance_video_ref_prompt(
+            original, n_videos=1, role='face_swap', n_images=2, swap_bindings=bindings,
+        )
+        self.assertIn('<Picture 1> supplies facial identity only for the person on the left.', result)
+        self.assertIn('<Picture 2> supplies facial identity only for the person on the right.', result)
+        self.assertIn('Leave every other face unchanged.', result)
+        self.assertIn('Preserve every unlisted person\'s identity and actions.', result)
+        self.assertIn('do not draw a face onto the back of the head', result)
+        self.assertIn('Do not apply any listed identity to an unlisted person.', result)
+        self.assertNotIn('to the face in <Picture 1>, <Picture 2>', result)
+        self.assertNotIn('Face lock: change only the person on the left.', result)
+        self.assertTrue(result.endswith(original))
+        self.assertEqual(
+            enhance_video_ref_prompt(result, n_videos=1, role='face_swap', n_images=2, swap_bindings=bindings),
+            result,
+        )
+
+    def test_two_character_bindings_lock_only_the_listed_people(self):
+        text = 'Use <Video 1> as described.'
+        bindings = [
+            {'target_id': 'f1', 'target_label': 'person on the left', 'ref_name': 'full-a.png'},
+            {'target_id': 'f2', 'target_label': 'person on the right', 'ref_name': 'full-b.png'},
+        ]
+        locked = enhance_video_ref_prompt(text, n_videos=1, role='swap', n_images=2, swap_bindings=bindings)
+        self.assertIn('Character lock: Change only the person on the left using <Picture 1>.', locked)
+        self.assertIn('Change only the person on the right using <Picture 2>.', locked)
+        self.assertIn('Leave every other person and object unchanged.', locked)
+        self.assertNotIn('change only the person on the left.', locked)
+        self.assertTrue(locked.endswith(text))
+        self.assertEqual(
+            enhance_video_ref_prompt(locked, n_videos=1, role='swap', n_images=2, swap_bindings=bindings),
+            locked,
+        )
 
 
 if __name__ == '__main__':

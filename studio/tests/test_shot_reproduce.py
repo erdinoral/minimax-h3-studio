@@ -20,6 +20,28 @@ def recorded(**changes):
 
 
 class SameRender(unittest.TestCase):
+    def test_full_continuum_clone_rebuilds_cached_spectrum_graph(self):
+        source = recorded(mode='continuum', continuum_run='old-run',
+                          continuum_scene_ids=['a', 'b'], continuum_prompts=['first', 'second'],
+                          continuum_base_graph={'9': {'class_type': 'SpectrumApplyMiniMaxH3'}},
+                          continuum_model_link=['9', 0], continuum_sigma_link=['8', 1])
+        for use_snapshot in (False, True):
+            if use_snapshot:
+                source['reproduction_snapshot'] = shot_reproduce.snapshot(source)
+            before = copy.deepcopy(source)
+            job = shot_reproduce.clone(source, single_scene=False)
+            for key in ('continuum_base_graph', 'continuum_model_link', 'continuum_sigma_link'):
+                self.assertNotIn(key, job)
+            for key in ('continuum_prompts', 'continuum_scene_ids', 'acceleration_settings', 'seed', 'h3_models'):
+                self.assertEqual(job[key], source[key])
+            self.assertNotEqual(job['continuum_run'], source['continuum_run'])
+            self.assertEqual(source, before)
+
+    def test_continuum_resume_preserves_prefix_graph(self):
+        source = recorded(mode='continuum', continuum_run='prefix', continuum_resume=True,
+                          continuum_base_graph={'3': {'class_type': 'Loader'}})
+        self.assertEqual(shot_reproduce.clone(source)['continuum_base_graph'], source['continuum_base_graph'])
+
     def test_clone_keeps_inputs_and_old_video_but_not_output_state(self):
         source=recorded()
         before=copy.deepcopy(source)

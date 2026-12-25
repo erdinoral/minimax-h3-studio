@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
 import struct
 import subprocess
@@ -119,7 +120,7 @@ def enhance_ref_prompt(
     return prompt
 
 
-def enhance_video_ref_prompt(text: str, *, n_videos: int, role: str = "motion", n_images: int = 0, face_target: str = "") -> str:
+def enhance_video_ref_prompt(text: str, *, n_videos: int, role: str = "motion", n_images: int = 0, face_target: str = "", swap_bindings: Optional[list] = None) -> str:
     """Give Ref2VA video inputs their required tags and a transform-first role.
 
     Ref2VA only associates a connected video with the requested role when the
@@ -136,46 +137,103 @@ def enhance_video_ref_prompt(text: str, *, n_videos: int, role: str = "motion", 
         for i in range(1, n_videos + 1)
     )
     pics = ", ".join(f"<Picture {i}>" for i in range(1, n_images + 1)) or "the reference picture"
+    bindings = [item for item in (swap_bindings or []) if isinstance(item, dict) and item.get("target_label")]
+    multi = len(bindings) >= 2
     if role == "face_swap":
-        lock = (
-            f"Source timeline lock: preserve {tags} from its first frame through its last frame. "
-            f"Change only the selected person's facial identity to the face in {pics}. "
-            f"{pics} supplies facial identity only. All composition, appearance outside the face "
-            f"and motion come from {tags}. "
-            "Track that same source person through every angle and cut. "
-            "Match the source head pose, expression, mouth movement and lip timing. "
-            "Preserve the source hairstyle, hairline, body, clothing and objects covering the face. "
-            "Preserve every other person's identity and actions. "
-            "Preserve the source background and its full motion, camera path, framing, shot cuts "
-            "and timing. Preserve the source audio and its synchronization. "
-            "Match the replacement face to each source frame's lighting and shadows. "
-            "The selected face is the sole edited region."
-        )
-        target = " ".join(str(face_target or "").split())
-        if target:
-            lock += f" Face lock: change only the {target}. Leave every other face unchanged."
+        if multi:
+            mapped = " ".join(
+                f"<Picture {i}> supplies facial identity only for the {bindings[i - 1]['target_label']}."
+                for i in range(1, len(bindings) + 1)
+            )
+            lock = (
+                f"Source timeline lock: preserve {tags} from its first frame through its last frame. "
+                f"{mapped} "
+                f"All composition, appearance outside the listed faces and motion come from {tags}. "
+                "Track each listed source person through every angle and cut. "
+                "Identify each listed person by that person's own face, hair and clothing, "
+                "not by who stands on the left or right in the current shot. "
+                "Match each source head pose, expression, mouth movement and lip timing. "
+                "Keep each listed person's head facing the same direction as in the source. "
+                "When a listed person's face is not visible, keep that source head unchanged, "
+                "including the back of the head; do not turn the head toward the camera and "
+                "do not draw a face onto the back of the head. "
+                "Preserve the source hairstyle, hairline, body, clothing and objects covering the face. "
+                "Preserve every unlisted person's identity and actions. "
+                "Do not apply any listed identity to an unlisted person. "
+                "Preserve the source background and its full motion, camera path, framing, shot cuts "
+                "and timing. Preserve the source audio and its synchronization. "
+                "Match each replacement face to its source frame's lighting and shadows. "
+                "The listed faces are the only edited regions. "
+                "Leave every other face unchanged."
+            )
+        else:
+            lock = (
+                f"Source timeline lock: preserve {tags} from its first frame through its last frame. "
+                f"Change only the selected person's facial identity to the face in {pics}. "
+                f"{pics} supplies facial identity only. All composition, appearance outside the face "
+                f"and motion come from {tags}. "
+                "Track that same source person through every angle and cut. "
+                "Identify the selected person by that person's own face, hair and clothing, "
+                "not by who stands on the left or right in the current shot. "
+                "Match the source head pose, expression, mouth movement and lip timing. "
+                "Keep the selected person's head facing the same direction as in the source. "
+                "When the selected person's face is not visible, keep the source head unchanged, "
+                "including the back of the head; do not turn the head toward the camera and "
+                "do not draw a face onto the back of the head. "
+                "Preserve the source hairstyle, hairline, body, clothing and objects covering the face. "
+                "Preserve every other person's identity and actions. "
+                "Do not apply the reference identity to any other person. "
+                "Preserve the source background and its full motion, camera path, framing, shot cuts "
+                "and timing. Preserve the source audio and its synchronization. "
+                "Match the replacement face to each source frame's lighting and shadows. "
+                "The selected face is the sole edited region."
+            )
+            target = " ".join(str(face_target or "").split())
+            if target:
+                lock += (
+                    f" Face lock: change only the {target}. "
+                    "Leave every other face unchanged. "
+                    "The lock follows that same person when the shot reverses."
+                )
         if "Source timeline lock:" in prompt:
             return prompt
-        return (
-            f"{lock}\n\n{prompt}" if prompt else
+        fallback = (
+            f"{lock}\n\nApply each listed Picture to its named person, matching "
+            "the source head pose, expressions, mouth shapes and lip timing."
+            if multi else
             f"{lock}\n\nApply the face identity in {pics} to the main person, matching "
             "the source head pose, expressions, mouth shapes and lip timing."
-        ).strip()
+        )
+        return (f"{lock}\n\n{prompt}" if prompt else fallback).strip()
     if role == "swap":
         target = " ".join(str(face_target or "").split())
         lock = ""
-        if target and "Character lock:" not in prompt:
+        if multi and "Character lock:" not in prompt:
+            mapped = " ".join(
+                f"Change only the {item['target_label']} using <Picture {i}>."
+                for i, item in enumerate(bindings, start=1)
+            )
+            lock = (
+                f"Character lock: {mapped} "
+                "Leave every other person and object unchanged.\n\n"
+            )
+        elif target and "Character lock:" not in prompt:
             lock = (
                 f"Character lock: change only the {target}. "
                 "Leave every other person and object unchanged.\n\n"
             )
         if has_tags:
             return f"{lock}{prompt}".strip()
+        subject = (
+            "Replace only the listed people with their matching Picture references, matching "
+            if multi else
+            f"Replace only the subject named below with the subject shown in {pics}, matching "
+        )
         return (
             f"{lock}{tags} {'is the source video' if n_videos == 1 else 'are the source videos'} to edit. "
             "Keep its scene, background, camera movement, framing, timing, lighting and every "
-            "other person and object unchanged. Replace only the subject named below with the "
-            f"subject shown in {pics}, matching its appearance exactly while keeping the original "
+            f"other person and object unchanged. {subject}"
+            "its appearance exactly while keeping the original "
             "motion, pose, scale and contact with the scene.\n\n"
             f"{prompt}"
         ).strip()
@@ -197,8 +255,20 @@ class ComfyClient:
             u = "http://" + u.lstrip("/")
         self.base_url = u.rstrip("/")
         self.client_id = str(uuid.uuid4())
+        self._test_blocked = os.environ.get("H3_STUDIO_TEST") == "1"
+        if self._test_blocked:
+            from urllib.parse import urlparse
+            parsed = urlparse(self.base_url)
+            if parsed.hostname not in ("127.0.0.1", "localhost") or parsed.port in (None, 8188, 42003, 42000):
+                raise RuntimeError("Isolated Studio refused the live Comfy client")
+
+    def _refuse_live(self) -> None:
+        if self._test_blocked:
+            raise RuntimeError("Isolated Studio test blocked a Comfy request")
 
     async def healthy(self) -> bool:
+        if self._test_blocked:
+            return False
         try:
             async with httpx.AsyncClient(timeout=3.0) as c:
                 r = await c.get(f"{self.base_url}/system_stats")
@@ -213,6 +283,7 @@ class ComfyClient:
             return r.json()
 
     async def queue_prompt(self, prompt: dict, *, render_control_token: Optional[str] = None) -> str:
+        self._refuse_live()
         payload = {"prompt": prompt, "client_id": self.client_id}
         if render_control_token:
             payload['extra_data'] = {'h3_studio_render_token': render_control_token}

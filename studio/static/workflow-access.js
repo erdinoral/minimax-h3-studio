@@ -15,7 +15,7 @@
     const names = {
       'scene-reference-title': ['Visual references', 'Görsel referanslar'],
       'scene-audio-title': ['Audio', 'Ses'],
-      'scene-audio-purpose': ['Upload a recording to guide generated sound or add it to the finished video.', 'Ses dosyası yükle: üretilen sese referans ver veya kaydını bitmiş videoya ekle.'],
+      'scene-audio-purpose': ['Upload a recording to guide generated sound, restore it on export, or drive an experimental performance take.', 'Ses yükle: üretilen sese referans ver, dışa aktarımda geri koy veya deneysel performans üret.'],
       'scene-audio-mode-label': ['Use audio as', 'Ses kullanım amacı'],
       'scene-audio-pick': ['Select audio', 'Ses seç'],
       'scene-audio-remove': ['Remove', 'Kaldır'],
@@ -26,30 +26,30 @@
     for (const [id, words] of Object.entries(names)) { const element = $(id); if (element) element.textContent = label(...words); }
     $('scene-audio-mode').options[0].textContent = label('Guide generated audio', 'Üretilen sese referans ver');
     $('scene-audio-mode').options[1].textContent = label('Add my recording to the video', 'Kaydımı videoya ekle');
-    $('scene-audio-hint').textContent = $('scene-audio-mode').value === 'reference'
+    if ($('scene-audio-mode').options[2]) {
+      $('scene-audio-mode').options[2].textContent = label('Drive performance with this audio (experimental)', 'Bu sesle performans üret (deneysel)');
+    }
+    const mode = $('scene-audio-mode').value;
+    $('scene-audio-hint').textContent = mode === 'reference'
       ? label('Guides generated voice and sound. Does not guarantee exact words, timing or lip sync. Describe the speech in your prompt. Audio references use the Ref2VA model.', 'Üretilen sesi yönlendirir. Kelimeleri, zamanlamayı veya dudak senkronunu garanti etmez. Konuşmayı promptta yaz. Ses referansı Ref2VA modelini kullanır.')
+      : mode === 'performance'
+      ? label('Keeps your recording as the target soundtrack while generating the picture. Experimental lip timing — not guaranteed. Prefer the Audio Sync workspace for singing/speech takes. Original audio is restored on export.', 'Kaydını hedef soundtrack olarak korur, görüntüyü üretir. Deneysel dudak zamanlaması — garanti değil. Şarkı/konuşma için Audio Sync alanını tercih et. Dışa aktarımda orijinal ses geri konur.')
       : label('Adds your recording to the result from its beginning and replaces generated audio. Longer audio is cut to video length; shorter audio ends in silence. Does not create lip sync. For song-wide lyric planning, use Director.', 'Kaydını başından itibaren sonuç videoya ekler ve üretilen sesi değiştirir. Uzun ses video süresinde kesilir; kısa sesin sonrası sessizdir. Dudak senkronu oluşturmaz. Şarkının tümüne söz/sahne planı için Direktör kullan.');
-    const theme = document.documentElement.dataset.theme || 'orange';
     const style = document.documentElement.dataset.uiStyle || 'modern';
-    const themes = [
-      ['orange', 'Orange'],
-      ['blue', 'Blue'],
-      ['graphite', 'Graphite'],
-      ['teal', 'Teal'],
-      ['forest', 'Forest'],
-    ];
-    const styles = [
-      ['modern', 'Modern'],
-      ['old-school', 'Old School'],
-      ['studio', 'Studio'],
-      ['soft', 'Soft'],
-      ['editorial', 'Editorial'],
-    ];
-    $('studio-theme-settings').innerHTML = `<h3>${label('Appearance', 'Görünüm')}</h3>
+    const v2 = style === 'h3-v2';
+    const theme = document.documentElement.dataset.theme || (v2 ? 'indigo' : 'orange');
+    const themes = v2 ? ['indigo', 'blue', 'graphite', 'teal', 'forest', 'orange'] : ['orange', 'blue', 'graphite', 'teal', 'forest'];
+    const styles = [['modern', 'modern'], ['old-school', 'oldSchool'], ['studio', 'studio'], ['soft', 'soft'], ['editorial', 'editorial'], ['h3-v2', 'h3V2']];
+    const themeName = id => window.t('settings.theme.' + id);
+    const previous = (() => { try { return localStorage.getItem('h3-ui-style-classic') || 'modern'; } catch { return 'modern'; } })();
+    $('studio-theme-settings').innerHTML = `<h3>${window.t('settings.tab.appearance')}</h3>
       <div class="appearance-columns">
-        <div class="appearance-group"><h4>${label('Colors', 'Renkler')}</h4><div class="ios-segment theme-choices" role="group" aria-label="${label('Colors', 'Renkler')}">${themes.map(([id,name]) => `<button type="button" data-theme-choice="${id}" aria-pressed="${theme===id}" class="${theme===id?'on':''}"><span class="appearance-swatch swatch-${id}" aria-hidden="true"></span><span>${name}</span></button>`).join('')}</div></div>
-        <div class="appearance-group"><h4>${label('Style', 'Stil')}</h4><div class="ios-segment style-choices" role="group" aria-label="${label('Style', 'Stil')}">${styles.map(([id,name]) => `<button type="button" data-style-choice="${id}" aria-pressed="${style===id}" class="${style===id?'on':''}"><span class="style-sample sample-${id}" aria-hidden="true">Aa</span><span>${name}</span></button>`).join('')}</div></div>
-      </div><p class="muted appearance-hint">${label('Choose colors and style independently. Style changes fonts, corners and controls.', 'Renk ve stili ayrı seç. Stil; yazı tipini, köşeleri ve kontrolleri değiştirir.')}</p>`;
+        <div class="appearance-group"><h4>${window.t('settings.theme.colors')}</h4><div class="ios-segment theme-choices" role="group" aria-label="${window.t('settings.theme.colors')}">${themes.map(id => `<button type="button" data-theme-choice="${id}" aria-pressed="${theme===id}" class="${theme===id?'on':''}"><span class="appearance-swatch swatch-${id}" aria-hidden="true"></span><span>${themeName(id)}</span></button>`).join('')}</div></div>
+        <div class="appearance-group"><h4>${window.t('settings.theme.style')}</h4><div class="ios-segment style-choices" role="group" aria-label="${window.t('settings.theme.style')}">${styles.map(([id,key]) => `<button type="button" data-style-choice="${id}" aria-pressed="${style===id}" class="${style===id?'on':''}"><span class="style-sample sample-${id}" aria-hidden="true">Aa</span><span>${themeName(key)}</span></button>`).join('')}</div></div>
+      </div>
+      <div class="appearance-preview" data-style-preview="${style}"><span class="style-sample sample-${style}" aria-hidden="true">Aa</span><p>${window.t(v2 ? 'settings.theme.v2Preview' : 'settings.theme.preview')}</p></div>
+      ${v2 ? `<button type="button" class="btn-secondary" data-style-return>${window.t('settings.theme.returnClassic')}</button>` : ''}
+      <p class="muted appearance-hint">${window.t('settings.theme.hint')}</p>`;
   }
   $('scene-audio-file').addEventListener('change', clear);
   for (const id of ['scene-audio-start', 'scene-audio-end']) $(id).addEventListener('input', clear);
@@ -83,15 +83,34 @@
       throw new Error(label('Prepare or remove the selected audio before generating.', 'Üretmeden önce seçili sesi hazırla veya kaldır.'));
     return audio ? {scene_audio_file:audio.filename, scene_audio_mode:$('scene-audio-mode').value} : {};
   };
-  window.hasPreparedSceneAudioReference = () => !!audio && $('scene-audio-mode').value === 'reference';
+  window.hasPreparedSceneAudioReference = () => !!audio && ['reference', 'performance'].includes($('scene-audio-mode').value);
   $('studio-theme-settings').addEventListener('click', event => {
-    const button = event.target.closest('[data-theme-choice], [data-style-choice]'); if (!button) return;
-    if (button.dataset.themeChoice) {
+    const back = event.target.closest('[data-style-return]');
+    const button = event.target.closest('[data-theme-choice], [data-style-choice]');
+    if (!back && !button) return;
+    if (button && button.dataset.themeChoice) {
       document.documentElement.dataset.theme = button.dataset.themeChoice;
-      try { localStorage.setItem('h3-theme', button.dataset.themeChoice); } catch {}
+      try {
+        if ((document.documentElement.dataset.uiStyle || '') === 'h3-v2') localStorage.setItem('h3-v2-theme', button.dataset.themeChoice);
+        else localStorage.setItem('h3-theme', button.dataset.themeChoice);
+      } catch {}
     } else {
-      document.documentElement.dataset.uiStyle = button.dataset.styleChoice;
-      try { localStorage.setItem('h3-ui-style', button.dataset.styleChoice); } catch {}
+      const next = back ? ((() => { try { return localStorage.getItem('h3-ui-style-classic') || 'modern'; } catch { return 'modern'; } })()) : button.dataset.styleChoice;
+      const current = document.documentElement.dataset.uiStyle || 'modern';
+      try {
+        if (current !== 'h3-v2' && next === 'h3-v2') localStorage.setItem('h3-ui-style-classic', current);
+        localStorage.setItem('h3-ui-style', next);
+        if (next === 'h3-v2') {
+          const saved = localStorage.getItem('h3-v2-theme');
+          document.documentElement.dataset.theme = saved || 'indigo';
+          if (!saved) localStorage.setItem('h3-v2-theme', 'indigo');
+        } else {
+          const classic = localStorage.getItem('h3-theme');
+          document.documentElement.dataset.theme = ['blue', 'orange', 'graphite', 'teal', 'forest'].includes(classic) ? classic : 'orange';
+        }
+      } catch {}
+      document.documentElement.dataset.uiStyle = next;
+      document.dispatchEvent(new CustomEvent('h3-ui-style', { detail: { style: next } }));
     }
     render();
   });
@@ -100,8 +119,11 @@
     const dialog = document.createElement('dialog'); dialog.id = 'workflow-guide';
     dialog.setAttribute('aria-label', label('Scene and Director guide', 'Sahne ve Direktör rehberi'));
     dialog.innerHTML = window.h3StudioGuideHTML(tr());
-    dialog.querySelector('button').onclick = () => dialog.close();
-    dialog.addEventListener('close', () => dialog.remove()); document.body.append(dialog); dialog.showModal();
+    dialog.querySelector('[data-guide-close]')?.addEventListener('click', () => dialog.close());
+    dialog.addEventListener('close', () => dialog.remove());
+    document.body.append(dialog);
+    dialog.showModal();
+    window.h3StudioGuideBind?.(dialog, tr());
   };
   document.addEventListener('h3-lang', render);
   render();

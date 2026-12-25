@@ -36,7 +36,8 @@ class ContinuationTests(unittest.IsolatedAsyncioTestCase):
             apply_selected_triggers=lambda p,**kw:p, chroma_backdrop=NS(apply=lambda p,_:p),
             cinema=NS(load=lambda:{},bind_prompt=lambda *a,**kw:{'prompt':'reference composition','hits':[1],'ref_images':['portrait.png'],'has_character':True,'has_location':False},
                       bound_character_portraits=lambda *a:['portrait.png'],bound_vehicle_stills=lambda *a:[],
-                      mentioned_character_lock=lambda *a:''))
+                      mentioned_character_lock=lambda *a:'',
+                      resolve_cinematic_viewpoint=lambda prompt: prompt))
         binding = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == '_scene_asset_bindings')
         exec(compile(ast.Module(body=[binding, fn],type_ignores=[]),'batch-test','exec'),env)
         return env

@@ -59,7 +59,26 @@
     }
     return groups;
   }
-  const api = {orderJobs, sceneParents, sequenceGroups};
+  function jobGroups(shots, grouping, pack) {
+    const mode = grouping === 'chapter' ? 'chapter' : 'cuts';
+    const limit = Math.max(1, Number(pack) || 16);
+    const groups = [];
+    let rows = [];
+    for (const shot of shots || []) {
+      const cut = shot.mode === 't2v';
+      const takeChanged = rows.length && shot.take_index !== rows[rows.length - 1].take_index;
+      const chapterChanged = rows.length && chapterKey(shot) !== chapterKey(rows[rows.length - 1]);
+      const split = chapterChanged || (mode === 'cuts' && (cut || takeChanged));
+      if (rows.length && (split || rows.length >= limit)) {
+        groups.push(rows);
+        rows = [];
+      }
+      rows.push(shot);
+    }
+    if (rows.length) groups.push(rows);
+    return groups;
+  }
+  const api = {orderJobs, sceneParents, sequenceGroups, jobGroups};
   if (typeof module !== 'undefined') module.exports = api;
   root.H3DirectorChains = api;
 })(globalThis);

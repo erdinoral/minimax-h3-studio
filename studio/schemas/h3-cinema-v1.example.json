@@ -1,7 +1,7 @@
 {
   "_instructions": {
-    "DELETE_BEFORE_RETURN": "Read input_sources first: the brief may be in _user or in the chat message. Write that many detailed sections (author fields only). Set mode on every section per shot_structure (camera change = t2v, same shot rolling on = continue). Studio composes official H3 three-block prompts. Write logline in English. Invent title if none is given. Check final_checklist, then DELETE _instructions and _user. Return ONLY valid JSON.",
-    "SIL_SONRA_DON": "Konu ve senaryo _user icinde veya sohbet mesajinda olabilir; ikisini de oku, senaryo verildiyse ona sadik kal. N = clip sayisi (varsayilan 12). Her section'a mode yaz: kamera acisi degisiyorsa t2v (kesme), ayni plan suruyorsa continue. Mekan degisince t2v + yeni chapter. Alanlar INGILIZCE ve DETAYLI, diyalog istenen dilde. Sonra _instructions ve _user sil, sadece JSON don.",
+    "DELETE_BEFORE_RETURN": "Read production_skills first (mandatory second-by-second timeline + five shot lines), then input_sources: the brief may be in _user or in the chat message. Write that many detailed sections (author fields only). Fill beats with one local-second row per second of the clip. Set mode on every section per shot_structure (camera change = t2v, same shot rolling on = continue). Studio composes official H3 three-block prompts. Write logline in English. Invent title if none is given. Check final_checklist, then DELETE _instructions and _user. Return ONLY valid JSON.",
+    "SIL_SONRA_DON": "Once production_skills (saniye dokumu zorunlu). Konu ve senaryo _user icinde veya sohbet mesajinda olabilir; ikisini de oku, senaryo verildiyse ona sadik kal. N = clip sayisi (varsayilan 12). Her section'a mode yaz: kamera acisi degisiyorsa t2v (kesme), ayni plan suruyorsa continue. beats alanina her yerel saniye icin satir yaz. Mekan degisince t2v + yeni chapter. Alanlar INGILIZCE ve DETAYLI, diyalog istenen dilde. Sonra _instructions ve _user sil, sadece JSON don.",
     "input_sources": {
       "where_the_brief_comes_from": "The human gives the brief either in _user (scenes, about) or in the chat message that came with this file, often in Turkish. Use both. If they differ, the chat message wins.",
       "scenario_given": "If the human describes a scenario or specific events, follow those events in that order and keep their names, places and lines. Only invent what they left open. Do not replace their plot with a different one.",
@@ -28,7 +28,9 @@
       "total_runtime": "12 clips x 5s = 60s (1 minute). Keep exactly 12 sections unless the user asks otherwise. 3 acts = 36 sections (3 x 12).",
       "per_section_duration": "Optional integer key duration (4-15 seconds) on a section that needs a longer or shorter clip. Omit it to use the Studio duration.",
       "chapters": "Optional key chapter on every section (e.g. Part 1, Part 2). A continue chain never crosses a chapter boundary, so start each chapter with a t2v section and keep the same chapter name on all its sections.",
-      "production_settings": "Style, preset, duration, quality, steps and LoRA are selected in Studio and are never part of this JSON."
+      "production_settings": "Style, preset, duration, quality, steps and LoRA are selected in Studio and are never part of this JSON.",
+      "optional_phase2": "Optional Studio keys: director_refs_enabled, reference_mode (separate|sheet), take_count (1-3, default 1), pilot {seconds, status}. A numbered reference sheet is never the default first frame. Omit these keys to keep the previous film behaviour.",
+      "optional_physical_events": "Optional section key physical_events. Times are local seconds. actor_id and target_id name an existing character, creature, vehicle, location, or a scene local_objects id. outcome is hit, block, parry, miss or evade. Omit the key when the section has no planned interaction. Do not invent attacks or injuries the story does not contain."
     },
     "mode_field": {
       "t2v": "NEW video — fresh clip (text-to-video / new beat). Use for shot 1 and for every cut: a new camera angle or framing, a new location, a time jump, or a different cast with no overlap.",
@@ -72,7 +74,8 @@
       "camera_speed": "slow, fast, or empty for normal.",
       "camera_target": "Subject toward which the camera moves.",
       "transition": "hard cut or reverse angle on t2v; continuous on continue.",
-      "beats": "Timed visible beats at 0s, 2s and 4s; consistent with action.",
+      "beats": "REQUIRED multiline second-by-second timeline for THIS clip/section's local clock (5s → 0-1, 1-2, 2-3, 3-4, 4-5). Each line: movement, camera angle+move, environment, character state, sound cue, end state. Must match action. See production_skills.",
+      "physical_events": "Optional array. Each item: id, start, at, end, trigger, actor_id, target_id, action, effector, target_area, outcome, contact_surface, direction, reaction, recovery, environment. Separate the intended target from the actual contact surface. A miss or evade must not describe a hit.",
       "cinematic_reveals": "When useful, plan physical detail, held reaction, a clue, then a wide or over-the-shoulder reveal. Keep the reveal outside earlier frames. Use camera fields for shot size, height, side, movement and placement. Use important for prop positions, screen direction and lighting. Match audio to visible actions or distance. Use t2v for deliberate cuts and continue for the same rolling shot, carrying ending_frame into opening_frame.",
       "production_purpose": "Use the selected Studio purpose to shape the sections: short_film, music_video, ad, product_demo, trailer, social, documentary, explainer, handmade, intro or outro. Set the purpose in Studio. For handmade, show a single material change per section, consistent workspace and hands, and workshop sound. For explainer, show one mechanism and its visible cause and effect per section. For ad or product_demo, follow ad-direction: a subject-specific change in the first seconds, one connected use or operation, and a held result. Do not invent a brand, price, or claim."
     },
@@ -129,6 +132,7 @@
       "vehicles": "name + ENGLISH notes (shape, size, materials, markings). Notes become the vehicle still prompt. Name vehicles in section character like a cast member."
     },
     "rules": [
+      "Apply _instructions.production_skills: every section needs second-by-second beats; five coverage lines; t2v vs continue as shot_structure.",
       "The brief comes from _user and/or the chat message (see input_sources). Do not ask more questions.",
       "Write ALL visual fields in English. Dialogue may stay in the spoken language.",
       "Keep schema h3-cinema/v1. sections.length = _user.scenes (default 12).",
@@ -191,13 +195,78 @@
       "character and location use exact card names, spelled the same everywhere.",
       "The story follows the human's scenario and scene count.",
       "All visual fields are English; dialogue_lang matches the dialogue.",
+      "production_skills applied: every section has beats covering each local second with no gaps.",
+      "Every section states viewpoint, off-center placement, timed seconds, one camera reaction, and end frame.",
+      "No bare camera value of only 'Cinematic' — concrete viewpoint sentence required.",
       "_instructions and _user are deleted; the answer is only valid JSON."
     ],
-    "studio_skill": "../skills/h3-studio-authoring/SKILL.md (relative to this template in the repository)"
+    "studio_skill": "Rules for JSON import are embedded in _instructions.production_skills. Repo copies: ../skills/AI-SKILLS.md, ../skills/h3-studio-authoring/SKILL.md, ../skills/h3-studio-production/references/shot-coverage.md",
+    "production_skills": {
+
+      "cinematic_coverage": "For cinematic coverage vary height, scale and viewpoint between shots. Avoid repeated frontal or static framing. Motivate each move, hold and cut by a clue, action or reaction. For three distinct setups in ONE Director generation use three t2v rows in one chapter, explicit motivated cuts on rows 2 and 3, matching axis and action. Verify continuum_grouping=chapter and capacity >=3 at submission. Do not impose cuts on a requested uninterrupted take or use continue to fake a cut.",
+      "causality": "Mandatory causality check. Establish why the character is here and what changes now. Tie every movement, sound and reaction to a perceptible cue, prior action or established world rule. Show trigger, action, physical consequence and response in timed beats across cuts and Continuum. Motivate camera moves by what they reveal. A hidden cause needs a clue and payoff. Trace the chain backwards before delivery and remove or repair unsupported actions.",
+      "source": "Self-contained excerpt of studio/skills/AI-SKILLS.md, h3-studio-authoring/SKILL.md, and h3-studio-production references (shot-coverage.md, film-direction.md). An AI that only receives this JSON must follow these rules — do not invent a second coverage system.",
+      "tr_ozet": "Filmde her saniye zorunlu. Her section icin yerel saat satirlari yaz (5 sn = 0-1, 1-2, 2-3, 3-4, 4-5). Bes plan maddesi + t2v/continue kurallari gecerlidir. beats alanina saniye dokumunu koy; action oyle uyumlu kalsin. Final kontrolunden once production_skills'i uygula.",
+      "read_order": [
+        "production_skills (this block)",
+        "input_sources + shot_structure + strict_section_contract (if present)",
+        "field_guide + final_checklist",
+        "Then fill author fields and DELETE _instructions + _user"
+      ],
+      "mandatory_second_timeline": {
+        "rule": "For every film section — including a single take, holds, fades, and silence — expand the Seconds line into one time row per second of THIS clip's local clock. A 5s section writes 0-1, 1-2, 2-3, 3-4, 4-5. One second is NOT a cut and NOT a separate render. Absolute film clock stays in planning; the JSON uses local clip time.",
+        "each_second_row_must_include": [
+          "who is where; body/hand motion and direction",
+          "gaze / expression",
+          "object contact and which hand holds what",
+          "framing, camera angle, and camera move (separately)",
+          "focus, light, environment state",
+          "heard sound and end state for that second"
+        ],
+        "do_not": [
+          "Skip a second with 'continues' / 'devam eder'",
+          "Write a row longer than one second unless a fractional beat sits inside that second",
+          "Invent new action during a deliberate hold — hold still and keep environment alive",
+          "Add new JSON keys for timecodes; put timing in beats (and keep action consistent)"
+        ],
+        "continuity_at_section_end": "Compare identity, wardrobe, damage, prop hand, screen direction, light and sound to the next section's opening. On continue, do not replay the previous motion. On a new t2v cut, preserve axis and matching action phase.",
+        "delivery_check": "First start is 0; each end equals the next start; last end equals clip duration. Fix overlaps, gaps, or missing description before returning JSON."
+      },
+      "five_lines_every_shot": {
+        "shared_once": "At film level (characters/locations notes + important): who is who, wardrobe, place, light, screen direction, damage/props that must persist. Later sections only record changes.",
+        "lines": [
+          "1. Viewpoint — height, side, lens feel; where the camera stands.",
+          "2. Screen position — subject on left third or right third; not centered by default.",
+          "3. Seconds — main event in time order; each second states body, camera angle+move, environment, character state.",
+          "4. Camera reaction — one dominant move that answers the action; no locked+orbit together.",
+          "5. End frame — bodies, props, camera, environment, character state at stop; next shot starts there."
+        ],
+        "scale_variety": "Alternate scale across t2v cuts (wide, close, low, high). The word 'cinematic' is style only — never leave camera as the bare word Cinematic; write a concrete viewpoint sentence."
+      },
+      "where_seconds_go_in_this_json": {
+        "beats": "REQUIRED when the section has a beats field. Multiline string, one local-second row per line, e.g. '0-1 s | ...\\n1-2 s | ...'. Studio folds beats into the composed H3 prompt as chronological action.",
+        "action": "2-5 present-tense visible sentences for THIS section only, consistent with beats. Do not dump the whole film into one action.",
+        "audio": "Diegetic only; preferably timed to the same local seconds when sound cues matter.",
+        "opening_frame_ending_frame": "Visible start/end composition. On continue, opening_frame equals previous ending_frame."
+      },
+      "film_direction": {
+        "audience_knowledge": "Decide what the viewer believes at open, which second changes that belief, and the final frame first. Keep early-forbidden information out of reflections, sound, gaze, and background.",
+        "performance": "Turn goal/obstacle into observable behavior (breath held, grip tightening, eyes locked). Only details the frame can show.",
+        "rhythm": "On a cut: what new information arrives and which motion phase is interrupted. On a continuous take: camera path, height, what passes in front, and who focus lands on.",
+        "physical_consequence": "Carry damage, wetness, dropped props, and environment changes forward with a change log (when | subject | before→after | until which section).",
+        "duration_split": "Solve the whole film clock first, then split into supported clip lengths (4-15s). If a motion straddles a boundary, finish the phase in the next section's first local second."
+      },
+      "continue_vs_cut": {
+        "t2v": "New camera setup, new location, time jump, or non-overlapping cast — hard cut / new chain root.",
+        "continue": "Same shot still rolling; camera may keep moving but must not jump angle/framing; opening matches prior end.",
+        "chapter": "Continue chains never cross a chapter boundary; start each chapter with t2v."
+      },
+      "example_5s_beats": "0-1 s | Woman looks at the lock on the right, brows knit. Right wrist rises; key tip touches the slot. Belt-high three-quarter close from her left, locked, focus on tip. Warm wall light steady; hand shadow climbs the door. Low hum under one metal click.\n1-2 s | She stays left third, eyes on the lock, jaw softens. Right thumb pushes the key fully in, does not turn yet. Same close angle locked; lock sharp. Light held; shadow still. Brief scrape dies; hum remains. Door shut, key in right hand.\n2-3 s | … continue through 4-5 s the same way for the real story."
+    }
   },
   "_user": {
     "READ_ME_HUMAN": "Fill scenes + about here, or just write the scene count, topic and scenario in your chat message. Then send this WHOLE file to an AI.",
-    "READ_ME_AI": "The brief is in _user and/or the chat message (see _instructions.input_sources). Follow the human's scenario; invent only what is missing. Follow strict_section_contract and shot_structure exactly. Do not ask questions. Do not leave action/camera/audio blank, and explicitly fill character + location on every relevant section.",
+    "READ_ME_AI": "The brief is in _user and/or the chat message (see _instructions.input_sources). Follow _instructions.production_skills (mandatory per-second beats + five shot lines), strict_section_contract and shot_structure. Do not ask questions. Do not leave action/camera/audio/beats blank, and explicitly fill character + location on every relevant section.",
     "scenes": 12,
     "about": ""
   },

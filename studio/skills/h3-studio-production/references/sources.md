@@ -13,17 +13,21 @@ Consolidated 2026-11-23 from local files and accessible Codex conversations. Tit
 
 **Minimax kalite ayarını bul** (`01a0e5f7-5556-7233-8fa6-e0c0b8940748`) was sampled for relevance. Recent messages concern AkiFactory and do not verify H3 runtime behavior; they were not promoted into H3 production rules. The archived Codex-history listing returned no additional chats at the time of this review. Unrelated personal chats were excluded.
 
+### Film review, 2026-12-18
+
+Recent user messages in **İncele son eklenen özellikleri** and **15 saniyelik açılış promptu yaz** (01a2054b-0fa1-7c40-9a70-c7123420cc6c) call for explicit timing, motivated angle changes and simultaneous effects. **Müzik kanalı için video üret** (01a22c1e-ae63-7181-abde-8bf8c6504a37) illustrates why gravity and focus must be stated. **Yayıncı portresi oluştur** allows selective continuation. The current film brief requires [every second](shot-coverage.md). Earlier stories and render choices stay with their projects.
+
 ## Local technical sources
 
 - Existing installed `h3-studio-production` skill, its four references, license, UI metadata and explicit HTTP client: the starting point for this portable pack.
 - `studio/skills/h3-studio-authoring/SKILL.md`: project authoring, production purposes, cinematic language and JSON template routing.
 - `studio/prompts/h3_skill/SKILL.md`: bundled MiniMax prompt-writing guide routing. Base and Ref2VA formats remain distinct.
 - `studio/skills/catalog.json`, `studio/skills/vendor/`, `studio/lib/skills.py`: existing genre/craft packs. Their original files/attribution remain in place. The library applies craft guidance, not the vendors' external hosted pipelines.
-- `studio/schemas/`: standard/seamless import examples; actual `cinema.py` and server parser are the compatibility check.
-- `studio/lib/h3_image.py`: current separate-view image builder, reference/anchor conditioning and native image model recipe.
-- `studio/static/app.js`, LoRA catalog and job/graph records: draft adapter routing and effective settings; UI selection alone is insufficient evidence.
+- `studio/schemas/`: standard/seamless import examples embed `_instructions.production_skills` (second timeline, five coverage lines, film-direction cues) so a JSON-only handoff is self-contained; actual `cinema.py` and server parser are the compatibility check.
 - Ad, product-demo, and cinematic pacing rules in [ad-direction.md](ad-direction.md) were adapted on 2026-12-19 from motion-design practice (open on a subject-specific change, one connected proof, hold the result). Cinetic's Remotion compositor, type system, and score tools were not imported. H3 still generates picture and local sound; exact lettering stays a later pass.
 - On 2026-12-19 the short ad, product-demo, short-film, and handmade rules the in-app Director must follow were written into `studio/prompts/director_system.md`, the Cinema planner system text, and the FAZ B purpose lines. Skill file paths stay in the skill pack for assistants that can open files. The in-app model does not open those paths.
+- `studio/lib/h3_image.py`: current separate-view image builder, reference/anchor conditioning and native image model recipe.
+- `studio/static/app.js`, LoRA catalog and job/graph records: draft adapter routing and effective settings; UI selection alone is insufficient evidence.
 - `ROADMAP.md`: living priorities and deferred local Director/Rewrite design. Status must be rechecked, not inferred from this snapshot.
 - Local ASMR pack at `C:/Users/ERDIN/Desktop/tezgah-asmr/tezgah-asmr/` was the historical source for [craft-process.md](craft-process.md). Craft themes are summarized in the idea register. The old intake menu, fixed-duration template, and external image/video pipeline were not copied.
 - Legacy API note at `C:/Users/ERDIN/Documents/ChatGPT/minimax-h3-studio.git/pinokio_agent/skills/api/minimax-h3-studio/SKILL.md`: upload/generate/job retrieval and provenance guidance. It is a pointer source, not the actual running app repository.

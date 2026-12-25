@@ -46,7 +46,10 @@ def crop_main_face(source: Path, output: Path, model_folder: Path) -> Optional[P
     _, faces = detector.detect(image)
     if faces is None or not len(faces):
         return None
-    x, y, fw, fh = max(faces, key=lambda f: f[2] * f[3])[:4]
+    visible = [face for face in faces if face_is_visible(face)]
+    if not visible:
+        return None
+    x, y, fw, fh = max(visible, key=lambda f: f[2] * f[3])[:4]
     side = min(max(fw, fh) * HEAD_SCALE, w, h)
     cx, cy = x + fw / 2, y + fh / 2 - fh * 0.12
     left = int(min(max(cx - side / 2, 0), w - side))
@@ -100,8 +103,44 @@ def assign_places(points: list[dict]) -> list[dict]:
     return ranked
 
 
-def scan_video_faces(video: Path, model_folder: Path, preview_dir: Path, samples: int = 8) -> list[dict]:
-    """Sample a reference video and return one preview per distinct face."""
+def face_is_visible(face) -> bool:
+    """True when YuNet landmarks describe a visible face, not a back of the head."""
+    if face is None or len(face) < 15:
+        return False
+    x, y, fw, fh = [float(v) for v in face[:4]]
+    if fw < 24 or fh < 24 or float(face[14]) < 0.6:
+        return False
+    right_eye = (float(face[4]), float(face[5]))
+    left_eye = (float(face[6]), float(face[7]))
+    nose = (float(face[8]), float(face[9]))
+    right_mouth = (float(face[10]), float(face[11]))
+    left_mouth = (float(face[12]), float(face[13]))
+    points = (right_eye, left_eye, nose, right_mouth, left_mouth)
+
+    def inside(point: tuple[float, float], pad: float = 0.18) -> bool:
+        px, py = point
+        return (x - fw * pad) <= px <= (x + fw * (1 + pad)) and (y - fh * pad) <= py <= (y + fh * (1 + pad))
+
+    if not all(inside(point) for point in points):
+        return False
+    eye_span = abs(left_eye[0] - right_eye[0])
+    if eye_span < fw * 0.12:
+        return False
+    eye_y = (right_eye[1] + left_eye[1]) / 2
+    mouth_y = (right_mouth[1] + left_mouth[1]) / 2
+    if not (eye_y < nose[1] < mouth_y + fh * 0.08):
+        return False
+    if eye_y > y + fh * 0.62:
+        return False
+    xs = [point[0] for point in points]
+    ys = [point[1] for point in points]
+    if (max(xs) - min(xs)) < fw * 0.18 or (max(ys) - min(ys)) < fh * 0.18:
+        return False
+    return True
+
+
+def scan_video_faces(video: Path, model_folder: Path, preview_dir: Path, samples: int = 16) -> list[dict]:
+    """Sample a reference video and return one preview per distinct visible face."""
     import cv2
 
     cap = cv2.VideoCapture(str(video))
@@ -130,9 +169,9 @@ def scan_video_faces(video: Path, model_folder: Path, preview_dir: Path, samples
             if faces is None:
                 continue
             for face in faces:
-                x, y, fw, fh = [float(v) for v in face[:4]]
-                if fw < 24 or fh < 24:
+                if not face_is_visible(face):
                     continue
+                x, y, fw, fh = [float(v) for v in face[:4]]
                 crop = _head_crop(frame, x, y, fw, fh)
                 if crop is None:
                     continue
@@ -148,7 +187,14 @@ def scan_video_faces(video: Path, model_folder: Path, preview_dir: Path, samples
                 for at, track in enumerate(tracks):
                     if _shares_frame(track["hits"], det):
                         continue
-                    score = max(_track_score(hit, det) for hit in track["hits"])
+                    # Compare with the track's clearest crop. Matching any weaker
+                    # sample chains two different people into one lock.
+                    representative = max(track["hits"], key=lambda item: item["area"])
+                    if not _appearance_close(representative, det):
+                        continue
+                    if _identity_score(representative, det) < 0.50:
+                        continue
+                    score = _track_score(representative, det)
                     if score > best_score:
                         best_at, best_score = at, score
                 if best_at < 0:
@@ -218,17 +264,19 @@ def _face_signature(crop) -> dict:
 
     inner = crop[24:136, 36:124]
     gray = cv2.resize(cv2.cvtColor(inner, cv2.COLOR_BGR2GRAY), (24, 24), interpolation=cv2.INTER_AREA)
+    hsv = cv2.cvtColor(inner, cv2.COLOR_BGR2HSV)
     return {
         "hist": _face_hist(inner),
         "gray": gray.astype(np.float32),
         "hair": float(gray[:8, :].mean()),
+        "skin": hsv.reshape(-1, 3).mean(axis=0).astype(np.float32),
     }
 
 
 def _identity_score(previous: dict, current: dict) -> float:
     import cv2
 
-    if abs(float(previous["hair"]) - float(current["hair"])) > 45:
+    if abs(float(previous["hair"]) - float(current["hair"])) > 62:
         return -1.0
     hist = float(cv2.compareHist(previous["hist"], current["hist"], cv2.HISTCMP_CORREL))
     first = previous["gray"]
@@ -237,6 +285,18 @@ def _identity_score(previous: dict, current: dict) -> float:
     second = (second - second.mean()) / (float(second.std()) + 1e-3)
     shape = float((first * second).mean())
     return 0.6 * hist + 0.4 * shape
+
+
+def _appearance_close(previous: dict, current: dict) -> bool:
+    """Keep two people apart when inner-face scores look alike but skin does not."""
+    left = previous.get("skin")
+    right = current.get("skin")
+    if left is None or right is None:
+        return True
+    hue_gap = abs(float(left[0]) - float(right[0]))
+    hue_gap = min(hue_gap, 180.0 - hue_gap)
+    sat_gap = abs(float(left[1]) - float(right[1]))
+    return not (hue_gap > 28 and sat_gap > 18)
 
 
 def _shares_frame(hits: list[dict], det: dict) -> bool:
@@ -271,6 +331,8 @@ def merge_same_person(tracks: list[dict]) -> list[dict]:
     for left in range(len(tracks)):
         for right in range(left + 1, len(tracks)):
             if _distinct_in_one_frame(tracks[left]["hits"], tracks[right]["hits"]):
+                continue
+            if not _appearance_close(reps[left], reps[right]):
                 continue
             if _identity_score(reps[left], reps[right]) >= 0.62:
                 parent[find(right)] = find(left)

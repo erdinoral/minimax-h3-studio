@@ -9,8 +9,14 @@ from typing import Any, Optional
 from urllib.parse import unquote, urlparse
 
 # studio/ → launcher root → app/models/loras (Pinokio drive link)
+import os
+
 STUDIO_ROOT = Path(__file__).resolve().parent.parent
-LORAS_DIR = STUDIO_ROOT.parent / "app" / "models" / "loras"
+LORAS_DIR = (
+    Path(os.environ["H3_MODEL_ROOT"]) / "loras"
+    if os.environ.get("H3_STUDIO_TEST") == "1" and os.environ.get("H3_MODEL_ROOT")
+    else STUDIO_ROOT.parent / "app" / "models" / "loras"
+)
 
 CATALOG: list[dict[str, Any]] = [{
   'id': 'erosmax-beta1-fl2v-4step',

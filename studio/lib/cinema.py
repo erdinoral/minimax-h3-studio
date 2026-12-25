@@ -11,17 +11,19 @@ import uuid
 import zipfile
 from io import BytesIO
 from pathlib import Path
+import os
 from typing import Any, Optional
 
 from . import backdrop as chroma_backdrop
 
 STUDIO_ROOT = Path(__file__).resolve().parent.parent
-CINEMA_FILE = STUDIO_ROOT / "data" / "cinema.json"
-FILMS_DIR = STUDIO_ROOT / "data" / "films"
-REFS_DIR = STUDIO_ROOT / "data" / "refs"
-COMFY_INPUT_DIR = STUDIO_ROOT.parent / "app" / "input"
-MUSIC_DIR = STUDIO_ROOT / "data" / "music"
-LIBRARY_FILE = STUDIO_ROOT / "data" / "asset_library.json"
+DATA_ROOT = Path(os.environ["H3_STUDIO_DATA"]) if os.environ.get("H3_STUDIO_DATA") else STUDIO_ROOT / "data"
+CINEMA_FILE = DATA_ROOT / "cinema.json"
+FILMS_DIR = DATA_ROOT / "films"
+REFS_DIR = DATA_ROOT / "refs"
+COMFY_INPUT_DIR = Path(os.environ["H3_COMFY_INPUT"]) if os.environ.get("H3_STUDIO_TEST") == "1" and os.environ.get("H3_COMFY_INPUT") else STUDIO_ROOT.parent / "app" / "input"
+MUSIC_DIR = DATA_ROOT / "music"
+LIBRARY_FILE = DATA_ROOT / "asset_library.json"
 
 
 def _unlink_retry(path: Path, attempts: int = 8) -> bool:
@@ -953,12 +955,35 @@ def compose_h3_prompt(structured: Any, look_id: str = "") -> str:
     if s.get("action"):
         parts.append(f"Action: {s['action']}")
     if s.get("beats"):
-        beats = "; ".join(line.strip() for line in s["beats"].splitlines() if line.strip())
-        # AI-authored plans often repeat Action verbatim in Beats. Keep distinct
-        # chronology, but do not ask the model to perform the same action twice.
-        normalized = lambda value: ' '.join(str(value).split()).rstrip('.!?').casefold()
-        if normalized(beats) != normalized(s.get('action') or ''):
-            parts.append(f"Chronological action beats: {beats}" + ("" if beats.endswith((".", "!", "?")) else "."))
+        try:
+            from . import cinematic_craft as craft
+
+            raw_beats = str(s["beats"]).strip()
+            lines = [ln.strip() for ln in raw_beats.splitlines() if ln.strip()]
+            parsed_rows = craft.parse_beats(raw_beats)
+            # Prefer newline second-row format only for multi-line local clocks.
+            second_rows = len(lines) >= 2 and len(parsed_rows) >= 2
+            beat_block = craft.format_second_rows(parsed_rows) if second_rows else raw_beats
+        except Exception:
+            beat_block = "\n".join(
+                line.strip() for line in str(s["beats"]).splitlines() if line.strip()
+            )
+            second_rows = False
+        # Keep distinct chronology; do not duplicate Action verbatim as beats.
+        normalized = lambda value: " ".join(str(value).split()).rstrip(".!?").casefold()
+        if beat_block and normalized(beat_block.replace("\n", " ")) != normalized(
+            s.get("action") or ""
+        ):
+            if second_rows:
+                # Film-direction style: keep local-second rows as newlines.
+                parts.append(beat_block)
+            else:
+                # Legacy prose beats stay labeled for round-trip parsers.
+                parts.append(
+                    "Chronological action beats: "
+                    + beat_block
+                    + ("" if beat_block.endswith((".", "!", "?")) else ".")
+                )
     framing = s.get("camera_framing") or s.get("shot_scale")
     if framing:
         parts.append(f"Framing: {framing}.")
@@ -1008,7 +1033,19 @@ def compose_h3_prompt(structured: Any, look_id: str = "") -> str:
     if s.get("important"):
         parts.append(f"Constraints: {s['important']}")
 
-    multimodal = " ".join(p.strip() for p in parts if p.strip())
+    # Join with spaces for prose parts, but keep newline blocks from second rows.
+    joined: list[str] = []
+    for p in parts:
+        bit = str(p or "").strip()
+        if not bit:
+            continue
+        if "\n" in bit:
+            joined.append("\n" + bit + "\n")
+        else:
+            joined.append(bit)
+    multimodal = " ".join(joined)
+    multimodal = re.sub(r"[ \t]+\n", "\n", multimodal)
+    multimodal = re.sub(r"\n{3,}", "\n\n", multimodal).strip()
     if s.get("title"):
         multimodal = f"SCENE – {s['title']}. {multimodal}"
 
@@ -1071,6 +1108,13 @@ def parse_h3_prompt(text: Any) -> dict[str, str]:
     out = _clean_structured({})
     if not raw:
         return out
+    # Pull newline second-row timelines before whitespace collapse.
+    try:
+        from . import cinematic_craft as craft
+
+        extracted_beats = craft.extract_beats_from_h3_prompt(raw)
+    except Exception:
+        extracted_beats = ""
     packed = re.sub(r"\s+", " ", raw).strip()
     blocks = _H3_BLOCKS.search(packed)
     body = packed
@@ -1096,6 +1140,23 @@ def parse_h3_prompt(text: Any) -> dict[str, str]:
     for i, (_start, end, key) in enumerate(hits):
         stop = hits[i + 1][0] if i + 1 < len(hits) else len(body)
         out[key] = body[end:stop].strip()
+    if extracted_beats and not out.get("beats"):
+        out["beats"] = extracted_beats
+    # Strip leaked second rows from action when they were embedded as newlines.
+    if out.get("action") and extracted_beats:
+        act = out["action"]
+        for line in extracted_beats.splitlines():
+            frag = line.split("|", 1)[-1].strip()
+            if frag and frag in act:
+                act = act.replace(frag, " ")
+            # Also strip "0–1 s |" style prefixes left in collapsed text
+            act = re.sub(
+                r"\b\d+\s*[–\-—]\s*\d+\s*s\s*\|\s*",
+                " ",
+                act,
+                flags=re.I,
+            )
+        out["action"] = " ".join(act.split()).strip()
     dialogue_field = next((key for key in ("ending_frame", "camera", "action", "important")
                            if _H3_SAYS.search(out.get(key) or "")), "camera")
     cam = out.get(dialogue_field) or ""
@@ -1195,6 +1256,21 @@ def _clean_shot(item: Any, index: int = 0, look_id: str = "") -> dict[str, Any]:
         pass
     if item.get("audit_intent"):
         out["audit_intent"] = str(item["audit_intent"])[:4000]
+    try:
+        from .film_rules import copy_shot_direction
+        copy_shot_direction(item, out)
+    except Exception:
+        pass
+    source_text = str(item.get("source_text") or "").strip()
+    raw_text = str(item.get("text") or item.get("prompt") or item.get("h3Prompt") or "").strip()
+    if not source_text and raw_text and not _looks_like_h3_prompt(raw_text):
+        source_text = raw_text
+    if source_text:
+        out["source_text"] = source_text[:8000]
+    if composed:
+        out["production_prompt"] = composed
+    if isinstance(item.get("director_plan"), dict):
+        out["director_plan"] = item.get("director_plan")
     return out
 
 
@@ -1302,7 +1378,76 @@ def load() -> dict[str, Any]:
         data["script"] = "\n\n---\n\n".join(s["text"] for s in data["shots"] if s.get("text"))
     fp = data.get("film_plan")
     data["film_plan"] = _clean_film_plan(fp) if isinstance(fp, dict) else None
+    try:
+        from .film_rules import apply as apply_film_rules
+        apply_film_rules(data, refs_dir=REFS_DIR)
+    except Exception:
+        pass
+    try:
+        from .director_phase2 import apply_film_fields
+        apply_film_fields(data)
+    except Exception:
+        pass
+    try:
+        from .director_phase3 import apply_film_fields as apply_phase3
+        apply_phase3(data)
+    except Exception:
+        pass
     return data
+
+
+class CinemaConflict(Exception):
+    def __init__(self, payload: dict[str, Any]):
+        super().__init__(str(payload.get("message") or "cinema conflict"))
+        self.payload = payload
+
+
+def _raw_active() -> dict[str, Any]:
+    if not CINEMA_FILE.is_file():
+        return {}
+    try:
+        raw = json.loads(CINEMA_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    return raw if isinstance(raw, dict) else {}
+
+
+def save_from_client(data: dict[str, Any]) -> dict[str, Any]:
+    """Save a browser edit. A stale tab must not reactivate another film."""
+    incoming = dict(data or {})
+    prev = _raw_active()
+    active = str(prev.get("film_id") or "").strip()
+    film_id = str(incoming.get("film_id") or "").strip()
+    if active and film_id and film_id != active:
+        raise CinemaConflict({
+            "code": "film_mismatch",
+            "message": "The open film is no longer the active film.",
+            "film_id": active,
+            "title": str(prev.get("title") or ""),
+            "updated_at": prev.get("updated_at") or 0,
+            "requested_film_id": film_id,
+        })
+    expected = incoming.pop("base_updated_at", None)
+    current_updated = prev.get("updated_at")
+    if expected is not None and current_updated is not None and active and (not film_id or film_id == active):
+        try:
+            stale = abs(float(expected) - float(current_updated)) > 0.001
+        except (TypeError, ValueError):
+            stale = str(expected) != str(current_updated)
+        if stale:
+            raise CinemaConflict({
+                "code": "revision_mismatch",
+                "message": "The film changed while this edit was waiting.",
+                "film_id": active,
+                "title": str(prev.get("title") or ""),
+                "updated_at": current_updated,
+                "shots": [
+                    {"id": shot.get("id"), "selected_job": shot.get("selected_job") or ""}
+                    for shot in (prev.get("shots") or [])
+                    if isinstance(shot, dict) and shot.get("id")
+                ],
+            })
+    return save(incoming)
 
 
 def save(data: dict[str, Any], *, preserve_stills: bool = True,
@@ -1315,12 +1460,26 @@ def save(data: dict[str, Any], *, preserve_stills: bool = True,
                 prev = raw_prev
         except Exception:
             prev = {}
+    incoming_fid = str(data.get("film_id") or "").strip()
+    prev_fid = str(prev.get("film_id") or "").strip()
+    same_film = (not prev_fid) or (not incoming_fid) or incoming_fid == prev_fid
     if "shots" not in data:
-        data = {**data, "shots": prev.get("shots") or []}
+        data = {**data, "shots": (prev.get("shots") or []) if same_film else []}
     if "setup" not in data:
         data = {**data, "setup": prev.get("setup")}
     if "audio" not in data:
         data = {**data, "audio": prev.get("audio")}
+    film_scoped = (
+        "film_rules", "identities", "audience_reveals", "take_count", "reference_mode", "pilot",
+        "director_refs_enabled", "director_notes", "contact_sheets", "edit_history", "regional_marks",
+        "take_mode", "take_vary_seed",
+    )
+    if same_film:
+        for key in film_scoped:
+            if key not in data and key in prev:
+                data = {**data, key: prev.get(key)}
+    elif "identities" not in data:
+        data = {**data, "identities": []}
     if "image_provider" not in data:
         data = {**data, "image_provider": prev.get("image_provider") or "minimax"}
     for key in ("duration", "quality", "steps"):
@@ -1337,7 +1496,7 @@ def save(data: dict[str, Any], *, preserve_stills: bool = True,
         row = dict(x) if isinstance(x, dict) else {"text": x}
         incoming = _clean_structured(row.get("structured"))
         if not _has_author_fields(incoming) and str(row.get("id") or "") not in (replace_text_ids or set()):
-            older = prev_by_id.get(str(row.get("id") or ""))
+            older = prev_by_id.get(str(row.get("id") or "")) if same_film else None
             if isinstance(older, dict):
                 prev_s = _clean_structured(older.get("structured"))
                 if _has_author_fields(prev_s):
@@ -1416,7 +1575,7 @@ def save(data: dict[str, Any], *, preserve_stills: bool = True,
         "updated_at": _now(),
     }
     outline = data.get("shotOutline")
-    if outline is None:
+    if outline is None and same_film:
         outline = prev.get("shotOutline")
     if isinstance(outline, list) and outline:
         out["shotOutline"] = outline
@@ -1425,7 +1584,7 @@ def save(data: dict[str, Any], *, preserve_stills: bool = True,
     if "pending_produce" in data:
         pend = data.get("pending_produce")
         out["pending_produce"] = pend if isinstance(pend, dict) else None
-    else:
+    elif same_film:
         prev_pend = prev.get("pending_produce")
         if isinstance(prev_pend, dict):
             out["pending_produce"] = prev_pend
@@ -1433,10 +1592,54 @@ def save(data: dict[str, Any], *, preserve_stills: bool = True,
     if "build_plan" in data:
         plan = data.get("build_plan")
         out["build_plan"] = plan if isinstance(plan, dict) else None
-    else:
+    elif same_film:
         prev_plan = prev.get("build_plan")
         if isinstance(prev_plan, dict):
             out["build_plan"] = prev_plan
+    if "duration_plan" in data:
+        planned = data.get("duration_plan")
+        out["duration_plan"] = planned if isinstance(planned, dict) else None
+    elif same_film and isinstance(prev.get("duration_plan"), dict):
+        out["duration_plan"] = prev.get("duration_plan")
+    try:
+        from .film_rules import apply as apply_film_rules, clean_rules, clean_reveals
+        out["film_rules"] = clean_rules(
+            data["film_rules"] if "film_rules" in data else (prev.get("film_rules") if same_film else {})
+        )
+        if "identities" in data:
+            out["identities"] = data.get("identities") if isinstance(data.get("identities"), list) else []
+        elif same_film and "identities" in prev:
+            out["identities"] = prev.get("identities")
+        else:
+            out["identities"] = []
+        out["audience_reveals"] = clean_reveals(
+            data["audience_reveals"] if "audience_reveals" in data else (prev.get("audience_reveals") if same_film else [])
+        )
+        apply_film_rules(out, refs_dir=REFS_DIR)
+    except Exception:
+        pass
+    try:
+        from .director_phase2 import apply_film_fields
+        for key in ("take_count", "reference_mode", "pilot", "director_refs_enabled", "take_mode", "take_vary_seed"):
+            if key in data:
+                out[key] = data.get(key)
+            elif same_film and key in prev:
+                out[key] = prev.get(key)
+        apply_film_fields(out)
+    except Exception:
+        pass
+    try:
+        from .director_phase3 import apply_film_fields as apply_phase3
+        for key in ("director_notes", "contact_sheets", "edit_history", "regional_marks"):
+            if key in data:
+                out[key] = data.get(key)
+            elif same_film and key in prev:
+                out[key] = prev.get(key)
+        from .director_phase3 import record_selection_change
+        record_selection_change(out, prev)
+        apply_phase3(out)
+    except Exception:
+        pass
     CINEMA_FILE.parent.mkdir(parents=True, exist_ok=True)
     CINEMA_FILE.write_text(json.dumps(out, indent=2, ensure_ascii=False), encoding="utf-8")
     _archive_film(out)
@@ -1558,6 +1761,8 @@ def _keep_asset_stills(incoming: list[Any], previous: list[Any]) -> list[Any]:
                 item["images"] = list(prev.get("images") or [])
                 item["image"] = prev.get("image") or ""
                 item["url"] = prev.get("url") or ""
+        if prev and prev.get("director_refs") and not item.get("director_refs"):
+            item["director_refs"] = prev.get("director_refs")
         out.append(item)
     return out
 
@@ -1664,6 +1869,12 @@ def _clean_asset(item: Any, kind: str) -> dict[str, Any]:
     voice_audio = str(item.get("voice_audio") or "").strip()
     if voice_audio:
         out["voice_audio"] = Path(voice_audio).name
+    if item.get("director_refs"):
+        try:
+            from .director_phase2 import clean_director_refs
+            out["director_refs"] = clean_director_refs(item.get("director_refs"))
+        except Exception:
+            pass
     return out
 
 
@@ -1772,6 +1983,11 @@ def asset_mentioned(text: str, asset: dict[str, Any]) -> bool:
     if asset.get("kind") == "character":
         # Generated scene prompts contain a film-wide voice bible and dialogue
         # addressing off-screen actors. Those are not visual cast selections.
+        try:
+            from .film_rules import strip_managed
+            text = strip_managed(text or "")
+        except Exception:
+            text = text or ""
         cast = re.search(r"\bMain characters?\s*:\s*(.*?)(?=\s+Opening composition\s*:|\n|$)", text or "", re.I)
         if cast:
             text = cast.group(1)
@@ -2554,6 +2770,11 @@ def ingest_from_director_brief(brief: dict[str, Any], role_script: str = "") -> 
         elif str(loc).strip():
             locs.append({"name": str(loc).strip(), "notes": ""})
     shots: list[dict[str, Any]] = []
+    try:
+        from . import cinematic_craft as craft
+    except Exception:
+        craft = None  # type: ignore
+    clip = int(brief.get("clipDurationSec") or 5)
     for i, s in enumerate(brief.get("shots") or []):
         if isinstance(s, dict):
             text = str(
@@ -2561,11 +2782,59 @@ def ingest_from_director_brief(brief: dict[str, Any], role_script: str = "") -> 
             ).strip()
             link = str(s.get("linkToPrev") or "")
             mode = "t2v" if i == 0 or link == "standalone" else "continue"
+            dur = int(s.get("durationSec") or clip or 5)
+            structured = s.get("structured") if isinstance(s.get("structured"), dict) else {}
+            beats = str(
+                structured.get("beats") or s.get("beats") or ""
+            ).strip()
+            ensured: dict[str, Any] = {}
+            if craft is not None:
+                if not beats:
+                    beats = craft.extract_beats_from_h3_prompt(text, dur)
+                ensured = craft.ensure_second_timeline(
+                    {
+                        **structured,
+                        "beats": beats,
+                        "action": str(s.get("action") or structured.get("action") or ""),
+                        "camera": str(s.get("camera") or structured.get("camera") or ""),
+                        "opening_frame": str(
+                            s.get("opening_frame")
+                            or s.get("endFrame")
+                            or structured.get("opening_frame")
+                            or ""
+                        ),
+                        "ending_frame": str(
+                            s.get("ending_frame")
+                            or s.get("endFrame")
+                            or structured.get("ending_frame")
+                            or ""
+                        ),
+                        "h3Prompt": text,
+                    },
+                    dur,
+                    repair=True,
+                )
+                beats = str(ensured.get("beats") or "")
+                if beats and text:
+                    text = craft.inject_second_rows_into_h3_prompt(text, beats, dur)
+            row: dict[str, Any] = {"text": text, "mode": mode}
+            if beats:
+                struct_out = {
+                    **(structured if isinstance(structured, dict) else {}),
+                    "beats": beats,
+                }
+                if craft is not None:
+                    for k in ("opening_frame", "ending_frame"):
+                        if ensured.get(k):
+                            struct_out[k] = ensured[k]
+                row["structured"] = struct_out
+            if text:
+                shots.append(row)
         else:
             text = str(s).strip()
             mode = "t2v" if i == 0 else "continue"
-        if text:
-            shots.append({"text": text, "mode": mode})
+            if text:
+                shots.append({"text": text, "mode": mode})
     parsed = {
         "title": str(brief.get("title") or brief.get("logline") or "").strip(),
         "characters": chars,
@@ -2653,6 +2922,13 @@ def new_film() -> dict[str, Any]:
     save(load())
     blank = json.loads(json.dumps(_EMPTY))
     blank["film_id"] = uuid.uuid4().hex[:10]
+    blank["identities"] = []
+    blank["film_rules"] = {}
+    blank["audience_reveals"] = []
+    blank["characters"] = []
+    blank["locations"] = []
+    blank["creatures"] = []
+    blank["vehicles"] = []
     return save(blank)
 
 
@@ -2688,6 +2964,7 @@ def delete_film(film_id: str) -> dict[str, Any]:
         # Do not create a new UUID when the last film is deleted.
         blank = json.loads(json.dumps(_EMPTY))
         blank["film_id"] = fid
+        blank["identities"] = []
         save(blank)
         return load()
     return active
@@ -2729,9 +3006,19 @@ def produce_preview(lib: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     for s in lib.get("shots") or []:
         if not isinstance(s, dict) or not (s.get("text") or "").strip():
             continue
-        text = apply_look(s["text"], head)
-        bound = bind_prompt(text, lib=lib)
-        refs = bound.get("ref_images") or []
+        try:
+            from .director_identity import prompt_for_shot
+            text = prompt_for_shot(s, lib, silent)
+        except Exception:
+            text = apply_look(s["text"], head)
+        try:
+            from .film_rules import references_for_shot, strip_managed
+            scoped = references_for_shot(s, lib, REFS_DIR)
+            bound = bind_prompt(strip_managed(s.get("text") or ""), lib=lib)
+            refs = [file for row in scoped for file in (row.get("files") or [])] or (bound.get("ref_images") or [])
+        except Exception:
+            bound = bind_prompt(text, lib=lib)
+            refs = bound.get("ref_images") or []
         if refs:
             has_stills = True
         shots.append(
@@ -2740,7 +3027,7 @@ def produce_preview(lib: Optional[dict[str, Any]] = None) -> dict[str, Any]:
                 "mode": s.get("mode") or "t2v",
                 "calls": shot_calls(s.get("text") or "", lib),
                 "refs": len(refs),
-                "prompt": bound.get("prompt") or text,
+                "prompt": text,
             }
         )
     return {
@@ -3165,6 +3452,15 @@ def _section_from_shot(shot: Any) -> dict[str, Any]:
         copy_build_fields(shot, row)
     except Exception:
         pass
+    if shot.get("state_events"):
+        row["state_events"] = shot.get("state_events")
+    if shot.get("physical_events"):
+        row["physical_events"] = shot.get("physical_events")
+    if shot.get("local_objects"):
+        row["local_objects"] = shot.get("local_objects")
+    for key in ("withheld", "reveal"):
+        if shot.get(key):
+            row[key] = shot.get(key)
     return row
 
 
@@ -3351,6 +3647,11 @@ def _shot_from_section(item: Any, index: int, look_id: str = "") -> dict[str, An
         copy_build_fields(item, payload)
     except Exception:
         pass
+    try:
+        from .film_rules import copy_shot_direction
+        copy_shot_direction(item, payload)
+    except Exception:
+        pass
     return _clean_shot(payload, index, look_id=look_id)
 
 
@@ -3358,7 +3659,7 @@ def export_project_json() -> dict[str, Any]:
     """Portable content package. Production settings always stay in Studio."""
     data = load()
     shots = [s for s in (data.get("shots") or []) if isinstance(s, dict)]
-    return {
+    payload = {
         "schema": CINEMA_JSON_SCHEMA,
         "title": str(data.get("title") or "").strip(),
         "logline": str(data.get("role_script") or "").strip()[:4000],
@@ -3368,6 +3669,25 @@ def export_project_json() -> dict[str, Any]:
         "vehicles": [_asset_public(x, "vehicle") for x in (data.get("vehicles") or [])],
         "sections": [_section_from_shot(s) for s in shots],
     }
+    rules = data.get("film_rules") if isinstance(data.get("film_rules"), dict) else {}
+    if any(str(rules.get(key) or "").strip() for key in rules):
+        payload["film_rules"] = rules
+    if data.get("audience_reveals"):
+        payload["audience_reveals"] = data.get("audience_reveals")
+    if data.get("identities"):
+        payload["identities"] = data.get("identities")
+    if data.get("director_refs_enabled") or data.get("reference_mode") == "sheet" or int(data.get("take_count") or 1) != 1 or (data.get("pilot") or {}).get("seconds"):
+        payload["reference_mode"] = data.get("reference_mode") or "separate"
+        payload["take_count"] = data.get("take_count") or 1
+        payload["pilot"] = data.get("pilot") or {}
+        payload["director_refs_enabled"] = bool(data.get("director_refs_enabled"))
+    if data.get("director_notes") or data.get("contact_sheets") or (data.get("edit_history") or {}).get("past") or data.get("regional_marks"):
+        payload["director_notes"] = data.get("director_notes") or []
+        payload["contact_sheets"] = data.get("contact_sheets") or {}
+        payload["edit_history"] = data.get("edit_history") or {}
+        if data.get("regional_marks"):
+            payload["regional_marks"] = data.get("regional_marks")
+    return payload
 
 
 def _coerce_project_payload(raw: Any) -> dict[str, Any]:
@@ -3485,8 +3805,28 @@ def import_project_json(
         # A new film must inherit the UI production choices, not JSON defaults.
         for key in ("setup", "audio", "duration", "quality", "steps", "seed", "seed_lock", "studio_mode"):
             data[key] = json.loads(json.dumps(cur.get(key)))
+        if isinstance(payload.get("film_rules"), dict):
+            data["film_rules"] = payload.get("film_rules")
+        if isinstance(payload.get("audience_reveals"), list):
+            data["audience_reveals"] = payload.get("audience_reveals")
+        if isinstance(payload.get("identities"), list):
+            data["identities"] = payload.get("identities")
+        else:
+            data["identities"] = []
+        for key in ("take_count", "reference_mode", "pilot", "director_refs_enabled", "director_notes", "contact_sheets", "edit_history", "regional_marks", "take_mode", "take_vary_seed"):
+            if key in payload:
+                data[key] = payload.get(key)
     else:
         data = cur
+        if isinstance(payload.get("film_rules"), dict):
+            data["film_rules"] = payload.get("film_rules")
+        if isinstance(payload.get("audience_reveals"), list):
+            data["audience_reveals"] = payload.get("audience_reveals")
+        if isinstance(payload.get("identities"), list):
+            data["identities"] = payload.get("identities")
+        for key in ("take_count", "reference_mode", "pilot", "director_refs_enabled", "director_notes", "contact_sheets", "edit_history", "regional_marks"):
+            if key in payload:
+                data[key] = payload.get(key)
 
     title = str(payload.get("title") or payload.get("name") or data.get("title") or "").strip()
     about = str(payload.get("about") or user_meta.get("about") or "").strip()

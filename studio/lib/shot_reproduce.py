@@ -85,6 +85,11 @@ def clone(source, *, single_scene=True):
                batch_index=1, batch_total=1, cinema_batch=str(uuid.uuid4())[:8])
     if job.get('continuum_run'):
         job['continuum_run'] = 'studio_' + uuid.uuid4().hex
+    if job.get('mode') == 'continuum' and not job.get('continue_from') and not job.get('continuum_resume'):
+        # Rebuild a full run from its pinned inputs. Cached Spectrum bindings
+        # belong to the old run, even when supplied by a gallery snapshot.
+        for key in ('continuum_base_graph', 'continuum_model_link', 'continuum_sigma_link'):
+            job.pop(key, None)
     if job.get('director_chain_role') == 'new':
         job['director_root_id'] = job['id']
     # Pin the actual stack, including automatic continuation adapters.

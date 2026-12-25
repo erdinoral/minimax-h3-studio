@@ -12,9 +12,7 @@ User-approved direction (24 November 2026): distribute H3 Studio as a standalone
 
 ### High
 
-1. **Continuum reliability.** Verify recovery from the last confirmed segment, regeneration from a selected segment, and face, framing and audio continuity on a long project.
-2. **Director and storyboard.** Show chapter frames side by side, generate only approved shots, choose takes for continuation, and add pose, motion and costume reference cards.
-3. **Motion target selection.** Select a face or object in the source clip, preview tracking, and allow reselection after cuts.
+The previous high-priority path is complete: Continuum reliability, Director and storyboard, and Motion target selection.
 
 ### Medium
 
@@ -30,6 +28,9 @@ User-approved direction (24 November 2026): distribute H3 Studio as a standalone
 ## Now / recently shipped
 
 - [x] Prompt Library fundamentals (categories, preview cards, and local saves)
+- [x] Continuum reliability (resume from the last verified segment and long-render continuity)
+- [x] Director and storyboard (approved shots, take selection, and pose/motion/costume reference cards)
+- [x] Motion target selection (pick a face or object and preview tracking)
 - [ ] Prompt Library community contributions (account-free submissions, private review, and approved catalog)
 
 - [x] Chapter-scoped produce (active chapter only)

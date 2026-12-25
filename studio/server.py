@@ -33,6 +33,7 @@ _director_progress: contextvars.ContextVar = contextvars.ContextVar(
 )
 
 from lib import h3_enhancements, continuum, video_labels, video_upscale, native_continuation, motion_long, face_crop
+from lib import swap_bindings as swap_map
 from lib import local_quality
 from lib import h3_acceleration, render_control, diagnostics
 from lib import motionbricks
@@ -117,6 +118,7 @@ from lib.director import (
     _clean_shot,
     force_continue_chain,
     expected_shot_count,
+    infer_continue_chain_intent,
     MIN_H3_PROMPT_CHARS,
 )
 from lib.frames import duration_to_length, extract_audio, extract_audio_tail, extract_last_frame, resize_image, strip_audio, trim_short_clip
@@ -138,26 +140,41 @@ from lib.ollama import OllamaClient
 from lib import slog
 from lib import cinema
 from lib import cinema_planner
+from lib import story_memory
+from lib import cinematic_craft
 from lib import asset_references
 from lib import director_identity
+from lib import film_rules
+from lib import director_phase2
+from lib import director_phase3
+from lib import director_scope
+from lib import director_plan
+from lib import embedded_llm as embedded_llm_mod
+from lib.llm_runtime import GpuBusy, gpu_gate
 from lib import donors as donor_roll
 from lib import studio_update
 
 ROOT = Path(__file__).resolve().parent
-DATA = ROOT / "data"
+_TEST_ISOLATION = None
+if os.environ.get("H3_STUDIO_TEST") == "1":
+    from lib.test_isolation import require_isolated_paths
+    _TEST_ISOLATION = require_isolated_paths()
+DATA = Path(_TEST_ISOLATION["data"]) if _TEST_ISOLATION else (Path(os.environ["H3_STUDIO_DATA"]) if os.environ.get("H3_STUDIO_DATA") else ROOT / "data")
 CLIPS = DATA / "clips"
 FRAMES = DATA / "frames"
-GALLERY = DATA / "gallery"
+GALLERY = Path(_TEST_ISOLATION["gallery"]) if _TEST_ISOLATION else DATA / "gallery"
 REFS = DATA / "refs"
 REF_VIDEOS = DATA / "ref_videos"
 REF_AUDIOS = DATA / "ref_audio"
 MUSIC = DATA / "music"
 CINEMA_FINALS = DATA / "cinema_finals"
-COMFY_ROOT = ROOT.parent / "app"
-COMFY_OUTPUT = COMFY_ROOT / "output"
-COMFY_INPUT = COMFY_ROOT / "input"
+COMFY_ROOT = Path(_TEST_ISOLATION["models"]).parent if _TEST_ISOLATION else ROOT.parent / "app"
+COMFY_OUTPUT = Path(_TEST_ISOLATION["output"]) if _TEST_ISOLATION else COMFY_ROOT / "output"
+COMFY_INPUT = Path(_TEST_ISOLATION["input"]) if _TEST_ISOLATION else COMFY_ROOT / "input"
 ALLOWED_DURATIONS = (2, 3, 4, 5, 6, 8, 10, 15)
-LOGS = ROOT / "logs"
+LOGS = Path(_TEST_ISOLATION["logs"]) if _TEST_ISOLATION else ROOT / "logs"
+if _TEST_ISOLATION:
+    tempfile.tempdir = str(_TEST_ISOLATION["tmp"])
 JOBS_FILE = DATA / "jobs.json"
 GALLERY_FILE = DATA / "gallery.json"
 REFS_META_FILE = DATA / "refs_meta.json"
@@ -239,16 +256,26 @@ def _prompt_optimize_instruction(enabled: bool) -> str:
         "\n\nPROMPT OPTIMIZE: Edit the draft into H3 Studio author fields, then the "
         "official three-block H3 prompt: integrated_multimodal_description / "
         "overall_soundscape / non_diegetic_music. Keep names, wardrobe, location, "
-        "camera, <d>[Lang]…</d> dialogue, and silent/audio intent. No commentary."
+        "camera, <d>[Lang]…</d> dialogue, silent/audio intent, opening_frame, "
+        "ending_frame, beats (second-by-second rows), reference_subjects, "
+        "reference_environment, and camera_* fields. Never delete or collapse "
+        "local-second timeline rows. No commentary."
     )
 
 
 def _seed_scene_structured(raw: str) -> dict[str, str]:
     parsed = cinema.parse_h3_prompt(raw)
     if cinema._has_author_fields(parsed):
+        if not str(parsed.get("beats") or "").strip():
+            extracted = cinematic_craft.extract_beats_from_h3_prompt(raw)
+            if extracted:
+                parsed["beats"] = extracted
         return parsed
     seeded = cinema._clean_structured({})
     seeded["action"] = (raw or "").strip()
+    extracted = cinematic_craft.extract_beats_from_h3_prompt(raw)
+    if extracted:
+        seeded["beats"] = extracted
     return seeded
 
 
@@ -264,6 +291,11 @@ def _structured_from_rewrite_payload(raw: Any, seed: dict[str, str]) -> dict[str
         text = str(val).strip()
         if text:
             merged[key] = text
+    # Never drop protected continuity/timeline fields when the model omits them.
+    for key in cinematic_craft.PRESERVE_REWRITE_KEYS:
+        old = str(seed.get(key) or "").strip()
+        if old and not str(merged.get(key) or "").strip():
+            merged[key] = old
     return merged
 
 
@@ -273,6 +305,7 @@ async def _rewrite_scene_text(
     enabled: bool,
     context: str = "",
     require: bool = False,
+    duration: Optional[int] = None,
 ) -> str:
     """Polish a Sahne draft into H3 Studio fields, then compose the official 3-block prompt."""
     text = (raw or "").strip()
@@ -285,6 +318,10 @@ async def _rewrite_scene_text(
             raise HTTPException(503, "The Director LLM is not ready — set a model/key in Settings") from e
         return text
     seed = _seed_scene_structured(text)
+    dur = int(duration or 5)
+    if dur not in (2, 3, 4, 5, 6, 8, 10, 15):
+        dur = 5
+    preserve_list = ", ".join(cinematic_craft.PRESERVE_REWRITE_KEYS)
     sys = (
         "You are the MiniMax H3 prompt editor for H3 Studio. "
         "Edit the user's draft into our author fields. Do not invent a new story. "
@@ -292,13 +329,18 @@ async def _rewrite_scene_text(
         "Dialogue may stay in the spoken language; set dialogue_lang (auto|tr|en|ar|…). "
         "Return ONLY JSON with string fields: "
         "title, location, character, action, dialogue, dialogue_lang, camera, "
-        "visual_style, audio, music, important. "
+        "visual_style, audio, music, important, beats, opening_frame, ending_frame, "
+        "reference_subjects, reference_environment, camera_framing, camera_angle, "
+        "camera_movement, camera_amplitude, camera_speed, camera_target, transition. "
         "action = this clip only, present tense, visible. "
         "camera = shot size / move. "
+        "beats = multiline local-second rows (0–1 s | …) covering the clip; never delete them. "
+        f"Never empty these if present in CURRENT FIELDS: {preserve_list}. "
         "visual_style = Live-action, cinematic unless the draft asks otherwise. "
         "audio = diegetic. music = N/A unless the user asked for score. "
         "important = must-lock constraints only. "
-        "No markdown, no extra keys, no explanation."
+        "No markdown, no extra keys, no explanation.\n"
+        + cinematic_craft.select_packs("rewrite")
         + _prompt_optimize_instruction(True)
     )
     if context.strip():
@@ -326,6 +368,13 @@ async def _rewrite_scene_text(
         merged = _structured_from_rewrite_payload(payload, seed)
         if not cinema._has_author_fields(merged) and cinema._looks_like_h3_prompt(out):
             merged = cinema.parse_h3_prompt(out)
+        integrity = cinematic_craft.timeline_integrity(seed, merged, dur)
+        if not integrity["ok"]:
+            slog.warn("prompt rewrite integrity fail", lost=integrity.get("lost"))
+            if require:
+                # Prefer original over a rewrite that dropped critical timeline/identity.
+                return text
+            return text
         composed = cinema.compose_h3_prompt(merged)
         if composed:
             return composed
@@ -352,6 +401,8 @@ def _normalize_http_url(raw: str, default: str) -> str:
 
 
 COMFY_URL = _normalize_http_url(os.environ.get("COMFY_URL") or "", "http://127.0.0.1:8188")
+if _TEST_ISOLATION and COMFY_URL.rstrip("/") != str(_TEST_ISOLATION["comfy_url"]).rstrip("/"):
+    raise RuntimeError("Isolated Studio refused a Comfy URL that was not verified")
 OLLAMA_URL = _normalize_http_url(os.environ.get("OLLAMA_URL") or "", "http://127.0.0.1:11434")
 HOST = os.environ.get("STUDIO_HOST", "127.0.0.1")
 PORT = int(os.environ.get("STUDIO_PORT", "8787"))
@@ -728,7 +779,7 @@ def _lora_for_graph(job: dict) -> tuple[Optional[str], float | dict[str, float]]
         return None, 1.0
     mode = (job.get("mode") or "t2v").lower()
     graph = "ref2va" if mode in ("ref", "face", "v2v", "face_continue", "audio_continue") else "fl2va"
-    if job.get("scene_audio_file") and job.get("scene_audio_mode") == "reference":
+    if job.get("scene_audio_file") and job.get("scene_audio_mode") in ("reference", "performance"):
         graph = "ref2va"
     if mode == "continuum" and (job.get("ref_images") or job.get("continuum_ref_video")):
         graph = "ref2va"
@@ -1000,6 +1051,9 @@ def _purge_id_files(item_id: str, extra: Optional[list[Path]] = None) -> None:
 
 def _sweep_orphaned_media() -> dict[str, int]:
     """Drop Comfy/studio leftovers whose gallery item was already deleted."""
+    # An isolated data directory does not own the shared Comfy input/output folders.
+    if os.environ.get("H3_STUDIO_DATA") or os.environ.get("H3_STUDIO_TEST") == "1":
+        return {"comfy_out": 0, "comfy_in": 0, "gallery_orphan": 0, "mux_tmp": 0}
     keep = _keep_media_ids()
     keep_prefix = {k[:8] for k in keep if len(k) >= 8}
     removed = {"comfy_out": 0, "comfy_in": 0, "gallery_orphan": 0, "mux_tmp": 0}
@@ -1204,6 +1258,8 @@ def _save_jobs_throttled(min_interval: float = 1.0) -> None:
 def _ensure_queue_loop() -> None:
     """Restart queue worker if it died (CancelledError leak, crash, etc.)."""
     global _queue_task
+    if _TEST_ISOLATION:
+        return
     if _queue_task is not None and not _queue_task.done():
         return
     reason = "ilk start"
@@ -1387,6 +1443,8 @@ class GenerateBody(BaseModel):
     v2v_role: Optional[str] = None
     # FaceSwap only: place phrase from a scanned source face, such as "person on the left".
     face_lock: Optional[str] = Field(None, max_length=80)
+    # Optional multi-target map: [{target_id, target_label, ref_name}]. 0/1 keeps the single-target path.
+    swap_bindings: Optional[list[dict[str, Any]]] = None
     audio_continuity: bool = False
     # match = scale to gen area; max = best identity (face default)
     ref_image_size: Optional[str] = None
@@ -1541,6 +1599,9 @@ class CinemaProduceBody(BaseModel):
     # Card stills: "image_studio" = H3-Image, "minimax" = last frame of a short H3 video.
     image_provider: str = "image_studio"
     post_pass: Optional[str] = None
+    take_count: Optional[int] = None
+    take_mode: Optional[str] = None
+    take_vary_seed: Optional[bool] = None
 
     @field_validator("seed", "steps", mode="before")
     @classmethod
@@ -1572,6 +1633,9 @@ class CinemaSingleProduceBody(BaseModel):
     post_pass: Optional[str] = None
     # Card stills: "image_studio" = H3-Image, "minimax" = last frame of a short H3 video.
     image_provider: str = "image_studio"
+    take_count: Optional[int] = None
+    take_mode: Optional[str] = None
+    take_vary_seed: Optional[bool] = None
 
 
 class StoryboardBody(BaseModel):
@@ -1616,6 +1680,7 @@ class StoryboardBody(BaseModel):
 
 
 class DirectorChatBody(BaseModel):
+    expected_film_id: Optional[str] = None
     lora_names: list[str] = Field(default_factory=list, max_length=5)
     session_id: Optional[str] = None
     message: str = ""
@@ -1827,7 +1892,7 @@ async def _generate_shot_outline(brief: dict, model: str) -> dict:
     messages = [
         {
             "role": "system",
-            "content": system_prompt()
+            "content": system_prompt() + _story_context.get()
             + "\n\nFAZ A only: return shotOutline JSON. No h3Prompt. No chat.",
         },
         {"role": "user", "content": outline_generation_user_prompt(brief)},
@@ -1901,7 +1966,7 @@ async def _write_one_shot_from_outline(
             {
                 "role": "system",
                 "content": (
-                    system_prompt()
+                    system_prompt() + _story_context.get()
                     + "\n\nFAZ B: write exactly ONE shot JSON. No chat. "
                     f"h3Prompt ≥{MIN_H3_PROMPT_CHARS} chars, English SCENE only. "
                     "Never use filler templates."
@@ -2128,6 +2193,34 @@ _announce_task: asyncio.Task | None = None
 _STARTUP_SESSION_ID = uuid.uuid4().hex
 
 
+async def _startup_housekeeping() -> None:
+    """Gallery backfill, orphan sweep and LLM probe — not required to open the UI."""
+    global _director_model
+    for j in list(_jobs):
+        if j.get("status") == "done":
+            try:
+                _archive_job_to_gallery(j)
+            except Exception as e:
+                slog.warn("startup gallery backfill", job=str(j.get("id", ""))[:8], err=e)
+    try:
+        _sweep_orphaned_media()
+    except Exception as e:
+        slog.warn("orphan media sweep failed", err=e)
+    try:
+        probe = await llm.probe()
+        _director_model = probe.get("default_model")
+        slog.info(
+            "llm ok",
+            provider=probe.get("provider"),
+            model=_director_model,
+            online=probe.get("online"),
+            detail=probe.get("detail"),
+        )
+    except Exception as e:
+        _director_model = None
+        slog.warn("llm probe fail", err=e)
+
+
 @app.on_event("startup")
 async def startup():
     global _announce_task
@@ -2148,17 +2241,10 @@ async def startup():
     _load_gallery()
     _load_sessions()
     _recover_motion_flags(_jobs)
-    # Backfill: any done job with a local file → permanent gallery
-    for j in _jobs:
-        if j.get("status") == "done":
-            try:
-                _archive_job_to_gallery(j)
-            except Exception as e:
-                slog.warn("startup gallery backfill", job=str(j.get("id", ""))[:8], err=e)
-    try:
-        _sweep_orphaned_media()
-    except Exception as e:
-        slog.warn("orphan media sweep failed", err=e)
+    if _TEST_ISOLATION:
+        slog.info("isolated test mode", data=str(DATA), gallery=str(GALLERY), comfy=COMFY_URL)
+        slog.info("studio ready", url=f"{HOST}:{PORT}")
+        return
     # Resume: keep prompt_id if Comfy still has it; otherwise re-queue cleanly.
     live_pids: set[str] = set()
     try:
@@ -2222,24 +2308,15 @@ async def startup():
     _save_jobs()
     slog.info("jobs loaded", count=len(_jobs))
     global _queue_task, _queue_supervisor, _director_model
-    try:
-        probe = await llm.probe()
-        _director_model = probe.get("default_model")
-        slog.info(
-            "llm ok",
-            provider=probe.get("provider"),
-            model=_director_model,
-            online=probe.get("online"),
-            detail=probe.get("detail"),
-        )
-    except Exception as e:
-        _director_model = None
-        slog.warn("llm probe fail", err=e)
+    _director_model = None
     _ensure_queue_loop()
     if _queue_supervisor is None or _queue_supervisor.done():
         _queue_supervisor = asyncio.create_task(
             _queue_supervisor_loop(), name="h3-queue-supervisor"
         )
+    # Housekeeping after the listening URL is free to announce — UI opens ready
+    # for queue/Comfy; gallery/LLM finish in the background.
+    asyncio.create_task(_startup_housekeeping(), name="h3-startup-housekeeping")
     slog.info("studio ready", url=f"{HOST}:{PORT}")
     notifier.set_quality_handler(_queue_phone_render)
     global _telegram_poll_task
@@ -2751,12 +2828,19 @@ async def cancel_job(job_id: str):
 
 
 async def _free_llm_for_production() -> list[str]:
-    """Unload local Ollama models so VRAM is free for Comfy/H3 (cloud LLM = no-op)."""
+    """Unload local director models so VRAM is free for Comfy/H3. Ordinary renders do not load a model."""
     global _last_llm_free_at
-    if llm.provider() != "ollama":
+    try:
+        gpu_gate.wait_llm_idle(timeout=180)
+    except GpuBusy as exc:
+        raise HTTPException(409, str(exc)) from exc
+    embedded_loaded = embedded_llm_mod.embedded_llm.loaded()
+    if llm.provider() != "ollama" and not embedded_loaded:
+        gpu_gate.set_video_active(True)
         return []
-    # Avoid unloading on every continue clip in a batch (wastes 10–30s each)
-    if time.time() - _last_llm_free_at < 120:
+    # Avoid unloading Ollama on every continue clip in a batch (wastes 10–30s each)
+    if llm.provider() == "ollama" and not embedded_loaded and time.time() - _last_llm_free_at < 120:
+        gpu_gate.set_video_active(True)
         return []
     try:
         freed = await llm.unload_for_production()
@@ -2768,10 +2852,12 @@ async def _free_llm_for_production() -> list[str]:
                 pass
         _last_llm_free_at = time.time()
         if freed:
-            slog.info("ollama unloaded for production", models=freed)
+            slog.info("local llm unloaded for production", models=freed)
+        gpu_gate.set_video_active(True)
         return freed
     except Exception as e:
-        slog.warn("ollama unload skip", err=e)
+        slog.warn("local llm unload skip", err=e)
+        gpu_gate.set_video_active(True)
         return []
 
 
@@ -2864,6 +2950,10 @@ async def generate(body: GenerateBody):
         raise HTTPException(400, f"duration must be one of {ALLOWED_DURATIONS}")
     if str(body.quality) not in QUALITY_SHORT_EDGE:
         raise HTTPException(400, "quality must be 352, 480, 608, 736, 768, or 1088 (aliases: 720, 1080)")
+    try:
+        swap_map.parse_bindings(body.swap_bindings, body.ref_images or [])
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
     if not await comfy.healthy():
         raise HTTPException(503, "ComfyUI is not running — start it with Start in Pinokio")
 
@@ -2910,7 +3000,7 @@ async def generate(body: GenerateBody):
             raise HTTPException(400, str(exc)) from exc
         if body.sheet_job or body.mode == "multishot":
             raise HTTPException(400, "Scene audio requires a single video clip")
-        if body.scene_audio_mode == "reference" and len(ref_images) > 8 and (first_frame or continue_from):
+        if body.scene_audio_mode in ("reference", "performance") and len(ref_images) > 8 and (first_frame or continue_from):
             raise HTTPException(400, "The first frame and asset references exceed the image limit")
     ref_image_size = (body.ref_image_size or "").strip().lower() or None
     continue_aspect = None
@@ -2955,7 +3045,7 @@ async def generate(body: GenerateBody):
         continue_from = None
         first_frame = None
         last_frame = None
-        if not ref_images and not ref_videos and not (body.scene_audio_file and body.scene_audio_mode == "reference"):
+        if not ref_images and not ref_videos and not (body.scene_audio_file and body.scene_audio_mode in ("reference", "performance")):
             raise HTTPException(400, "Upload at least 1 image or video as a reference")
         if len(ref_images) > 9:
             raise HTTPException(400, "At most 9 reference images")
@@ -3033,6 +3123,7 @@ async def generate(body: GenerateBody):
     # The manifest is annotated only after final image ordering is known.
 
     ref_role = None
+    parsed_bindings: list[dict[str, str]] = []
     if mode == "face" and reference_plan and reference_plan["hits"]:
         mode = "ref"
     if mode == "face":
@@ -3041,8 +3132,17 @@ async def generate(body: GenerateBody):
     elif mode in ("ref", "v2v"):
         ref_role = "motion" if mode == "v2v" else "general"
         ref_image_size = "max" if ref_image_size == "max" else "match"
+        try:
+            parsed_bindings = swap_map.parse_bindings(body.swap_bindings, ref_images)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        if mode == "v2v" and (body.v2v_role or "").strip().lower() in ("face_swap", "swap"):
+            ref_images = swap_map.ordered_ref_images(parsed_bindings, ref_images)
+            if len(parsed_bindings) == 1 and not _face_lock_target(body.face_lock):
+                body.face_lock = parsed_bindings[0]["target_label"]
         if mode == "v2v" and (body.v2v_role or "").strip().lower() == "face_swap":
             ref_images = [await _face_swap_reference(name) for name in ref_images]
+            parsed_bindings = swap_map.rewrite_ref_names(parsed_bindings, ref_images)
             # A head crop downscaled to the output size loses the facial detail the swap copies.
             ref_image_size = "max"
     elif mode == "continue" and ref_images:
@@ -3066,7 +3166,7 @@ async def generate(body: GenerateBody):
     steps = body.steps if body.steps and body.steps > 0 else 20
     sampler = body.sampler or "res_multistep"
     scheduler = body.scheduler or "simple"
-    audio_reference = bool(body.scene_audio_file and body.scene_audio_mode == "reference")
+    audio_reference = bool(body.scene_audio_file and body.scene_audio_mode in ("reference", "performance"))
     lora_src, graph = _lora_src_for_shot(body, cinema_bound, "ref" if audio_reference else mode)
     steps, sampler, scheduler = _with_lora_preset(
         lora_src, steps, sampler, scheduler, graph=graph
@@ -3074,7 +3174,7 @@ async def generate(body: GenerateBody):
     purpose = (body.purpose or "").strip() or None
     silent = bool(body.silent_audio)
     if body.scene_audio_file:
-        silent = body.scene_audio_mode == "original"
+        silent = body.scene_audio_mode in ("original", "performance")
     prompt_txt = cinema_bound["prompt"] if cinema_bound.get("hits") else body.prompt
     lora_applied = _lora_fields(lora_src)
     if mode == "face":
@@ -3092,12 +3192,14 @@ async def generate(body: GenerateBody):
                       "face" if mode == "v2v" and ref_images and not (reference_plan and reference_plan["hits"]) else "general"),
             )
         if ref_videos:
+            multi_bindings = parsed_bindings if len(parsed_bindings) >= 2 else None
             prompt_txt = enhance_video_ref_prompt(
                 prompt_txt,
                 n_videos=len(ref_videos),
                 role=v2v_role if swap else "motion",
                 n_images=len(ref_images),
-                face_target=_face_lock_target(body.face_lock) if v2v_role in ("face_swap", "swap") else "",
+                face_target=_face_lock_target(body.face_lock) if v2v_role in ("face_swap", "swap") and not multi_bindings else "",
+                swap_bindings=multi_bindings,
             )
     # face_continue: enhance at run time (needs last-frame picture count)
     # Silent → lock; otherwise upgrade bare [English] lines to <d>…</d>
@@ -3313,6 +3415,8 @@ async def generate(body: GenerateBody):
         "ref_image_size": ref_image_size,
         "ref_role": ref_role,
         "v2v_role": ((body.v2v_role or "").strip().lower() or None) if mode == "v2v" or ref_videos and mode == "continuum" else None,
+        "swap_bindings": parsed_bindings or None,
+        "face_lock": _face_lock_target(body.face_lock) or None,
         "progress": 0,
         "progress_label": "queued",
         "error": None,
@@ -3368,7 +3472,7 @@ class FaceLockBody(BaseModel):
 async def face_lock_scan(body: FaceLockBody):
     """Find the distinct faces in a Motion reference so FaceSwap can lock one of them."""
     source = _ref_video_path(body.video)
-    stamp = hashlib.sha256(f"{source}:{source.stat().st_mtime_ns}:{source.stat().st_size}:face-lock-v2".encode()).hexdigest()[:16]
+    stamp = hashlib.sha256(f"{source}:{source.stat().st_mtime_ns}:{source.stat().st_size}:face-lock-v3".encode()).hexdigest()[:16]
     folder = FACE_LOCKS / stamp
     meta_path = folder / "meta.json"
     if meta_path.is_file():
@@ -3643,7 +3747,8 @@ async def _assemble_motion_long_locked(long_id: str) -> Optional[dict]:
     final = {key: first.get(key) for key in (
         "prompt", "aspect", "quality", "width", "height", "seed", "steps", "sampler", "scheduler",
         "lora_name", "lora_strength", "lora_strengths", "effective_lora_name", "effective_lora_strength",
-        "effective_spectrum", "h3_models", "ref_images", "silent_audio", "purpose", "lane", "v2v_role")}
+        "effective_spectrum", "h3_models", "ref_images", "silent_audio", "purpose", "lane", "v2v_role",
+        "swap_bindings", "face_lock")}
     final.update(
         id=final_id, mode="motion_long", status="done", progress=100, progress_label="done",
         duration=max(1, round(frames / motion_long.FPS)), video_seconds=frames / motion_long.FPS,
@@ -4371,6 +4476,103 @@ async def clip_video(job_id: str, dl: int = Query(0)):
     raise HTTPException(404, "no video")
 
 
+@app.post("/api/audio-sync/prepare")
+async def prepare_sync_audio(file: UploadFile = File(...), seconds: int = Form(8)):
+    from lib.audio_prepare import LENGTHS, prepare_audio
+    if seconds not in LENGTHS:
+        raise HTTPException(400, "Choose 5, 6, 8, 10 or 15 seconds.")
+    batch = str(uuid.uuid4())
+    folder = DATA / "prepared_audio" / batch
+    folder.mkdir(parents=True)
+    ext = Path(file.filename or "audio.wav").suffix.lower()
+    if ext not in (".wav", ".mp3", ".flac", ".m4a", ".aac", ".ogg"):
+        shutil.rmtree(folder)
+        raise HTTPException(400, "Choose a WAV, MP3, FLAC, M4A, AAC or OGG recording.")
+    source = folder / ("original" + ext)
+    try:
+        size = 0
+        with source.open("wb") as output:
+            while chunk := await file.read(1024 * 1024):
+                size += len(chunk)
+                if size > 256 * 1024 * 1024:
+                    raise HTTPException(413, "Recording is too large (maximum 256 MB).")
+                output.write(chunk)
+        if not size:
+            raise HTTPException(400, "The recording is empty.")
+        manifest = await asyncio.to_thread(prepare_audio, source, folder, seconds,
+                                          Path(file.filename or "recording").name)
+    except Exception as exc:
+        shutil.rmtree(folder, ignore_errors=True)
+        if isinstance(exc, HTTPException):
+            raise
+        raise HTTPException(400, str(exc))
+    manifest["id"] = batch
+    manifest["zip_url"] = f"/api/audio-sync/prepared/{batch}/prepared-audio.zip"
+    for segment in manifest["segments"]:
+        segment["url"] = f"/api/audio-sync/prepared/{batch}/{segment['name']}"
+    return manifest
+
+
+@app.get("/api/audio-sync/prepared/{batch}/{name}")
+async def prepared_sync_file(batch: str, name: str):
+    try:
+        uuid.UUID(batch)
+    except ValueError:
+        raise HTTPException(404, "Audio batch not found.")
+    if not (re.fullmatch(r"clip-\d{3,4}\.wav", name) or name == "prepared-audio.zip"):
+        raise HTTPException(404, "Audio file not found.")
+    path = DATA / "prepared_audio" / batch / name
+    if not path.is_file():
+        raise HTTPException(404, "Audio file not found.")
+    return FileResponse(path, media_type="application/zip" if name.endswith(".zip") else "audio/wav",
+                        filename=name)
+
+
+@app.post("/api/audio-sync/clips/{job_id}/save")
+async def save_audio_sync_clip(job_id: str):
+    """Save a completed clip to the locally configured export folder."""
+    try:
+        uuid.UUID(job_id)
+    except ValueError:
+        raise HTTPException(400, "Invalid clip ID")
+    settings = DATA / "audio_sync_settings.json"
+    try:
+        folder = Path(json.loads(settings.read_text(encoding="utf-8"))["download_folder"])
+    except (OSError, ValueError, KeyError):
+        raise HTTPException(400, "Audio Sync's save folder has not been configured.")
+    if not folder.is_absolute() or not folder.is_dir():
+        raise HTTPException(400, "The configured save folder is unavailable.")
+    job = next((j for j in _jobs if j["id"] == job_id), None)
+    source = Path(job["local_path"]) if job and job.get("local_path") else GALLERY / f"{job_id}.mp4"
+    if not source.is_file():
+        source = GALLERY / f"{job_id}.mp4"
+    if not source.is_file() or (job and job.get("status") != "done"):
+        raise HTTPException(404, "The finished clip is not available.")
+    name = re.sub(r"[^A-Za-z0-9._-]", "_", str((job or {}).get("download_name") or f"audio-sync-{job_id}.mp4"))
+    if not name.lower().endswith(".mp4"):
+        name += ".mp4"
+    def save():
+        for suffix in range(1000):
+            target = folder / (name if suffix == 0 else f"{Path(name).stem}-{suffix}.mp4")
+            try:
+                handle = target.open("xb")
+            except FileExistsError:
+                continue
+            try:
+                with handle, source.open("rb") as incoming:
+                    shutil.copyfileobj(incoming, handle)
+            except Exception:
+                target.unlink(missing_ok=True)
+                raise
+            return str(target)
+        raise OSError("Too many copies of this clip already exist.")
+    try:
+        saved = await asyncio.to_thread(save)
+    except OSError as exc:
+        raise HTTPException(500, f"Could not save the clip: {exc}")
+    return {"ok": True, "path": saved}
+
+
 async def _import_reference_bytes(raw: bytes, filename: str = "ref.png") -> dict:
     """Put a trusted image into H3's reference store and Comfy input folder."""
     if not await comfy.healthy():
@@ -4591,103 +4793,6 @@ async def motionbricks_take(file: UploadFile = File(...)):
     }
 
 
-@app.post("/api/audio-sync/prepare")
-async def prepare_sync_audio(file: UploadFile = File(...), seconds: int = Form(8)):
-    from lib.audio_prepare import LENGTHS, prepare_audio
-    if seconds not in LENGTHS:
-        raise HTTPException(400, "Choose 5, 6, 8, 10 or 15 seconds.")
-    batch = str(uuid.uuid4())
-    folder = DATA / "prepared_audio" / batch
-    folder.mkdir(parents=True)
-    ext = Path(file.filename or "audio.wav").suffix.lower()
-    if ext not in (".wav", ".mp3", ".flac", ".m4a", ".aac", ".ogg"):
-        shutil.rmtree(folder)
-        raise HTTPException(400, "Choose a WAV, MP3, FLAC, M4A, AAC or OGG recording.")
-    source = folder / ("original" + ext)
-    try:
-        size = 0
-        with source.open("wb") as output:
-            while chunk := await file.read(1024 * 1024):
-                size += len(chunk)
-                if size > 256 * 1024 * 1024:
-                    raise HTTPException(413, "Recording is too large (maximum 256 MB).")
-                output.write(chunk)
-        if not size:
-            raise HTTPException(400, "The recording is empty.")
-        manifest = await asyncio.to_thread(prepare_audio, source, folder, seconds,
-                                          Path(file.filename or "recording").name)
-    except Exception as exc:
-        shutil.rmtree(folder, ignore_errors=True)
-        if isinstance(exc, HTTPException):
-            raise
-        raise HTTPException(400, str(exc))
-    manifest["id"] = batch
-    manifest["zip_url"] = f"/api/audio-sync/prepared/{batch}/prepared-audio.zip"
-    for segment in manifest["segments"]:
-        segment["url"] = f"/api/audio-sync/prepared/{batch}/{segment['name']}"
-    return manifest
-
-
-@app.get("/api/audio-sync/prepared/{batch}/{name}")
-async def prepared_sync_file(batch: str, name: str):
-    try:
-        uuid.UUID(batch)
-    except ValueError:
-        raise HTTPException(404, "Audio batch not found.")
-    if not (re.fullmatch(r"clip-\d{3,4}\.wav", name) or name == "prepared-audio.zip"):
-        raise HTTPException(404, "Audio file not found.")
-    path = DATA / "prepared_audio" / batch / name
-    if not path.is_file():
-        raise HTTPException(404, "Audio file not found.")
-    return FileResponse(path, media_type="application/zip" if name.endswith(".zip") else "audio/wav",
-                        filename=name)
-
-
-@app.post("/api/audio-sync/clips/{job_id}/save")
-async def save_audio_sync_clip(job_id: str):
-    """Save a completed clip to the locally configured export folder."""
-    try:
-        uuid.UUID(job_id)
-    except ValueError:
-        raise HTTPException(400, "Invalid clip ID")
-    settings = DATA / "audio_sync_settings.json"
-    try:
-        folder = Path(json.loads(settings.read_text(encoding="utf-8"))["download_folder"])
-    except (OSError, ValueError, KeyError):
-        raise HTTPException(400, "Audio Sync's save folder has not been configured.")
-    if not folder.is_absolute() or not folder.is_dir():
-        raise HTTPException(400, "The configured save folder is unavailable.")
-    job = next((j for j in _jobs if j["id"] == job_id), None)
-    source = Path(job["local_path"]) if job and job.get("local_path") else GALLERY / f"{job_id}.mp4"
-    if not source.is_file():
-        source = GALLERY / f"{job_id}.mp4"
-    if not source.is_file() or (job and job.get("status") != "done"):
-        raise HTTPException(404, "The finished clip is not available.")
-    name = re.sub(r"[^A-Za-z0-9._-]", "_", str((job or {}).get("download_name") or f"audio-sync-{job_id}.mp4"))
-    if not name.lower().endswith(".mp4"):
-        name += ".mp4"
-    def save():
-        for suffix in range(1000):
-            target = folder / (name if suffix == 0 else f"{Path(name).stem}-{suffix}.mp4")
-            try:
-                handle = target.open("xb")
-            except FileExistsError:
-                continue
-            try:
-                with handle, source.open("rb") as incoming:
-                    shutil.copyfileobj(incoming, handle)
-            except Exception:
-                target.unlink(missing_ok=True)
-                raise
-            return str(target)
-        raise OSError("Too many copies of this clip already exist.")
-    try:
-        saved = await asyncio.to_thread(save)
-    except OSError as exc:
-        raise HTTPException(500, f"Could not save the clip: {exc}")
-    return {"ok": True, "path": saved}
-
-
 @app.post("/api/refs/upload-audio")
 async def upload_ref_audio(file: UploadFile = File(...), start: Optional[float] = Form(None),
                            end: Optional[float] = Form(None)):
@@ -4828,9 +4933,655 @@ async def cinema_get():
     return cinema.load()
 
 
+@app.get("/api/cinema/direction-review")
+async def cinema_direction_review():
+    return film_rules.review(cinema.load(), refs_dir=cinema.REFS_DIR)
+
+
+@app.get("/api/cinema/identity-cleanup")
+async def cinema_identity_cleanup_preview():
+    return film_rules.identity_cleanup_preview(cinema.load())
+
+
+@app.post("/api/cinema/identity-cleanup")
+async def cinema_identity_cleanup(body: dict[str, Any]):
+    if not (body or {}).get("confirm"):
+        raise HTTPException(400, "Identity cleanup needs confirmation")
+    lib = cinema.load()
+    film_rules.apply_identity_cleanup(lib)
+    return cinema.save(lib)
+
+
+@app.get("/api/cinema/reference-plan")
+async def cinema_reference_plan():
+    return director_phase2.plan_references(cinema.load())
+
+
+@app.post("/api/cinema/pilot/approve")
+async def cinema_pilot_approve():
+    lib = cinema.load()
+    try:
+        director_phase2.approve_pilot(lib)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return cinema.save(lib)
+
+
+@app.post("/api/cinema/generate-director-refs")
+async def cinema_generate_director_refs():
+    """Queue missing H3 Image director refs. Does not replace existing card stills."""
+    if not await comfy.healthy():
+        raise HTTPException(503, "ComfyUI is not running")
+    lib = cinema.load()
+    lib["director_refs_enabled"] = True
+    cinema.save(lib)
+    plan = director_phase2.plan_references(cinema.load())
+    queued = []
+    for job in plan.get("missing") or []:
+        kind = job.get("kind") or "character"
+        _, key = cinema.asset_kind_key(kind)
+        asset = next((item for item in cinema.load().get(key) or [] if str(item.get("id") or "") == job.get("asset_id")), None)
+        if not asset:
+            continue
+        if any(
+            str(item.get("sheet_asset_id") or "") == job.get("asset_id")
+            and str(item.get("director_role") or (item.get("qwen_sheet_args") or {}).get("director_role") or "") == job.get("role")
+            and str(item.get("status") or "") in ("queued", "running")
+            for item in _jobs
+        ):
+            continue
+        ref_image = director_phase2.identity_source(asset) if kind in ("character", "creature") else (asset.get("source_ref") or asset.get("image") or None)
+        try:
+            result = await cinema_generate_sheet(CinemaSheetBody(
+                kind=kind,
+                name=str(asset.get("name") or job.get("name") or ""),
+                notes=str(asset.get("notes") or ""),
+                asset_id=str(asset.get("id") or "") or None,
+                quality=str(lib.get("quality") or "736"),
+                steps=int(lib.get("steps") or 18),
+                style=(lib.get("setup") or {}).get("style"),
+                ref_image=ref_image or None,
+                production_method="qwen",
+                director_role=job.get("role"),
+                prompt_override=job.get("prompt"),
+            ))
+            queued.append({
+                "asset_id": job.get("asset_id"),
+                "role": job.get("role"),
+                "job_id": (result.get("job") or {}).get("id"),
+            })
+        except Exception as exc:
+            slog.warn("director ref queue failed", role=job.get("role"), err=exc)
+    return {"ok": True, "queued": queued, "missing": len(plan.get("missing") or []), "sheet_as_first_frame": False}
+
+
+@app.post("/api/cinema/reference-sheet")
+async def cinema_reference_sheet(body: dict[str, Any]):
+    lib = cinema.load()
+    shot_id = str((body or {}).get("shot_id") or "")
+    shot = next((item for item in lib.get("shots") or [] if str(item.get("id") or "") == shot_id), None)
+    if not shot:
+        raise HTTPException(404, "Scene not found")
+    rows = [row for row in director_phase2.shot_reference_rows(shot, lib) if row.get("file")]
+    dest = cinema.REFS_DIR / f"h3_refsheet_{shot_id}.png"
+    try:
+        composed = director_phase2.compose_numbered_sheet(rows, dest, cinema.REFS_DIR)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    composed["first_frame"] = False
+    return composed
+
+
+def _phase3_jobs() -> list[dict[str, Any]]:
+    live_ids = {str(job.get("id") or "") for job in _jobs}
+    return [*_jobs, *(item for item in _gallery if str(item.get("id") or "") not in live_ids)]
+
+
+def _phase3_video_path(job_id: str) -> Path:
+    for job in _jobs:
+        if str(job.get("id") or "") == job_id and job.get("local_path"):
+            path = Path(job["local_path"])
+            if path.is_file():
+                return path
+    gallery = GALLERY / f"{job_id}.mp4"
+    if gallery.is_file():
+        return gallery
+    entry = next((item for item in _gallery if str(item.get("id") or "") == job_id), None)
+    if entry and entry.get("local_path") and Path(entry["local_path"]).is_file():
+        return Path(entry["local_path"])
+    raise HTTPException(404, "Video was not found")
+
+
+@app.get("/api/cinema/review")
+async def cinema_phase3_review():
+    lib = cinema.load()
+    return {
+        "notes": lib.get("director_notes") or [],
+        "contact_sheets": lib.get("contact_sheets") or {},
+        "edit_history": lib.get("edit_history") or {},
+        "quality": director_phase3.quality_review(lib, _phase3_jobs(), refs_dir=cinema.REFS_DIR),
+    }
+
+
+@app.post("/api/cinema/notes")
+async def cinema_add_note(body: dict[str, Any]):
+    lib = cinema.load()
+    try:
+        note = director_phase3.add_note(lib, body or {})
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    cinema.save(lib)
+    return {"ok": True, "note": note, "notes": cinema.load().get("director_notes") or []}
+
+
+@app.post("/api/cinema/contact-sheet")
+async def cinema_contact_sheet(body: dict[str, Any]):
+    job_id = str((body or {}).get("job_id") or "")
+    shot_id = str((body or {}).get("shot_id") or "")
+    interval = director_phase3.clean_interval((body or {}).get("interval") or 1)
+    if not job_id:
+        raise HTTPException(400, "A finished clip is required")
+    video = _phase3_video_path(job_id)
+    dest = cinema.REFS_DIR
+    try:
+        sheet = director_phase3.extract_contact_frames(video, dest, interval, stem=f"contact_{job_id[:12]}")
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    sheet["job_id"] = job_id
+    sheet["shot_id"] = shot_id
+    lib = cinema.load()
+    sheets = dict(lib.get("contact_sheets") or {})
+    sheets[job_id] = director_phase3.clean_contact(sheet)
+    lib["contact_sheets"] = sheets
+    cinema.save(lib)
+    return sheet
+
+
+def _take_file_ready(job_id: str) -> bool:
+    try:
+        return _phase3_video_path(job_id).is_file()
+    except HTTPException:
+        return False
+
+
+async def _director_scope_kwargs(lib: dict[str, Any], quality: str = "") -> dict[str, Any]:
+    try:
+        capabilities = await workflow_capabilities()
+    except Exception:
+        capabilities = {}
+    return {
+        "quality": quality or str(lib.get("quality") or ""),
+        "native_tail_ready": bool(capabilities.get("native_tail_ready")),
+        "pack": int(capabilities.get("continuum_max_chunks") or 16),
+    }
+
+
+@app.get("/api/cinema/takes/{shot_id}")
+async def cinema_compare_takes(shot_id: str, film_id: str = ""):
+    lib = cinema.load()
+    if film_id and str(lib.get("film_id") or "") != str(film_id):
+        raise HTTPException(409, "The film changed; refresh the page.")
+    shot = next((item for item in lib.get("shots") or [] if str(item.get("id") or "") == shot_id), None)
+    if not shot:
+        raise HTTPException(404, "Scene not found")
+    payload = director_phase3.compare_takes(
+        shot, _phase3_jobs(), film_id=str(lib.get("film_id") or ""), file_ready=_take_file_ready,
+    )
+    payload["scope"] = director_scope.scope_for_shot(
+        lib, shot_id, _phase3_jobs(), **(await _director_scope_kwargs(lib)),
+    )
+    return payload
+
+
+@app.post("/api/cinema/takes/select")
+async def cinema_select_take(body: dict[str, Any]):
+    lib = cinema.load()
+    try:
+        director_phase3.select_take(
+            lib,
+            str((body or {}).get("shot_id") or ""),
+            str((body or {}).get("job_id") or ""),
+            jobs=_phase3_jobs(),
+            film_id=str((body or {}).get("film_id") or lib.get("film_id") or ""),
+            file_ready=_take_file_ready,
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return cinema.save(lib)
+
+
+@app.get("/api/cinema/camera-presets")
+async def cinema_camera_presets():
+    return director_scope.camera_catalog()
+
+
+@app.post("/api/cinema/takes/plan")
+async def cinema_plan_take(body: dict[str, Any]):
+    lib = cinema.load()
+    film_id = str((body or {}).get("film_id") or "")
+    if film_id and str(lib.get("film_id") or "") != film_id:
+        raise HTTPException(409, "The film changed; refresh the page.")
+    try:
+        scope_kw = await _director_scope_kwargs(lib, str((body or {}).get("quality") or ""))
+        plan = director_scope.plan_new_take(
+            lib,
+            str((body or {}).get("shot_id") or ""),
+            _phase3_jobs(),
+            mode=str((body or {}).get("mode") or "same_angle"),
+            framing_id=str((body or {}).get("framing_id") or ""),
+            movement_id=str((body or {}).get("movement_id") or ""),
+            count=int((body or {}).get("count") or 1),
+            quality=str((body or {}).get("quality") or lib.get("quality") or ""),
+            grouping=str((body or {}).get("grouping") or lib.get("continuum_grouping") or "cuts"),
+            vary_seed=bool((body or {}).get("vary_seed")),
+            pack=scope_kw["pack"],
+            native_tail_ready=scope_kw["native_tail_ready"],
+            resolved_text=str((body or {}).get("resolved_text") or ""),
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    copies = plan.pop("copies", None) or []
+    target = next((item for item in copies if str(item.get("id") or "") == str(plan.get("shot_id") or "")), None)
+    if target:
+        plan["preview_text"] = str(target.get("text") or "")
+    return plan
+
+
+_take_requests: dict[str, dict[str, Any]] = {}
+_take_inflight: set[str] = set()
+_fake_fail_next = False
+_fake_produce_log: list[dict[str, Any]] = []
+
+# 1x1 silent mp4, enough for the gallery player in isolated UI tests.
+_FAKE_MP4 = bytes.fromhex(
+    "0000001c6674797069736f6d0000020069736f6d69736f32617663316d703431"
+    "0000000866726565000002f46d6f6f760000006c6d7668640000000000000000"
+    "00000000000003e8000003e80001000001000000000000000000000001000000"
+    "0000000000000000000000010000000000000000000000000000400000000000"
+    "000000000000000000000000000000000000000000000002000000187472616b"
+    "0000005c746b68640000000700000000000000000000000100000000000003e8"
+    "0000000000000000000000000100000000000100000000000000000000000001"
+    "0000000000000000000000004000000000000000000000000000002465647473"
+    "0000001c656c73740000000000000001000003e80000000000010000000001b4"
+    "6d646961000000206d64686400000000000000000000000000003e8000003e80"
+    "55c400000000002d68646c720000000000000000766964650000000000000000"
+    "00000000566964656f48616e646c657200000001246d696e6600000014766d68"
+    "640000000100000000000000002464696e660000001c64726566000000000000"
+    "00010000000c75726c2000000001000001147374626c00000084737473640000"
+    "0000000000010000007461766331000000000000000100000000000000000000"
+    "000000000000014000f000480000004800000000000000010000000000000000"
+    "0000000000000000000000000000000000000018ffff00000026617663430142"
+    "c01effe1000d6764001eacd940a02ff9610001000468ebef2001000467684200"
+    "1e965201000468ce3c8000000014737474730000000000000001000000010000"
+    "040000000014737473730000000000000001000000010000001c737473630000"
+    "000000000001000000010000000100000001000000147374736f000000000000"
+    "000100000030000001b46d6461740000000209"
+)
+
+
+def _fake_take_job(*, copies, shot_id, film_id, grouping, duration, quality, seed, cinema_batch) -> dict[str, Any]:
+    global _fake_fail_next
+    if not _TEST_ISOLATION:
+        raise HTTPException(404, "Not found")
+    if _fake_fail_next:
+        _fake_fail_next = False
+        raise HTTPException(502, "Fake producer failed")
+    job_id = "fake" + uuid.uuid4().hex[:10]
+    path = GALLERY / f"{job_id}.mp4"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    sample = Path(_TEST_ISOLATION["tmp"]) / "sample.mp4"
+    path.write_bytes(sample.read_bytes() if sample.is_file() else _FAKE_MP4)
+    scene_ids = [str(item.get("id") or "") for item in copies if str(item.get("id") or "")]
+    piece_seconds = []
+    for item in copies:
+        try:
+            piece_seconds.append(int(item.get("durationSec") or item.get("duration") or duration or 0))
+        except (TypeError, ValueError):
+            piece_seconds.append(int(duration or 0))
+    chunk_seconds = piece_seconds[0] if piece_seconds else int(duration or 0)
+    loaded_seconds = max(piece_seconds) if piece_seconds else int(duration or 0)
+    combined_seconds = sum(piece_seconds) if piece_seconds else int(duration or 0)
+    job = {
+        "id": job_id,
+        "status": "done",
+        "progress": 100,
+        "film_id": film_id,
+        "shot_id": shot_id,
+        "cinema_batch": cinema_batch,
+        "continuum_scene_ids": scene_ids,
+        "continuum_grouping": grouping if grouping in ("cuts", "chapter") else "cuts",
+        "continuum_chunk_seconds": chunk_seconds,
+        "quality": quality,
+        "seed": seed,
+        "local_path": str(path),
+        "url": f"/api/gallery/{job_id}/video",
+        "created_at": time.time(),
+        "done_at": time.time(),
+        "fake": True,
+    }
+    _jobs.append(job)
+    _gallery.append({
+        "id": job_id,
+        "status": "done",
+        "film_id": film_id,
+        "local_path": str(path),
+        "url": job["url"],
+        "created_at": job["created_at"],
+    })
+    _save_gallery()
+    _fake_produce_log.append({
+        "job_id": job_id,
+        "shot_id": shot_id,
+        "scene_ids": scene_ids,
+        "grouping": job["continuum_grouping"],
+        "seed": seed,
+        "chunk_seconds": chunk_seconds,
+        "loaded_seconds": loaded_seconds,
+        "combined_seconds": combined_seconds,
+        "chunk_count": len(scene_ids),
+    })
+    return {"jobs": [job]}
+
+
+@app.post("/api/test/fail-next")
+async def test_fail_next():
+    global _fake_fail_next
+    if not _TEST_ISOLATION:
+        raise HTTPException(404, "Not found")
+    _fake_fail_next = True
+    return {"ok": True}
+
+
+@app.get("/api/test/produce-log")
+async def test_produce_log():
+    if not _TEST_ISOLATION:
+        raise HTTPException(404, "Not found")
+    return {"requests": list(_fake_produce_log), "isolation": {
+        "data": str(DATA), "gallery": str(GALLERY), "input": str(COMFY_INPUT),
+        "output": str(COMFY_OUTPUT), "comfy": COMFY_URL,
+    }}
+
+
+@app.post("/api/test/job")
+async def test_job_create(body: dict[str, Any]):
+    """Isolated-only job used to walk queued → running → done without Comfy."""
+    if not _TEST_ISOLATION:
+        raise HTTPException(404, "Not found")
+    job_id = str((body or {}).get("id") or ("fake" + uuid.uuid4().hex[:10]))
+    scene_ids = [str(item) for item in ((body or {}).get("continuum_scene_ids") or []) if str(item)]
+    shot_id = str((body or {}).get("shot_id") or (scene_ids[0] if scene_ids else ""))
+    if shot_id and shot_id not in scene_ids:
+        scene_ids = [shot_id, *scene_ids]
+    path = GALLERY / f"{job_id}.mp4"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    sample = Path(_TEST_ISOLATION["tmp"]) / "sample.mp4"
+    path.write_bytes(sample.read_bytes() if sample.is_file() else _FAKE_MP4)
+    job = {
+        "id": job_id,
+        "status": str((body or {}).get("status") or "queued"),
+        "progress": 0,
+        "film_id": str((body or {}).get("film_id") or ""),
+        "shot_id": shot_id,
+        "cinema_batch": str((body or {}).get("cinema_batch") or "testbatch"),
+        "continuum_scene_ids": scene_ids or ([shot_id] if shot_id else []),
+        "continuum_grouping": "cuts",
+        "continuum_chunk_seconds": int((body or {}).get("continuum_chunk_seconds") or 5),
+        "duration": float((body or {}).get("duration") or 5),
+        "quality": "480",
+        "seed": 1,
+        "local_path": str(path),
+        "url": f"/api/gallery/{job_id}/video",
+        "created_at": time.time(),
+        "fake": True,
+        "lane": "director",
+    }
+    _jobs.append(job)
+    return _job_list_row(job)
+
+
+@app.post("/api/test/job/{job_id}")
+async def test_job_status(job_id: str, body: dict[str, Any]):
+    if not _TEST_ISOLATION:
+        raise HTTPException(404, "Not found")
+    job = next((item for item in _jobs if item.get("id") == job_id), None)
+    if not job:
+        raise HTTPException(404, "no job")
+    status = str((body or {}).get("status") or job.get("status") or "queued")
+    job["status"] = status
+    job["progress"] = 100 if status == "done" else int((body or {}).get("progress") or job.get("progress") or 0)
+    if status == "done":
+        job["done_at"] = time.time()
+        if not any(item.get("id") == job_id for item in _gallery):
+            _gallery.append({
+                "id": job_id,
+                "status": "done",
+                "film_id": job.get("film_id") or "",
+                "local_path": job.get("local_path") or "",
+                "url": job.get("url") or f"/api/gallery/{job_id}/video",
+                "created_at": job.get("created_at"),
+                "done_at": job["done_at"],
+            })
+            _save_gallery()
+    return _job_list_row(job)
+
+
+@app.post("/api/cinema/takes/produce")
+async def cinema_produce_take(body: dict[str, Any]):
+    """Queue only the selected scene's new alternatives. Does not change the edit selection."""
+    lib = cinema.load()
+    film_id = str((body or {}).get("film_id") or "")
+    if not film_id or str(lib.get("film_id") or "") != film_id:
+        raise HTTPException(409, "The film changed; refresh the page.")
+    request_id = str((body or {}).get("request_id") or "").strip()
+    if request_id and request_id in _take_requests:
+        return _take_requests[request_id]
+    shot_id = str((body or {}).get("shot_id") or "")
+    inflight_key = film_id + ":" + shot_id
+    if inflight_key in _take_inflight:
+        raise HTTPException(409, "This take request is already queued.")
+    _take_inflight.add(inflight_key)
+    try:
+        return await _cinema_produce_take_locked(body, lib, film_id, shot_id, request_id)
+    finally:
+        _take_inflight.discard(inflight_key)
+
+
+async def _cinema_produce_take_locked(body, lib, film_id, shot_id, request_id):
+    try:
+        scope_kw = await _director_scope_kwargs(lib, str((body or {}).get("quality") or ""))
+        plan = director_scope.plan_new_take(
+            lib,
+            shot_id,
+            _phase3_jobs(),
+            mode=str((body or {}).get("mode") or "same_angle"),
+            framing_id=str((body or {}).get("framing_id") or ""),
+            movement_id=str((body or {}).get("movement_id") or ""),
+            count=int((body or {}).get("count") or 1),
+            quality=str((body or {}).get("quality") or lib.get("quality") or ""),
+            grouping=str((body or {}).get("grouping") or lib.get("continuum_grouping") or "cuts"),
+            vary_seed=bool((body or {}).get("vary_seed")),
+            pack=scope_kw["pack"],
+            native_tail_ready=scope_kw["native_tail_ready"],
+            resolved_text=str((body or {}).get("resolved_text") or ""),
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    if plan.get("conflicts") and not str((body or {}).get("resolved_text") or "").strip():
+        raise HTTPException(409, "Camera conflict needs an edited preview.")
+    source = next((job for job in _phase3_jobs() if str(job.get("id") or "") == plan.get("source_job")), None)
+    silent = str((lib.get("audio") or {}).get("mode") or "") == "silent"
+    start_index = director_scope.next_take_index(
+        next(item for item in lib.get("shots") or [] if str(item.get("id") or "") == shot_id),
+        _phase3_jobs(),
+    )
+    queued_jobs: list[dict[str, Any]] = []
+    cinema_batch = str(uuid.uuid4())[:8]
+    duration = int((source or {}).get("continuum_chunk_seconds") or lib.get("duration") or 5)
+    quality = str((body or {}).get("quality") or (source or {}).get("quality") or lib.get("quality") or "480")
+    grouping = str((body or {}).get("grouping") or lib.get("continuum_grouping") or "cuts")
+    for offset in range(plan["count"]):
+        copies = [dict(item) for item in plan["copies"]]
+        if plan["mode"] == "director":
+            copies = director_phase2.variation_shots(copies, start_index + offset, "director", target_id=shot_id)
+        try:
+            prompts = [director_identity.prompt_for_shot(item, lib, silent) for item in copies]
+        except film_rules.FilmDirectionError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        seed = int(plan["seed"] if plan["seed"] is not None else 1)
+        if plan["vary_seed"]:
+            seed = director_phase2.take_seed(seed, start_index + offset, "seed", True)
+        produce_body = CinemaProduceBody(
+            shots=copies,
+            duration=duration,
+            aspect=str((source or {}).get("aspect") or lib.get("aspect") or "16:9"),
+            quality=quality,
+            steps=int((source or {}).get("steps") or 20),
+            seed=seed,
+            silent_audio=silent,
+            seamless=True,
+            seamless_backend="continuum",
+            continuum_grouping=grouping if grouping in ("cuts", "chapter") else "cuts",
+            take_count=1,
+        )
+        parent_ids = []
+        full = lib.get("shots") or []
+        for item in copies:
+            parent = None
+            if item.get("mode") == "continue":
+                index = next((n for n, row in enumerate(full) if row.get("id") == item.get("id")), -1)
+                previous = next((row for row in reversed(full[:max(index, 0)]) if str(row.get("text") or "").strip()), None)
+                if previous:
+                    parent = str(previous.get("selected_job") or "") or None
+            parent_ids.append(parent)
+        identity_plans = [director_phase2.merge_production_refs(
+            item, lib, _asset_plan(prompt, item.get("bindings"), lib, shot=item), cinema.REFS_DIR
+        ) for prompt, item in zip(prompts, copies)]
+        if _TEST_ISOLATION:
+            queued = _fake_take_job(
+                copies=copies, shot_id=shot_id, film_id=film_id, grouping=grouping,
+                duration=duration, quality=quality, seed=seed, cinema_batch=cinema_batch,
+            )
+        else:
+            queued = await _queue_director_chains(
+                body=produce_body, parsed=copies, prompts=prompts, lib=lib, audio=lib.get("audio") or {},
+                cinema_batch=cinema_batch, silent=silent, purpose="short_film",
+                reference_plans=identity_plans, parent_job_ids=parent_ids,
+            )
+        camera = ""
+        camera_id = ""
+        target = next((item for item in copies if str(item.get("id") or "") == shot_id), copies[0] if copies else {})
+        camera = str(target.get("take_camera") or ((target.get("structured") or {}).get("camera") or ""))
+        camera_id = str(target.get("take_camera_id") or "")
+        for job in queued.get("jobs") or []:
+            job["take_index"] = start_index + offset
+            job["take_mode"] = plan["mode"]
+            job["take_camera"] = camera
+            job["take_camera_id"] = camera_id
+            job["take_section_id"] = shot_id
+            job["take_source_job"] = plan.get("source_job") or ""
+            job["seed"] = seed
+            job["film_id"] = film_id
+            if source:
+                for key in ("lora_id", "lora_name", "lora_strength", "lora_strengths", "sampler", "scheduler",
+                            "sage_attention", "post_pass", "h3_models", "acceleration_settings"):
+                    if source.get(key) not in (None, "", []):
+                        job[key] = source.get(key)
+            queued_jobs.append(job)
+    if queued_jobs:
+        _save_jobs()
+    result = {
+        "ok": True,
+        "jobs": queued_jobs,
+        "count": len(queued_jobs),
+        "plan": {key: plan[key] for key in plan if key != "copies"},
+        "selected_job": next((item.get("selected_job") for item in lib.get("shots") or [] if item.get("id") == shot_id), ""),
+        "auto_selected": False,
+    }
+    if request_id:
+        _take_requests[request_id] = result
+    return result
+
+
+@app.post("/api/cinema/history/undo")
+async def cinema_history_undo():
+    lib = cinema.load()
+    try:
+        director_phase3.undo_edit(lib)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return cinema.save(lib)
+
+
+@app.post("/api/cinema/history/redo")
+async def cinema_history_redo():
+    lib = cinema.load()
+    try:
+        director_phase3.redo_edit(lib)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return cinema.save(lib)
+
+
+@app.post("/api/cinema/regional-plan")
+async def cinema_regional_plan(body: dict[str, Any]):
+    lib = cinema.load()
+    try:
+        plan = director_phase3.regional_plan(lib, str((body or {}).get("shot_id") or ""), _phase3_jobs())
+        plan = director_phase3.confirm_regional(
+            plan,
+            confirm=bool((body or {}).get("confirm")),
+            start=(body or {}).get("start"),
+            end=(body or {}).get("end"),
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    plan["queued"] = False
+    if not bool((body or {}).get("confirm")):
+        return plan
+    if not bool((body or {}).get("queue")):
+        return plan
+    shots = [
+        shot for shot in (lib.get("shots") or [])
+        if str(shot.get("id") or "") in set(plan.get("unit_ids") or [])
+    ]
+    if not shots:
+        raise HTTPException(400, "No production unit to regenerate")
+    director_phase3.mark_dependents(lib, plan)
+    cinema.save(lib)
+    seamless = cinema._clean_studio_mode(lib.get("studio_mode")) == "seamless"
+    queued = await cinema_produce(CinemaProduceBody(
+        shots=shots,
+        setup=lib.get("setup") or {},
+        audio=lib.get("audio") or {},
+        duration=int(lib.get("duration") or 5),
+        quality=str(lib.get("quality") or "736"),
+        steps=int(lib.get("steps") or 20),
+        seed=int(lib.get("seed") if lib.get("seed") is not None else -1),
+        silent_audio=str((lib.get("audio") or {}).get("mode") or "") == "silent",
+        link_continue=True,
+        seamless=seamless,
+        seamless_backend="continuum",
+        prepare_sheets=False,
+        image_provider=str(lib.get("image_provider") or "minimax"),
+        take_count=1,
+    ))
+    plan["queued"] = True
+    plan["kept_previous_takes"] = True
+    plan["result"] = queued
+    return plan
+
+
+@app.get("/api/cinema/quality-review")
+async def cinema_quality_review():
+    return director_phase3.quality_review(cinema.load(), _phase3_jobs(), refs_dir=cinema.REFS_DIR)
+
+
 @app.put("/api/cinema")
 async def cinema_put(body: dict[str, Any]):
-    return cinema.save(body or {})
+    try:
+        return cinema.save_from_client(body or {})
+    except cinema.CinemaConflict as exc:
+        raise HTTPException(409, exc.payload) from exc
 
 
 class CinemaIngestBody(BaseModel):
@@ -4865,9 +5616,500 @@ async def prompt_rewrite(body: PromptRewriteBody):
     if not await llm.healthy():
         raise HTTPException(503, "The Director LLM is not ready — set a model/key in Settings")
     out = await _rewrite_scene_text(
-        raw, enabled=True, context=(body.context or "") + guidance_block(body.lora_names), require=True
+        raw,
+        enabled=True,
+        context=(body.context or "") + guidance_block(body.lora_names),
+        require=True,
+        duration=body.duration,
     )
-    return {"prompt": out, "rewritten": out.strip() != raw}
+    kept_original = out.strip() == raw
+    motion = cinematic_craft.motion_conflicts(raw, out, request=raw)
+    return {
+        "prompt": out,
+        "rewritten": not kept_original,
+        "integrity_kept_original": kept_original and bool(raw),
+        "motion_conflicts": motion.get("conflicts") or [],
+    }
+
+
+class DirectorPlanPreviewBody(BaseModel):
+    prompt: str = ""
+    task: str = "to_h3"
+    shot_id: str = ""
+    module: str = "scene"
+    language: str = ""
+    film_id: str = ""
+
+
+class DirectorPlanApplyBody(BaseModel):
+    token: str
+    film_id: str = ""
+    revision: str = ""
+
+
+class DirectorOpsBody(BaseModel):
+    request: str = ""
+    film_id: str = ""
+    ops: Optional[list[dict[str, Any]]] = None
+    selected_shot_id: str = ""
+
+
+class DurationPlanBody(BaseModel):
+    film_seconds: Optional[int] = None
+    clip_seconds: Optional[int] = None
+    quality: str = ""
+    grouping: str = ""
+    hardware_known: bool = False
+    hardware_allows_long: bool = False
+    film_id: str = ""
+    source: str = ""
+    story: str = ""
+    beats: Optional[list[dict[str, Any]]] = None
+    user_modes: Optional[list[str]] = None
+    scope: str = "append"
+    selected_shot_ids: Optional[list[str]] = None
+    target_chapter: str = ""
+
+
+class DurationPlanApplyBody(BaseModel):
+    token: str
+    film_id: str = ""
+    revision: str = ""
+    scope: str = ""
+    confirm_scope_change: bool = False
+
+
+class ConcatSelectedBody(BaseModel):
+    job_ids: list[str] = Field(default_factory=list)
+    film_id: str = ""
+
+
+@app.post("/api/director/plan/preview")
+async def director_plan_preview(body: DirectorPlanPreviewBody):
+    lib = cinema.load()
+    if body.film_id and str(lib.get("film_id") or "") != body.film_id:
+        raise HTTPException(409, "Film changed before the plan was built")
+    shot_id = body.shot_id
+    source = (body.prompt or "").strip()
+    if not source and shot_id:
+        shot = next((item for item in (lib.get("shots") or []) if str(item.get("id") or "") == shot_id), None)
+        source = str((shot or {}).get("text") or "")
+    if body.task == "consistency":
+        report = director_plan.consistency_report(lib)
+        report["stage"] = "awaiting_approval"
+        return report
+    if not source:
+        raise HTTPException(400, "no prompt")
+    if not await llm.healthy():
+        raise HTTPException(503, "The Director LLM is not ready — set a model in Settings")
+    try:
+        model = await llm.resolve_model(None)
+
+        async def completer(messages):
+            return await llm.chat(
+                model, messages, temperature=0.2, format_json=True, think=False, retries=1, num_predict=1200,
+            )
+
+        preview = await director_plan.arun_planner(
+            source,
+            task=body.task or "to_h3",
+            lib=lib,
+            shot_id=shot_id,
+            module=body.module,
+            completer=completer,
+            language=body.language,
+        )
+    except GpuBusy as exc:
+        raise HTTPException(409, str(exc)) from exc
+    preview["stage"] = "awaiting_approval" if preview.get("ok") else "plan_invalid"
+    preview["planner"] = "model"
+    return preview
+
+
+@app.post("/api/director/plan/apply")
+async def director_plan_apply(body: DirectorPlanApplyBody):
+    lib = cinema.load()
+    try:
+        result = director_plan.apply_preview(body.token, lib, film_id=body.film_id or str(lib.get("film_id") or ""), revision=body.revision)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    saved = cinema.save(result["library"])
+    return {"ok": True, "film_id": saved.get("film_id"), "undo": True}
+
+
+@app.post("/api/director/plan/cancel")
+async def director_plan_cancel(body: DirectorPlanApplyBody):
+    return director_plan.cancel_preview(body.token)
+
+
+@app.post("/api/director/plan/undo")
+async def director_plan_undo():
+    lib = cinema.load()
+    try:
+        restored = director_plan.undo_last(lib)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return cinema.save(restored)
+
+
+@app.post("/api/director/consistency")
+async def director_consistency():
+    return director_plan.consistency_report(cinema.load())
+
+
+@app.post("/api/director/ops/preview")
+async def director_ops_preview(body: DirectorOpsBody):
+    lib = cinema.load()
+    if body.film_id and body.film_id != str(lib.get("film_id") or ""):
+        raise HTTPException(409, "Film changed")
+    proposed = body.ops
+    if proposed:
+        for item in proposed:
+            if str(item.get("op") or "") not in director_plan.ALLOWED_OPS:
+                raise HTTPException(403, "unauthorized_op")
+        return director_plan.preview_ops(
+            lib, body.request, proposed, selected_shot_id=body.selected_shot_id, parser="proposed",
+        )
+    healthy = False
+    try:
+        healthy = bool(await llm.healthy())
+    except Exception:
+        healthy = False
+    if not healthy:
+        return director_plan.preview_ops(lib, body.request, None, selected_shot_id=body.selected_shot_id, parser="limited")
+    try:
+        model = await llm.resolve_model(None)
+        messages = director_plan.build_ops_messages(body.request, lib, selected_shot_id=body.selected_shot_id)
+        raw = await llm.chat(model, messages, temperature=0.1, format_json=True, think=False, retries=1, num_predict=800)
+        try:
+            parsed_reply = director_plan.parse_ops_reply(raw)
+            parsed = {
+                "ops": parsed_reply.get("ops") or [],
+                "protected_shot_ids": parsed_reply.get("protected_shot_ids") or [],
+                "errors": [],
+                "question": parsed_reply.get("question") or "",
+            }
+            if parsed_reply.get("question") and not parsed["ops"]:
+                parsed["errors"] = ["ambiguous_target"]
+        except ValueError as exc:
+            repair = director_plan.repair_plan_messages(messages, raw, [str(exc)])
+            raw = await llm.chat(model, repair, temperature=0.1, format_json=True, think=False, retries=1, num_predict=800)
+            try:
+                parsed_reply = director_plan.parse_ops_reply(raw)
+                parsed = {
+                    "ops": parsed_reply.get("ops") or [],
+                    "protected_shot_ids": parsed_reply.get("protected_shot_ids") or [],
+                    "errors": [],
+                    "question": parsed_reply.get("question") or "",
+                }
+            except ValueError as repair_exc:
+                parsed = {"ops": [], "protected_shot_ids": [], "errors": [str(repair_exc)], "question": ""}
+    except GpuBusy as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return director_plan.preview_ops(
+        lib, body.request, None, selected_shot_id=body.selected_shot_id, parsed=parsed, parser="model",
+    )
+
+
+@app.post("/api/director/ops/apply")
+async def director_ops_apply(body: DirectorPlanApplyBody):
+    lib = cinema.load()
+    try:
+        result = director_plan.apply_ops(body.token, lib, film_id=body.film_id or str(lib.get("film_id") or ""), revision=body.revision)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    saved = cinema.save(result["library"])
+    return {"ok": True, "film_id": saved.get("film_id"), "shots": len(saved.get("shots") or []), "undo": True}
+
+
+def _duration_refs(lib: dict[str, Any]) -> list[str]:
+    refs = []
+    for shot in lib.get("shots") or []:
+        if not isinstance(shot, dict):
+            continue
+        for item in shot.get("bindings") or []:
+            if isinstance(item, dict):
+                name = str(item.get("name") or item.get("role") or "").strip()
+                if name and name not in refs:
+                    refs.append(name)
+    return refs
+
+
+def _project_film_seconds(lib: dict[str, Any]) -> int:
+    total = 0
+    for shot in lib.get("shots") or []:
+        if isinstance(shot, dict):
+            total += director_plan._shot_seconds(shot)
+    return total or int(lib.get("duration") or 5)
+
+
+@app.post("/api/cinema/duration-plan")
+async def cinema_duration_plan(body: DurationPlanBody):
+    lib = cinema.load()
+    if body.film_id and body.film_id != str(lib.get("film_id") or ""):
+        raise HTTPException(409, "Film changed")
+    film_seconds = int(body.film_seconds or _project_film_seconds(lib))
+    clip_seconds = int(body.clip_seconds or lib.get("duration") or 5)
+    quality = body.quality or str(lib.get("quality") or "768")
+    grouping = body.grouping or str(lib.get("continuum_grouping") or "cuts")
+    source = (body.source or "").strip() or ("plan" if lib.get("shots") else "scene")
+    beats = body.beats
+    story_analyzed = False
+    if source == "beats" and beats:
+        story_analyzed = True
+    elif source == "plan":
+        beats = director_plan.beats_from_plan(lib)
+        story_analyzed = bool(beats)
+        source = "plan"
+    elif source == "scene":
+        story = (body.story or str(lib.get("script") or "")).strip()
+        healthy = False
+        try:
+            healthy = bool(await llm.healthy())
+        except Exception:
+            healthy = False
+        if story and not healthy:
+            return {
+                "ok": False,
+                "source": "needs_manual",
+                "story_analyzed": False,
+                "manual_planning": True,
+                "template_offered": True,
+                "film_seconds": film_seconds,
+                "clip_seconds": clip_seconds,
+                "requested_clip_seconds": clip_seconds,
+                "quality": quality,
+                "grouping": grouping,
+                "sections": [],
+                "warnings": ["No model is available, so the story was not analyzed. Plan by hand or use the time template."],
+                "produce": False,
+                "film_id": lib.get("film_id"),
+                "revision": director_plan.film_revision(lib),
+            }
+        if story and healthy:
+            try:
+                model = await llm.resolve_model(None)
+                messages = [
+                    {"role": "system", "content": "Return JSON only: {\"beats\":[{\"seconds\":5,\"location\":\"\",\"event\":\"\",\"time\":\"\",\"continue_move\":false}]}. Do not invent unsupported durations."},
+                    {"role": "user", "content": json.dumps({"story": story, "film_seconds": film_seconds, "clip_seconds": clip_seconds}, ensure_ascii=False)},
+                ]
+                raw = await llm.chat(model, messages, temperature=0.2, format_json=True, think=False, retries=1, num_predict=800)
+                parsed = director_plan.parse_model_plan(raw)
+                beats = parsed.get("beats") if isinstance(parsed.get("beats"), list) else []
+                story_analyzed = bool(beats)
+            except GpuBusy as exc:
+                raise HTTPException(409, str(exc)) from exc
+            except Exception:
+                beats = []
+                story_analyzed = False
+        if not story_analyzed:
+            source = "needs_manual"
+    plan = director_plan.duration_plan(
+        film_seconds=film_seconds,
+        clip_seconds=clip_seconds,
+        quality=quality,
+        grouping=grouping,
+        hardware_known=body.hardware_known,
+        hardware_allows_long=body.hardware_allows_long,
+        user_modes=body.user_modes,
+        references=_duration_refs(lib),
+        beats=beats,
+        source="beats" if story_analyzed and source == "beats" else source,
+        story_analyzed=story_analyzed and source in ("beats", "scene", "plan"),
+    )
+    if source == "plan":
+        plan["source"] = "plan"
+        plan["story_analyzed"] = False
+    scope_kw = await _director_scope_kwargs(lib, quality)
+    pack = director_scope.queue_pack(quality, scope_kw["native_tail_ready"], scope_kw["pack"])
+    preview = director_plan.preview_duration_plan(
+        lib,
+        plan,
+        scope=body.scope or "append",
+        selected_shot_ids=body.selected_shot_ids,
+        target_chapter=body.target_chapter,
+        pack=pack,
+    )
+    preview["film_id"] = lib.get("film_id")
+    preview["revision"] = director_plan.film_revision(lib)
+    return preview
+
+
+@app.post("/api/cinema/duration-plan/apply")
+async def cinema_duration_plan_apply(body: DurationPlanApplyBody):
+    lib = cinema.load()
+    try:
+        result = director_plan.apply_duration_plan(
+            body.token,
+            lib,
+            film_id=body.film_id or str(lib.get("film_id") or ""),
+            revision=body.revision,
+            scope=body.scope,
+            confirm_scope_change=bool(body.confirm_scope_change),
+        )
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    saved = cinema.save(result["library"])
+    return {"ok": True, "film_id": saved.get("film_id"), "plan": saved.get("duration_plan"), "produced": False, "undo": True}
+
+
+@app.post("/api/cinema/concat-selected")
+async def cinema_concat_selected(body: ConcatSelectedBody):
+    lib = cinema.load()
+    if body.film_id and body.film_id != str(lib.get("film_id") or ""):
+        raise HTTPException(409, "Film changed")
+    jobs = {str(job.get("id") or ""): job for job in _jobs}
+    paths = []
+    for job_id in body.job_ids:
+        job = jobs.get(job_id)
+        if not job or str(job.get("status") or "") != "done":
+            raise HTTPException(400, f"missing or failed clip: {job_id}")
+        path = Path(str(job.get("local_path") or ""))
+        if not path.is_file():
+            raise HTTPException(400, f"missing clip file: {job_id}")
+        paths.append(str(path))
+    CINEMA_FINALS.mkdir(parents=True, exist_ok=True)
+    out = CINEMA_FINALS / f"{lib.get('film_id') or 'film'}_selected.mp4"
+    try:
+        result = await asyncio.to_thread(director_plan.concat_selected, paths, str(out))
+    except Exception as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return result
+
+
+class TimelineValidateBody(BaseModel):
+    beats: str = ""
+    duration: int = 5
+    action: str = ""
+    opening_frame: str = ""
+    ending_frame: str = ""
+    mode: str = "t2v"
+    prev_ending_frame: str = ""
+    prev_location: str = ""
+    location: str = ""
+    character: str = ""
+    important: str = ""
+    repair: bool = False
+
+
+@app.post("/api/cinema/validate-timeline")
+async def cinema_validate_timeline(body: TimelineValidateBody):
+    """Hard timeline checks + optional semantic continuity warnings (not facts)."""
+    dur = int(body.duration or 5)
+    if dur not in (2, 3, 4, 5, 6, 8, 10, 15):
+        dur = 5
+    structured = {
+        "beats": body.beats,
+        "action": body.action,
+        "opening_frame": body.opening_frame,
+        "ending_frame": body.ending_frame,
+        "location": body.location,
+        "character": body.character,
+        "important": body.important,
+    }
+    check = cinematic_craft.validate_timeline(body.beats, dur, require_full=True)
+    repaired = None
+    if body.repair and not check["ok"]:
+        ensured = cinematic_craft.ensure_second_timeline(structured, dur, repair=True)
+        repaired = str(ensured.get("beats") or "")
+        check = cinematic_craft.validate_timeline(repaired, dur, require_full=True)
+        structured["beats"] = repaired
+    warnings = list(check.get("warnings") or [])
+    if body.prev_ending_frame or body.prev_location:
+        warnings.extend(
+            cinematic_craft.continuity_warnings(
+                {
+                    "ending_frame": body.prev_ending_frame,
+                    "location": body.prev_location,
+                    "important": "",
+                    "action": "",
+                },
+                structured,
+                mode=body.mode,
+            )
+        )
+    return {
+        "ok": bool(check.get("ok")),
+        "errors": check.get("errors") or [],
+        "warnings": warnings,
+        "duration": dur,
+        "beats": repaired if repaired is not None else body.beats,
+        "repaired": repaired is not None,
+        "rows": check.get("rows") or [],
+    }
+
+
+class BeatRewriteBody(BaseModel):
+    beats: str = ""
+    duration: int = 5
+    second_index: int = 0
+    context: str = ""
+    action: str = ""
+    camera: str = ""
+
+
+@app.post("/api/cinema/rewrite-beat")
+async def cinema_rewrite_beat(body: BeatRewriteBody):
+    """Rewrite a single local-second row; does not rewrite the whole prompt."""
+    dur = int(body.duration or 5)
+    if dur not in (2, 3, 4, 5, 6, 8, 10, 15):
+        dur = 5
+    idx = max(0, min(dur - 1, int(body.second_index or 0)))
+    rows = cinematic_craft.parse_beats(body.beats, dur)
+    by_start = {int(r["start"]): r for r in rows if float(r["start"]) == int(r["start"])}
+    if not await llm.healthy():
+        # Deterministic local repair without LLM
+        scaffold = cinematic_craft.parse_beats(
+            cinematic_craft.scaffold_second_rows(
+                dur, beat=body.action, action=body.action, camera=body.camera
+            ),
+            dur,
+        )
+        for r in scaffold:
+            by_start.setdefault(int(r["start"]), r)
+        if idx in by_start or scaffold:
+            target = next((r for r in scaffold if int(r["start"]) == idx), None)
+            if target:
+                by_start[idx] = target
+        ordered = [by_start[i] for i in range(dur) if i in by_start]
+        return {"beats": cinematic_craft.format_second_rows(ordered), "second_index": idx, "llm": False}
+    model = await llm.resolve_model(None)
+    current = by_start.get(idx, {"start": idx, "end": idx + 1, "body": ""})
+    sys = (
+        "Rewrite ONLY this one local-second film row for MiniMax H3. "
+        "Return JSON {\"body\": \"...\"} with one English sentence cluster covering "
+        "body motion, camera angle+move, environment, character state, and sound for "
+        f"seconds {idx}–{idx + 1} only. Do not invent a new story or change other seconds."
+    )
+    user = json.dumps(
+        {
+            "second": f"{idx}-{idx + 1}",
+            "current_body": current.get("body"),
+            "action_summary": body.action,
+            "camera": body.camera,
+            "context": (body.context or "")[:1500],
+            "full_beats": body.beats[:4000],
+        },
+        ensure_ascii=False,
+    )
+    raw = await llm.chat(
+        model,
+        [{"role": "system", "content": sys}, {"role": "user", "content": user}],
+        temperature=0.35,
+        think=False,
+        format_json=True,
+        retries=1,
+        num_predict=512,
+    )
+    payload = extract_json_object(raw) or {}
+    body_txt = str(payload.get("body") or "").strip()
+    if not body_txt:
+        raise HTTPException(502, "Beat rewrite returned empty body")
+    by_start[idx] = {"start": idx, "end": idx + 1, "body": body_txt}
+    for i in range(dur):
+        by_start.setdefault(i, {"start": i, "end": i + 1, "body": f"Hold established state at {i}–{i + 1}s."})
+    ordered = [by_start[i] for i in range(dur)]
+    return {"beats": cinematic_craft.format_second_rows(ordered), "second_index": idx, "llm": True}
 
 
 @app.post("/api/cinema/ingest")
@@ -6035,6 +7277,8 @@ class CinemaSheetBody(BaseModel):
     sheet_method: str = "standard"
     # "h3" = last frame of a short H3 video; "qwen" (and older "sheet") = H3-Image.
     production_method: Optional[str] = None
+    director_role: Optional[str] = None
+    prompt_override: Optional[str] = None
 
     @field_validator("ref_images", mode="before")
     @classmethod
@@ -6216,6 +7460,7 @@ async def cinema_generate_sheet(body: CinemaSheetBody):
             asset_id=body.asset_id, quality=body.quality, steps=body.steps,
             aspect=body.aspect or "16:9", style=body.style,
             ref_image=body.ref_image or next(iter(body.ref_images or []), None),
+            director_role=body.director_role, prompt_override=body.prompt_override,
         )
     except ValueError as e:
         raise HTTPException(400, str(e)[:300]) from e
@@ -6240,7 +7485,7 @@ async def _queue_cinema_qwen_sheet_job(**kwargs) -> dict[str, Any]:
     kind, key = cinema.asset_kind_key(kwargs.get("kind") or "character")
     actor = next((a for a in cinema.load().get(key, [])
                   if kwargs.get("asset_id") and a.get("id") == kwargs["asset_id"]), None)
-    if kwargs.get("ref_image") and actor:
+    if kwargs.get("ref_image") and actor and not kwargs.get("director_role"):
         images = actor.get("images") or []
         auto_only = not images or all(str(im.get("file") or "").startswith("h3_sheet_") for im in images)
         if not auto_only and len(images) + look_sheets.view_count(kind) > cinema.MAX_ASSET_IMAGES:
@@ -6641,7 +7886,8 @@ async def _generate_cinema_image_studio_sheet(
     *, kind: str, name: str, notes: str = "", asset_id: Optional[str] = None,
     quality: str = "736", steps: int = 20, aspect: str = "16:9",
     style: Optional[str] = None, ref_image: Optional[str] = None,
-    job: Optional[dict] = None,
+    job: Optional[dict] = None, director_role: Optional[str] = None,
+    prompt_override: Optional[str] = None,
 ) -> dict[str, Any]:
     """Make a still in H3's own ComfyUI, then attach it to the Director card."""
     kind, key = cinema.asset_kind_key(kind)
@@ -6653,7 +7899,7 @@ async def _generate_cinema_image_studio_sheet(
     setup = lib.get("setup") or {}
     style_key = normalize_style(style or setup.get("style") or "realistic")
     style_line = style_craft_line(style_key)
-    prompt = cinema.sheet_prompt_for_kind(
+    prompt = str(prompt_override or "").strip() or cinema.sheet_prompt_for_kind(
         kind, name, notes, style_line=style_line, has_ref=bool(ref_image),
     )
     negative = cinema.qwen_sheet_negative(kind, notes)
@@ -6676,15 +7922,16 @@ async def _generate_cinema_image_studio_sheet(
         if not ref_path:
             raise HTTPException(400, "Source reference image not found")
         source_name = await comfy.upload_image(ref_path, f"h3_qwen_source_{uuid.uuid4().hex[:12]}.png")
-    separate_views = bool(source_name) or kind in ("character", "creature")
+    separate_views = (not director_role) and (bool(source_name) or kind in ("character", "creature"))
     if separate_views:
         w, h = resolve_size("9:16" if kind in ("character", "creature") else aspect, normalize_quality(quality))
         graph = _build_still("build_reference_views", kind=kind, notes=notes, style_line=style_line,
             source_image=source_name, steps=image_steps, seed=uuid.uuid4().int % (2**32), width=w, height=h)
     else:
         graph = _build_still("build_graph", prompt=prompt, negative=negative,
-            aspect="16:9" if kind != "location" else aspect,
-            steps=image_steps, seed=uuid.uuid4().int % (2**32))
+            aspect="9:16" if director_role and kind in ("character", "creature") else ("16:9" if kind != "location" else aspect),
+            steps=image_steps, seed=uuid.uuid4().int % (2**32),
+            source_image=source_name if director_role else "")
     try:
         prompt_id = str(job.get("prompt_id") or "") if job and job.get("_reattach") else ""
         if not prompt_id:
@@ -6788,6 +8035,14 @@ async def _generate_cinema_image_studio_sheet(
         previous = next((a for a in cinema.load().get(key, []) if str(a.get("id")) == str(asset_id)), None)
         if previous is None:
             raise HTTPException(404, "Asset was deleted during image generation")
+    if director_role and asset_id and uploaded:
+        previous = previous or {}
+        director_phase2.record_director_ref(previous, str(director_role), uploaded[0]["file"])
+        asset = cinema.update_asset(kind, str(asset_id), {"director_refs": previous.get("director_refs")})
+        if job:
+            job["sheet_still_url"] = uploaded[0]["url"]
+            job["director_role"] = director_role
+        return {"asset": asset, "kind": kind, "prompt": prompt, "image_provider": "image_studio", "prompt_id": prompt_id, "director_role": director_role}
     old_images = list((previous or {}).get("images") or [])
     auto_only = not old_images or all(
         str((x.get("file") if isinstance(x, dict) else x) or "").startswith("h3_sheet_")
@@ -7184,6 +8439,9 @@ async def cinema_produce_one(body: CinemaSingleProduceBody):
         raise HTTPException(400, str(exc)) from exc
     if not str(shot.get("text") or "").strip():
         raise HTTPException(400, "Fill in the scene text first")
+    blocked = director_phase2.pilot_blocks_shot(lib, shot, [*_jobs, *_gallery])
+    if blocked:
+        raise HTTPException(409, blocked)
     # Build-planner-linked shots cannot bypass prior-stage acceptance via produce-one.
     _enforce_build_plan_continue_gate(shots, index)
     if body.image_provider == "image_studio":
@@ -7212,7 +8470,10 @@ async def cinema_produce_one(body: CinemaSingleProduceBody):
         "" if silent else cinema.film_audio_preamble(audio),
         "" if silent else cinema.cast_voice_bible(lib),
     ) if x)
-    prompt = director_identity.prompt_for_shot(shot, {**lib,"audio":audio},silent)
+    try:
+        prompt = director_identity.prompt_for_shot(shot, {**lib,"audio":audio},silent)
+    except film_rules.FilmDirectionError as exc:
+        raise HTTPException(400, str(exc)) from exc
     refs = []
     batch_id = str(uuid.uuid4())[:8]
     native_tail_ready = (await workflow_capabilities()).get('native_tail_ready', False)
@@ -7221,8 +8482,15 @@ async def cinema_produce_one(body: CinemaSingleProduceBody):
         return await _queue_director_chains(
             body=chain_body, parsed=[shot], prompts=[prompt], lib=lib, audio=audio,
             cinema_batch=batch_id, silent=silent, purpose=body.purpose or 'short_film',
-            reference_plans=[_asset_plan(prompt, shot.get('bindings'), lib, shot=shot)],
+            reference_plans=[director_phase2.merge_production_refs(
+                shot, lib, _asset_plan(prompt, shot.get('bindings'), lib, shot=shot), cinema.REFS_DIR
+            )],
             parent_job_ids=[parent_id])
+    if director_phase2.phase2_active(lib):
+        plan = director_phase2.merge_production_refs(
+            shot, lib, _asset_plan(prompt, shot.get("bindings"), lib, shot=shot), cinema.REFS_DIR
+        )
+        refs = list(plan.get("ref_images") or [])
     queued = await batch(BatchBody(
         prompts=[prompt], modes=[mode], continue_from_job_id=parent_id,
         shot_bindings=[shot.get("bindings")], first_frame_names=[shot.get("first_frame_name") or None],
@@ -7512,9 +8780,13 @@ def _cinema_previous_continue_parent(
     for prev in reversed(full[:idx]):
         if not str(prev.get("text") or "").strip():
             continue
-        job = _latest_job_for_shot_id(str(prev.get("id") or ""))
-        if job and job.get("id"):
-            return str(job["id"])
+        live_ids = {str(j.get("id") or "") for j in _jobs}
+        candidates = [j for j in [*_jobs, *(g for g in _gallery if str(g.get("id") or "") not in live_ids)]
+                      if (j.get("shot_id") == prev.get("id") or prev.get("id") in (j.get("continuum_scene_ids") or []))
+                      and j.get("status", "done") in ("queued", "running", "done")]
+        chosen = director_phase2.selected_continue_source(prev, candidates)
+        if chosen:
+            return chosen
     return None
 
 
@@ -7674,6 +8946,12 @@ async def cinema_produce(body: CinemaProduceBody):
             force=bool(body.force_sheets),
             mentioned_only=not bool(body.force_sheets),
         )
+        if cinema.load().get("director_refs_enabled"):
+            try:
+                extra = await cinema_generate_director_refs()
+                sheets.extend(extra.get("queued") or [])
+            except HTTPException:
+                pass
         if sheets:
             lib0 = cinema.load()
             payload = body.model_dump()
@@ -7734,15 +9012,58 @@ async def cinema_produce(body: CinemaProduceBody):
     lib["shots"] = _merge_produce_shots_into_lib(lib.get("shots") or [], parsed)
     cinema.save(lib)
 
-    # Skip scenes that already finished (or are still in the queue)
+    take_count = director_phase2.clean_take_count(
+        body.take_count if body.take_count is not None else lib.get("take_count")
+    )
+    take_mode = director_phase2.clean_take_mode(
+        body.take_mode if body.take_mode is not None else lib.get("take_mode")
+    )
+    take_vary_seed = bool(
+        body.take_vary_seed if body.take_vary_seed is not None else lib.get("take_vary_seed")
+    )
+    lib["take_count"] = take_count
+    lib["take_mode"] = take_mode
+    lib["take_vary_seed"] = take_vary_seed
+    gate = director_phase2.pilot_gate(lib, parsed, [*_jobs, *_gallery])
+    if gate.get("status") == "running":
+        lib["pilot"] = {**director_phase2.clean_pilot(lib.get("pilot")), "status": "running"}
+    if gate.get("busy"):
+        cinema.save(lib)
+        return {
+            "ok": True,
+            "phase": "pilot_running",
+            "count": 0,
+            "pilot_ids": gate.get("pilot_ids") or [],
+            "message": gate.get("message") or "Pilot is still rendering.",
+            "jobs": [],
+        }
+    if gate.get("hold"):
+        lib["pilot"] = {**director_phase2.clean_pilot(lib.get("pilot")), "status": "awaiting_approval"}
+        cinema.save(lib)
+        return {
+            "ok": True,
+            "phase": "pilot_review",
+            "count": 0,
+            "pilot_ids": gate.get("pilot_ids") or [],
+            "message": gate.get("message") or "Pilot finished. Approve it before the remaining scenes.",
+            "jobs": [],
+        }
+    if gate.get("pilot_ids"):
+        parsed = list(gate.get("shots") or [])
+    cinema.save(lib)
+
+    # Skip scenes that already have the requested number of takes
     last_batch = str(audio.get("last_batch") or "")
     skipped_done: list[dict[str, Any]] = []
     to_queue: list[dict[str, Any]] = []
     full_ids = [str(s.get("id") or "") for s in (lib.get("shots") or [])]
+    live_jobs = [*_jobs, *_gallery]
     for i, s in enumerate(parsed):
         sid = str(s.get("id") or "")
         full_idx = (full_ids.index(sid) + 1) if sid and sid in full_ids else i + 1
-        if _cinema_shot_already_produced(s, shot_index=full_idx, last_batch=last_batch):
+        if take_count <= 1 and _cinema_shot_already_produced(s, shot_index=full_idx, last_batch=last_batch):
+            skipped_done.append(s)
+        elif take_count > 1 and not director_phase2.missing_take_indices(s, live_jobs, take_count):
             skipped_done.append(s)
         else:
             to_queue.append(s)
@@ -7761,7 +9082,20 @@ async def cinema_produce(body: CinemaProduceBody):
     if want_seamless and skipped_done:
         want_seamless = False
 
-    prompts = [director_identity.prompt_for_shot(s, lib, silent) for s in to_queue]
+    missing_indices = []
+    if take_count > 1 and to_queue:
+        missing_indices = director_phase2.missing_take_indices(to_queue[0], live_jobs, take_count)
+        first_take = missing_indices[0] if missing_indices else 1
+        to_queue = director_phase2.variation_shots(to_queue, first_take, take_mode)
+        base_seed = body.seed if body.seed >= 0 else int(time.time()) % 1000000
+        body.seed = director_phase2.take_seed(base_seed, first_take, take_mode, take_vary_seed)
+    else:
+        first_take = 1
+        base_seed = body.seed
+    try:
+        prompts = [director_identity.prompt_for_shot(s, lib, silent) for s in to_queue]
+    except film_rules.FilmDirectionError as exc:
+        raise HTTPException(400, str(exc)) from exc
     modes = [s["mode"] for s in to_queue]
     parent_job_ids = []
     full_shots = lib.get("shots") or []
@@ -7791,8 +9125,9 @@ async def cinema_produce(body: CinemaProduceBody):
                 cast_refs.append(f)
     cast_refs = cast_refs[:9]
     still_lock = bool(cast_refs)
-    identity_plans = [_asset_plan(p, shot.get("bindings"), lib, shot=shot)
-                      for p, shot in zip(prompts, to_queue)]
+    identity_plans = [director_phase2.merge_production_refs(
+        shot, lib, _asset_plan(p, shot.get("bindings"), lib, shot=shot), cinema.REFS_DIR
+    ) for p, shot in zip(prompts, to_queue)]
     if any((shot.get("first_frame_name") and not (want_seamless and body.seamless_backend == "continuum" and shot.get("mode") == "t2v")) or (plan["ref_images"] and body.seamless_backend != "continuum")
            for shot, plan in zip(to_queue, identity_plans)):
         want_seamless = False
@@ -7860,6 +9195,12 @@ async def cinema_produce(body: CinemaProduceBody):
         )
         queued = await batch(bb)
     for i, job in enumerate(queued.get("jobs") or []):
+        job["take_index"] = first_take
+        job["take_mode"] = take_mode
+        job["take_camera"] = str((to_queue[0].get("take_camera") if to_queue else "") or ((to_queue[0].get("structured") or {}).get("camera") if to_queue else "") or "")
+        job["take_signature"] = str((to_queue[0].get("direction_signature") if to_queue else "") or "")
+        if body.seed >= 0:
+            job["seed"] = body.seed
         if job.get('director_chain_role') or (job.get("mode") or "").lower() in ("multishot", "continuum"):
             continue
         if i < len(to_queue):
@@ -7870,6 +9211,68 @@ async def cinema_produce(body: CinemaProduceBody):
             full_ids = [str(s.get("id") or "") for s in (lib.get("shots") or [])]
             sid = str(to_queue[i].get("id") or "")
             job["shot_index"] = (full_ids.index(sid) + 1) if sid in full_ids else i + 1
+    if take_count > 1 and missing_indices[1:]:
+        extra_jobs = []
+        for take_index in missing_indices[1:]:
+            varied = director_phase2.variation_shots(
+                [s for s in (lib.get("shots") or []) if str(s.get("id") or "") in {str(item.get("id") or "") for item in to_queue}],
+                take_index,
+                take_mode,
+            )
+            if not varied:
+                varied = director_phase2.variation_shots(to_queue, take_index, take_mode)
+            try:
+                extra_prompts = [director_identity.prompt_for_shot(s, lib, silent) for s in varied]
+            except film_rules.FilmDirectionError as exc:
+                raise HTTPException(400, str(exc)) from exc
+            extra_seed = director_phase2.take_seed(base_seed if base_seed >= 0 else body.seed, take_index, take_mode, take_vary_seed)
+            extra_body = body.model_copy(update={"seed": extra_seed})
+            extra_plans = [director_phase2.merge_production_refs(
+                shot, lib, _asset_plan(prompt, shot.get("bindings"), lib, shot=shot), cinema.REFS_DIR
+            ) for prompt, shot in zip(extra_prompts, varied)]
+            if want_seamless and body.seamless_backend == "continuum" and not any(parent_job_ids):
+                extra = await _queue_cinema_seamless(
+                    body=extra_body, parsed=varied, prompts=extra_prompts, lib=lib, audio=audio,
+                    cinema_batch=cinema_batch, silent=silent, purpose=purpose or "short_film",
+                    reference_plans=extra_plans, parent_job_ids=parent_job_ids)
+            elif body.seamless_backend == "continuum":
+                extra = await _queue_director_chains(
+                    body=extra_body, parsed=varied, prompts=extra_prompts, lib=lib, audio=audio,
+                    cinema_batch=cinema_batch, silent=silent, purpose=purpose or "short_film",
+                    reference_plans=extra_plans, parent_job_ids=parent_job_ids)
+            else:
+                extra = await batch(BatchBody(
+                    prompts=extra_prompts,
+                    modes=[s["mode"] for s in varied],
+                    shot_bindings=[s.get("bindings") for s in varied],
+                    first_frame_names=[s.get("first_frame_name") or None for s in varied],
+                    duration=body.duration,
+                    aspect=body.aspect,
+                    quality=body.quality,
+                    steps=body.steps if body.steps and body.steps > 0 else 20,
+                    sampler=body.sampler,
+                    scheduler=body.scheduler,
+                    link_continue=False,
+                    append_to_chain=False,
+                    seed=extra_seed,
+                    silent_audio=silent,
+                    purpose=purpose or "short_film",
+                    face_lock=True,
+                    cinema_batch=cinema_batch,
+                    lane="director",
+                ))
+            for job in extra.get("jobs") or []:
+                job["take_index"] = take_index
+                job["take_mode"] = take_mode
+                job["take_camera"] = str(varied[0].get("take_camera") or "")
+                job["take_signature"] = str((lib.get("shots") or [{}])[0].get("direction_signature") or "")
+                job["seed"] = extra_seed
+                if not job.get("shot_id") and varied:
+                    job["shot_id"] = varied[0].get("id")
+                extra_jobs.append(job)
+        queued["jobs"] = [*(queued.get("jobs") or []), *extra_jobs]
+        queued["count"] = len(queued["jobs"])
+        queued["takes"] = len(queued["jobs"])
     if queued.get("jobs"):
         _save_jobs()
     audio["last_batch"] = cinema_batch
@@ -8299,6 +9702,7 @@ async def cinema_films_post(body: CinemaFilmBody):
             path = cinema.FILMS_DIR / f"{fid}.json"
             removed = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
             result = cinema.delete_film(fid)
+            story_memory.path_for(DATA, fid).unlink(missing_ok=True)
             from lib.project_media_cleanup import collect
             cleanup = collect(DATA, removed=[removed, *related], min_age=0)
             if cleanup.get("errors"):
@@ -8417,6 +9821,44 @@ class CinemaAIPlanBody(BaseModel):
     continuum: Optional[bool] = None
 
 
+class StoryMemoryBody(BaseModel):
+    film_id: str
+    revision: int = Field(ge=0)
+    rules: str = Field(max_length=12000)
+    events: str = Field(max_length=12000)
+    knowledge: str = Field(max_length=12000)
+    threads: str = Field(max_length=12000)
+
+
+def _memory_film(fid):
+    film = cinema.load()
+    if not fid or film.get("film_id") != fid:
+        raise HTTPException(409, "aiDirector.filmChanged")
+    return film
+
+
+@app.get("/api/cinema/story-memory")
+async def get_story_memory(film_id: str):
+    film = _memory_film(film_id)
+    notes = story_memory.read(DATA, film_id)
+    return {
+        **notes,
+        "title": film.get("title"),
+        "board": story_memory.scenes(film),
+        "draft_proposals": story_memory.suggest_notes(film),
+        "conflict_warnings": story_memory.flag_conflicts(notes, film),
+    }
+
+
+@app.put("/api/cinema/story-memory")
+async def put_story_memory(body: StoryMemoryBody):
+    _memory_film(body.film_id)
+    try:
+        return story_memory.write(DATA, body.film_id, body.revision, body.model_dump())
+    except ValueError as exc:
+        raise HTTPException(409, "memory.conflict") from exc
+
+
 _cinema_ai_plan_lock = asyncio.Lock()
 
 
@@ -8436,7 +9878,8 @@ async def cinema_ai_plan(body: CinemaAIPlanBody):
         clip = int(current.get("duration") or 5)
         continuum_mode = body.continuum if body.continuum is not None else current.get('studio_mode') == 'seamless'
         messages = cinema_planner.planning_messages(current, cinema.project_json_template(),
-            body.story.strip(), body.shot_count, clip, body.ui_lang, "",
+            body.story.strip(), body.shot_count, clip, body.ui_lang,
+            story_memory.context(DATA, current, body.story),
             continuum=continuum_mode)
         try:
             package = await cinema_planner.generate_package(llm, model, messages, current, body.shot_count, continuum=continuum_mode)
@@ -8716,6 +10159,9 @@ class LlmSettingsBody(BaseModel):
     ollama_model: Optional[str] = None
     lmstudio_model: Optional[str] = None
     llamacpp_model: Optional[str] = None
+    embedded_model: Optional[str] = None
+    embedded_device: Optional[str] = None
+    embedded_wait: Optional[bool] = None
     openai_model: Optional[str] = None
     nvidia_model: Optional[str] = None
     gemini_model: Optional[str] = None
@@ -8795,6 +10241,65 @@ async def llm_settings_set(body: LlmSettingsBody):
     }
 
 
+class EmbeddedModelBody(BaseModel):
+    model_id: str = ""
+    device: str = ""
+    wait: bool = False
+
+
+@app.get("/api/llm/embedded")
+async def llm_embedded_status():
+    cfg = llm.load()
+    model_id = str(cfg.get("embedded_model") or embedded_llm_mod.DEFAULT_EMBEDDED_MODEL)
+    embedded_llm_mod.embedded_llm.device = str(cfg.get("embedded_device") or "gpu")
+    probe = await embedded_llm_mod.embedded_llm.probe(model_id if model_id in embedded_llm_mod.EMBEDDED_CATALOG else embedded_llm_mod.DEFAULT_EMBEDDED_MODEL)
+    return {
+        "ok": True,
+        "models": embedded_llm_mod.embedded_llm.public_models(),
+        "candidates": embedded_llm_mod.public_candidates(),
+        "comparison_group": list(embedded_llm_mod.COMPARISON_GROUP),
+        "download": embedded_llm_mod.embedded_llm.download_status(),
+        "device": embedded_llm_mod.embedded_llm.device,
+        "wait": bool(cfg.get("embedded_wait")),
+        "loaded": embedded_llm_mod.embedded_llm.loaded(),
+        "gpu": gpu_gate.snapshot(),
+        "probe": probe,
+        "selected": model_id,
+    }
+
+
+@app.post("/api/llm/embedded/download")
+async def llm_embedded_download(body: EmbeddedModelBody):
+    try:
+        status = embedded_llm_mod.embedded_llm.start_download(body.model_id)
+    except embedded_llm_mod.ModelError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"ok": True, "download": status}
+
+
+@app.post("/api/llm/embedded/cancel")
+async def llm_embedded_cancel():
+    gpu_gate.request_cancel()
+    return {"ok": True, "download": embedded_llm_mod.embedded_llm.cancel_download()}
+
+
+@app.post("/api/llm/embedded/retry")
+async def llm_embedded_retry(body: EmbeddedModelBody):
+    return await llm_embedded_download(body)
+
+
+@app.post("/api/llm/embedded/test")
+async def llm_embedded_test(body: EmbeddedModelBody):
+    model_id = body.model_id or str(llm.load().get("embedded_model") or "")
+    return embedded_llm_mod.embedded_llm.test_connection(model_id)
+
+
+@app.post("/api/llm/embedded/unload")
+async def llm_embedded_unload():
+    freed = embedded_llm_mod.embedded_llm.unload()
+    return {"ok": True, "freed": freed, "loaded": embedded_llm_mod.embedded_llm.loaded()}
+
+
 class NotifySettingsBody(BaseModel):
     enabled: Optional[bool] = None
     provider: Optional[str] = None
@@ -8839,18 +10344,30 @@ async def h3_enhancements_get():
             "hyperflow_ready": "ApplyHyperFlowH3" in nodes}
 
 
+_capability_cache = {"at": 0.0, "value": None}
+
+
 @app.get('/api/video-workflows')
 async def workflow_capabilities():
+    if _TEST_ISOLATION:
+        return {"continuum_ready": True, "native_tail_ready": False, "continuum_max_chunks": 16}
+    now = time.time()
+    cached = _capability_cache.get("value")
+    if isinstance(cached, dict) and now - float(_capability_cache.get("at") or 0) < 8:
+        return cached
     async with httpx.AsyncClient(timeout=5) as client:
         try:
             response = await client.get(f'{COMFY_URL}/object_info')
             available = response.json() if response.is_success else {}
         except Exception:
             available = {}
-    return {'continuum_ready': all(n in available for n in (
+    value = {'continuum_ready': all(n in available for n in (
                 continuum.SAMPLER, 'H3ContinuumAssembleSeamV35')),
             'native_tail_ready': all(n in available for n in native_continuation.REQUIRED_NODES),
             'continuum_max_chunks':16}
+    _capability_cache["at"] = now
+    _capability_cache["value"] = value
+    return value
 
 
 class LabelsBody(BaseModel):
@@ -9700,7 +11217,25 @@ async def director_chat_stream(body: DirectorChatBody):
     )
 
 
+_story_context = contextvars.ContextVar("story_context", default="")
+
+
 async def _director_chat_impl(body: DirectorChatBody):
+    session = _sessions.get(body.session_id) or {}
+    use_film = body.cinema_studio if body.cinema_studio is not None else session.get("cinema_studio")
+    film = None
+    if use_film:
+        film = _memory_film(body.expected_film_id) if body.expected_film_id else cinema.load()
+        if session.get("memory_film_id") and session["memory_film_id"] != film.get("film_id"):
+            raise HTTPException(409, "memory.session")
+    token = _story_context.set(story_memory.context(DATA, film, body.message) if film else "")
+    try:
+        return await _director_chat_turn(body, film)
+    finally:
+        _story_context.reset(token)
+
+
+async def _director_chat_turn(body: DirectorChatBody, film):
     if not await llm.healthy():
         prov = llm.provider()
         hints = {
@@ -9717,6 +11252,8 @@ async def _director_chat_impl(body: DirectorChatBody):
         created = await director_new_session(body.model, lang=body.ui_lang)
         sid = created["id"]
     sess = _sessions[sid]
+    if film:
+        sess["memory_film_id"] = film.get("film_id")
     ui_lang = normalize_ui_lang(body.ui_lang or sess.get("ui_lang"))
     sess["ui_lang"] = ui_lang
     try:
@@ -9828,7 +11365,8 @@ async def _director_chat_impl(body: DirectorChatBody):
             sys += f"\nPlan-mode `reply` must be {ui_lang_name(ui_lang)} (not Turkish)."
     if sess.get("cinema_studio"):
         sys = (sys or "") + "\n\n" + CINEMA_STUDIO_ADDENDUM
-        cine_board = format_cinema_board(cinema.load(), full=plan_mode)
+        sys += _story_context.get()
+        cine_board = format_cinema_board(film or cinema.load(), full=plan_mode)
         if cine_board:
             sys = (sys or "") + "\n\n---\n" + cine_board
     board = format_brief_board(sess.get("brief"), full=plan_mode)
@@ -10213,12 +11751,20 @@ async def director_commit(body: DirectorCommitBody):
     if not shots:
         raise HTTPException(400, "The shot list is empty")
 
-    # Narrative default: decide whether to link continue chain when queueing a film package
-    link = body.link_continue
-    if link is None:
-        link = True
-    # Propagate choice into brief so director.* helpers respect it (new: brief["force_continue"])
+    # Infer continue-chain intent from the Director conversation (no UI checkbox).
+    chain_intent = infer_continue_chain_intent(sess.get("messages") or [])
+    # Explicit API override only when caller sets link_continue; UI no longer sends it.
+    link = body.link_continue if body.link_continue is not None else bool(
+        chain_intent.get("link_continue", True)
+    )
+    append_chain = bool(chain_intent.get("append_to_chain", False))
     brief["force_continue"] = bool(link)
+    brief["continueChainIntent"] = {
+        "link_continue": bool(link),
+        "append_to_chain": bool(append_chain),
+        "reason": chain_intent.get("reason"),
+        "confidence": chain_intent.get("confidence"),
+    }
     # Cinema New shots are rebuilt from cast cards, so a cut re-anchors identity.
     # Scene New shots carry no cast references; there a cut would lose it instead.
     brief["max_continue_run"] = 3 if sess.get("cinema_studio") else 0
@@ -10271,6 +11817,8 @@ async def director_commit(body: DirectorCommitBody):
         "expected_shot_count": brief.get("expectedShotCount") or len(shots),
         "total_duration_sec": brief.get("totalDurationSec"),
         "link_continue": bool(link),
+        "append_to_chain": bool(append_chain),
+        "continue_chain_intent": brief.get("continueChainIntent"),
         "silent_audio": silent,
     }
 
@@ -10323,7 +11871,7 @@ async def director_commit(body: DirectorCommitBody):
                 sampler=sampler,
                 scheduler=scheduler,
                 link_continue=bool(link),
-                append_to_chain=False,
+                append_to_chain=bool(append_chain),
                 face_lock=True,
                 music_id=music_id,
                 silent_audio=silent,
@@ -10818,6 +12366,9 @@ async def _motion_long_identity_anchor(job: dict) -> Optional[str]:
     if (job.get("v2v_role") != "face_swap" or not long_id
             or int(job.get("motion_long_index") or 0) < 2):
         return None
+    if len(job.get("swap_bindings") or []) >= 2:
+        # A single crop_main_face from part 1 would lock every later part onto one face.
+        return None
     if job.get("identity_anchor"):
         return job["identity_anchor"]
     first = next((j for j in _motion_long_parts(long_id) if int(j.get("motion_long_index") or 0) == 1), None)
@@ -11201,9 +12752,9 @@ async def _run_job_impl(job: dict):
             source = validate_source(job['scene_audio_file'], 'reference', REF_AUDIOS)
             job['continuum_driving_audio'] = await comfy.upload_audio(source, source.name)
             prompt = continuum.build(job)
-        elif job.get("scene_audio_file") and job.get("scene_audio_mode") == "reference":
+        elif job.get("scene_audio_file") and job.get("scene_audio_mode") in ("reference", "performance"):
             from lib.scene_audio import validate_source
-            source = validate_source(job["scene_audio_file"], "reference", REF_AUDIOS)
+            source = validate_source(job["scene_audio_file"], job["scene_audio_mode"], REF_AUDIOS)
             audio_name = await comfy.upload_audio(source, source.name)
             refs = list(job.get("ref_images") or [])
             rows = list(job.get("reference_manifest") or [])
@@ -11213,7 +12764,14 @@ async def _run_job_impl(job: dict):
                                            new_scene=not first) if rows else prompt_text
             if first:
                 text = enhance_ref_prompt(text, n_images=len(refs), role="asset_continue")
-            text = _scene_audio_reference_lead(text) + text
+            performance_audio = job["scene_audio_mode"] == "performance"
+            if performance_audio:
+                text = ("The supplied target soundtrack owns all words, vocals and timing. "
+                        "Synchronize the requested performer's lip movements to its audible vocals "
+                        "and body movements to its rhythm. Do not invent lyrics, dialogue or music. "
+                        "Do not sing during instrumental passages. " + text)
+            else:
+                text = _scene_audio_reference_lead(text) + text
             prompt = build_ref2va_prompt(
                 text=text, ref_image_names=refs, ref_video_names=ref_videos,
                 ref_audio_names=[audio_name], width=w, height=h, length=length,
@@ -11227,6 +12785,12 @@ async def _run_job_impl(job: dict):
             )
             if first:
                 prompt = add_h3_first_frame_guide(prompt, first)
+            if performance_audio:
+                prompt["460"] = {"class_type": "LoadAudio", "inputs": {"audio": audio_name}}
+                prompt["461"] = {"class_type": "H3StudioSoundtrack", "inputs": {
+                    "latent": prompt["14"]["inputs"]["latent_image"],
+                    "audio": ["460", 0], "audio_vae": ["24", 0]}}
+                prompt["14"]["inputs"]["latent_image"] = ["461", 0]
         elif mode == "continuum":
             prompt = (decode_recovery.build(job) if job.get('decode_only') else
                       native_continuation.build(job) if job.get('continuation_source_key')
@@ -11553,9 +13117,9 @@ async def _run_job_impl(job: dict):
                     except Exception as e:
                         job["audio_strip_error"] = str(e)[-240:]
                         slog.warn_job(job, "strip audio failed", err=e)
-                if job.get("scene_audio_file") and job.get("scene_audio_mode") == "original":
+                if job.get("scene_audio_file") and job.get("scene_audio_mode") in ("original", "performance"):
                     from lib.scene_audio import validate_source, replace_audio
-                    source = validate_source(job["scene_audio_file"], "original", REF_AUDIOS)
+                    source = validate_source(job["scene_audio_file"], job["scene_audio_mode"], REF_AUDIOS)
                     await asyncio.to_thread(replace_audio, dest, source)
                     job["original_audio_applied"] = True
                 if job.get("motion_original_audio"):
@@ -11853,6 +13417,7 @@ async def _queue_loop():
                 slog.exception("queue ← error", e, job=job.get("id", "")[:8])
             finally:
                 _running = False
+                gpu_gate.set_video_active(False)
                 if job.get("mode") == "qwen_sheet" and job.get("status") in ("error", "cancelled"):
                     await _maybe_continue_pending_produce()
             await _free_comfy_if_idle(reason="queue idle after clip")
@@ -11860,10 +13425,12 @@ async def _queue_loop():
             await asyncio.sleep(0.05)
         except asyncio.CancelledError:
             _running = False
+            gpu_gate.set_video_active(False)
             slog.warn("queue loop cancelled (shutdown)")
             raise
         except Exception as e:
             _running = False
+            gpu_gate.set_video_active(False)
             slog.exception("queue loop error", e)
             await asyncio.sleep(2)
 

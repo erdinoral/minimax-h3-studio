@@ -63,6 +63,20 @@ def prompt_for_shot(shot, lib, silent=False):
     actors = [a for a in lib.get("characters", []) if a.get("id") in selected]
     if shot.get("bindings") is None:
         actors = [a for a in hits if a.get("kind") == "character"]
+    try:
+        from .film_rules import scene_scope
+        scope = scene_scope(shot, lib)
+        visible = {name.casefold() for name in scope.get("visible_names") or []}
+        bound = scope.get("bound_ids") or set()
+        actors = [
+            actor for actor in (lib.get("characters") or [])
+            if isinstance(actor, dict) and (
+                str(actor.get("name") or "").casefold() in visible
+                or str(actor.get("id") or "") in bound
+            )
+        ]
+    except Exception:
+        pass
     fields = shot.get("structured") or {}
     speaker = str(fields.get("speaker") or "").strip().casefold()
     speaking_actors = [actor for actor in actors if actor["name"].casefold() == speaker] if speaker else actors
@@ -82,16 +96,48 @@ def prompt_for_shot(shot, lib, silent=False):
             "No whispers, narration, intelligible background voices, or repeated lines from other sections. "
             "Use only non-vocal ambience and Foley appropriate to the scene."
         )
+    ambience = ""
+    try:
+        from .film_rules import direction_active
+        active_direction = direction_active(lib)
+    except Exception:
+        active_direction = False
+    if silent and active_direction:
+        shot_audio = str(fields.get("audio") or "").strip()
+        ambience = (
+            "AMBIENCE ONLY: " + shot_audio
+            if shot_audio
+            else "AMBIENCE ONLY: keep the location's non-vocal room tone and Foley. No speech and no score."
+        )
     head = "\n\n".join(part for part in (
         cinema.setup_preamble(lib.get("setup") or {}),
         dialogue_rule,
+        ambience,
         "" if silent or (authored and not tagged_dialogue) else cinema.film_audio_preamble(cinema._clean_audio(lib.get("audio"))),
         "" if silent or (authored and not tagged_dialogue) else cinema.cast_voice_bible(scoped),
         ("VISUAL CAST LOCK: " + ", ".join(a["name"] for a in actors)
          + ". Keep each actor's identity separate. Do not transfer facial features, hair, costume or voice between actors."
          if actors else ""),
     ) if part)
-    return cinema.apply_look(backdrop.apply(text, shot_backdrop(shot)),head)
+    try:
+        from .film_rules import production_prompt
+        text = production_prompt({**shot, "text": text}, lib, silent=silent)
+    except Exception as exc:
+        from .film_rules import FilmDirectionError
+        if isinstance(exc, FilmDirectionError):
+            raise
+    try:
+        from .director_phase2 import prompt_reference_block
+        block = prompt_reference_block(shot, lib)
+        if block and block not in text:
+            text = (block + "\n\n" + text).strip()
+    except Exception:
+        pass
+    text = cinema.apply_look(backdrop.apply(text, shot_backdrop(shot)), head)
+    locked = str(shot.get("take_camera") or "").strip()
+    if shot.get("take_camera_lock") and locked and locked not in text:
+        text = (text.rstrip() + "\nCamera: " + locked).strip()
+    return text
 
 
 def manifest(plan):

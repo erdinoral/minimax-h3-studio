@@ -77,10 +77,22 @@ class MotionContinuumEndpoint(unittest.TestCase):
         self.assertEqual(run.ref_videos, ["mcont-up.mp4"])
         self.assertEqual(run.aspect, "9:16")
         self.assertEqual((run.v2v_role, run.ref_images, run.lane), ("face_swap", ["me.png"], "motion"))
+        self.assertIsNone(run.swap_bindings)
         self.assertRegex(run._motion_original_audio, r"^mcont-[0-9a-f]{10}\.mp4$")
         self.assertNotEqual(run._motion_original_audio, "src.mp4")
         self.assertEqual(slices, [(0.0, 15.0)])
         self.assertEqual(run.continuum_continuity, "strong")
+
+    def test_continuum_keeps_the_same_swap_bindings(self):
+        bindings = [
+            {"target_id": "f1", "target_label": "person on the left", "ref_name": "a.png"},
+            {"target_id": "f2", "target_label": "person on the right", "ref_name": "b.png"},
+        ]
+        _, run, _ = self.queue(
+            15.0, v2v_role="face_swap", ref_images=["a.png", "b.png"], swap_bindings=bindings,
+        )
+        self.assertEqual(run.swap_bindings, bindings)
+        self.assertEqual(run.ref_images, ["a.png", "b.png"])
 
     def test_original_soundtrack_is_uploaded_for_the_mouth(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -31,6 +31,9 @@
     v2vVideos: [], // { name, url }
     faceLock: null,
     characterLock: null,
+    faceLocks: [],
+    characterLocks: [],
+    swapSlots: {},
     v2vImages: [],
     v2vKind: "motion", // "motion" | "swap"
     storyboardImages: [],
@@ -833,6 +836,7 @@
   function emptyCinema() {
     return {
       film_id: "",
+      updated_at: 0,
       title: "",
       script: "",
       role_script: "",
@@ -868,6 +872,8 @@
       creatures: [],
       vehicles: [],
       studio_mode: "",
+      film_rules: { visual_language: "", lighting: "", world_physics: "", camera_axis: "", performance: "", sound: "", audience: "" },
+      audience_reveals: [],
     };
   }
 
@@ -2075,13 +2081,18 @@
     }
   }
 
+  let cinemaLoadGen = 0;
+
   async function loadCinema() {
+    const loadGen = ++cinemaLoadGen;
     try {
       const data = await fetch("/api/cinema").then((r) => r.json());
+      if (loadGen !== cinemaLoadGen) return;
       const base = emptyCinema();
       state.cinema = {
         ...base,
         film_id: data.film_id || "",
+        updated_at: data.updated_at || 0,
         title: data.title || "",
         script: data.script || "",
         role_script: data.role_script || "",
@@ -2103,6 +2114,19 @@
         creatures: Array.isArray(data.creatures) ? data.creatures : [],
         vehicles: Array.isArray(data.vehicles) ? data.vehicles : [],
         studio_mode: data.studio_mode || "",
+        film_rules: { ...(base.film_rules || {}), ...(data.film_rules || {}) },
+        audience_reveals: Array.isArray(data.audience_reveals) ? data.audience_reveals : [],
+        identities: Array.isArray(data.identities) ? data.identities : [],
+        take_count: data.take_count || 1,
+        take_mode: data.take_mode || "seed",
+        take_vary_seed: !!data.take_vary_seed,
+        reference_mode: data.reference_mode || "separate",
+        pilot: data.pilot || { seconds: 0, status: "idle" },
+        director_refs_enabled: !!data.director_refs_enabled,
+        director_notes: Array.isArray(data.director_notes) ? data.director_notes : [],
+        contact_sheets: data.contact_sheets || {},
+        edit_history: data.edit_history || {},
+        regional_marks: data.regional_marks || {},
       };
       state.cinemaLoaded = true;
       cinemaChapterList();
@@ -2110,9 +2134,11 @@
         setCinemaStudioMode(data.studio_mode, { persist: true });
       }
     } catch {
+      if (loadGen !== cinemaLoadGen) return;
       state.cinema = ensureCinema();
       state.cinemaLoaded = true;
     }
+    if (loadGen !== cinemaLoadGen) return;
     renderCinema();
     if(state.loraCatalog?.length) fillLoraSelect();
     void fillCinemaFilms();
@@ -2182,6 +2208,8 @@
       quality: normalizeQuality(c.quality || "736"),
       steps: c.steps || 20,
       film_id: c.film_id || "",
+      updated_at: c.updated_at || 0,
+      base_updated_at: c.updated_at || 0,
       seed: Number.isFinite(Number(c.seed)) ? Number(c.seed) : -1,
       seed_lock: !!c.seed_lock,
       lora_selection: c.lora_selection || [],
@@ -2192,6 +2220,19 @@
       creatures: c.creatures || [],
       vehicles: c.vehicles || [],
       studio_mode: cinemaStudioMode(),
+      film_rules: globalThis.H3FilmRules ? globalThis.H3FilmRules.readRules(c) : (c.film_rules || {}),
+      audience_reveals: c.audience_reveals || [],
+      identities: c.identities || [],
+      take_count: globalThis.H3DirectorPhase2 ? globalThis.H3DirectorPhase2.read(c).take_count : (c.take_count || 1),
+      take_mode: globalThis.H3DirectorPhase2 ? globalThis.H3DirectorPhase2.read(c).take_mode : (c.take_mode || "seed"),
+      take_vary_seed: globalThis.H3DirectorPhase2 ? globalThis.H3DirectorPhase2.read(c).take_vary_seed : !!c.take_vary_seed,
+      reference_mode: globalThis.H3DirectorPhase2 ? globalThis.H3DirectorPhase2.read(c).reference_mode : (c.reference_mode || "separate"),
+      pilot: globalThis.H3DirectorPhase2 ? globalThis.H3DirectorPhase2.read(c).pilot : (c.pilot || { seconds: 0, status: "idle" }),
+      director_refs_enabled: globalThis.H3DirectorPhase2 ? globalThis.H3DirectorPhase2.read(c).director_refs_enabled : !!c.director_refs_enabled,
+      director_notes: c.director_notes || [],
+      contact_sheets: c.contact_sheets || {},
+      edit_history: c.edit_history || {},
+      regional_marks: c.regional_marks || {},
     };
   }
 
@@ -2249,7 +2290,132 @@
     if (el) { el.dataset.i18n = key; el.textContent = tt(key); }
   }
 
-  async function saveCinema(quiet) {
+  function cinemaConflictDetail(data) {
+    const detail = data && data.detail;
+    return detail && typeof detail === "object" ? detail : null;
+  }
+
+  function noteFilmConflict(detail) {
+    const host = $("director-stage") || $("view-cinema");
+    if (!host) return;
+    let banner = $("director-film-alert");
+    if (!banner) {
+      banner = document.createElement("div");
+      banner.id = "director-film-alert";
+      banner.className = "director-film-alert";
+      banner.setAttribute("role", "status");
+      host.prepend(banner);
+    }
+    const other = detail && detail.film_id && detail.film_id !== ensureCinema().film_id;
+    const filmKey = String((detail && detail.film_id) || "");
+    if (!(banner.dataset.kind === "film-conflict" && banner.dataset.filmId === filmKey && !banner.hidden && banner.querySelector("button"))) {
+      banner.hidden = false;
+      banner.dataset.kind = "film-conflict";
+      banner.dataset.filmId = filmKey;
+      banner.textContent = "";
+      const text = document.createElement("span");
+      text.textContent = other
+        ? (tt("cinema.filmConflict") || "Bu sekmedeki film artık açık film değil. Kaydedilmemiş düzenleme korundu.")
+        : (tt("cinema.revisionConflict") || "Film bu sırada değişti. Kaydedilmemiş düzenleme korundu.");
+      banner.appendChild(text);
+      if (other) {
+        const open = document.createElement("button");
+        open.type = "button";
+        open.className = "btn-secondary job-open-film";
+        open.dataset.filmId = String(detail.film_id || "");
+        open.textContent = tt("job.openOwningFilm") || "Ait olduğu filmi aç";
+        open.onclick = () => void openOwningFilm(detail.film_id, "", "");
+        banner.appendChild(open);
+      }
+    }
+    cinemaSaveStatus("cinema.failedStatus");
+  }
+
+  function mergeServerSelections(detail) {
+    const cinemaState = ensureCinema();
+    const byId = Object.fromEntries((detail.shots || []).map((shot) => [String(shot.id || ""), shot]));
+    (cinemaState.shots || []).forEach((shot) => {
+      const remote = byId[String(shot.id || "")];
+      if (remote && remote.selected_job && !shot.selected_job) shot.selected_job = remote.selected_job;
+    });
+    if (detail.updated_at) cinemaState.updated_at = detail.updated_at;
+  }
+
+  let owningFilmBusy = "";
+  async function openOwningFilm(filmId, chapter, shotId) {
+    if (!filmId || owningFilmBusy === filmId) return;
+    owningFilmBusy = filmId;
+    try {
+    if (filmId !== ensureCinema().film_id) await cinemaFilmAction("switch", filmId);
+    const banner = $("director-film-alert");
+    if (banner) banner.hidden = true;
+    if (shotId && filmWorkspace && typeof filmWorkspace.select === "function") {
+      filmWorkspace.select(shotId);
+    } else if (filmWorkspace) {
+      filmWorkspace.render();
+    }
+    if (chapter && filmWorkspace && typeof filmWorkspace.currentChapter === "function") {
+      /* chapter follows the selected shot */
+    }
+    } finally {
+      if (owningFilmBusy === filmId) owningFilmBusy = "";
+    }
+  }
+
+  function otherFilmProduction() {
+    const filmId = String(ensureCinema().film_id || "");
+    return (state.jobs || []).filter((job) => job && job.film_id && job.film_id !== filmId && (job.cinema_batch || job.lane === "director"));
+  }
+
+  function paintOtherFilmNotice() {
+    if (!document.body.classList.contains("ws-director")) return;
+    const foreign = otherFilmProduction();
+    const empty = !(ensureCinema().shots || []).length;
+    let banner = $("director-film-alert");
+    if (!foreign.length || !empty) {
+      if (banner && banner.dataset.kind === "other-film") banner.hidden = true;
+      return;
+    }
+    if (banner && banner.dataset.kind === "film-conflict" && !banner.hidden) return;
+    const host = $("director-stage");
+    if (!host) return;
+    if (!banner) {
+      banner = document.createElement("div");
+      banner.id = "director-film-alert";
+      banner.className = "director-film-alert";
+      host.prepend(banner);
+    }
+    const job = foreign.find((item) => item.status === "running" || item.status === "queued") || foreign[0];
+    const filmKey = String(job.film_id || "");
+    const shotKey = String(job.shot_id || "");
+    if (banner.dataset.kind === "other-film" && banner.dataset.filmId === filmKey && banner.dataset.shotId === shotKey && !banner.hidden && banner.querySelector("button")) {
+      return;
+    }
+    banner.dataset.kind = "other-film";
+    banner.dataset.filmId = filmKey;
+    banner.dataset.shotId = shotKey;
+    banner.hidden = false;
+    banner.textContent = "";
+    const text = document.createElement("span");
+    text.textContent = tt("director.otherFilmBusy") || "Başka bir filmde üretim var.";
+    banner.appendChild(text);
+    const open = document.createElement("button");
+    open.type = "button";
+    open.className = "btn-secondary job-open-film";
+    open.dataset.filmId = filmKey;
+    open.dataset.shotId = shotKey;
+    open.textContent = tt("job.openOwningFilm") || "Ait olduğu filmi aç";
+    open.onclick = () => void openOwningFilm(job.film_id, "", job.shot_id || "");
+    banner.appendChild(open);
+  }
+
+  document.addEventListener("pointerdown", (event) => {
+    const btn = event.target && event.target.closest && event.target.closest("#director-film-alert .job-open-film");
+    if (!btn || !btn.dataset.filmId) return;
+    void openOwningFilm(btn.dataset.filmId, "", btn.dataset.shotId || "");
+  }, true);
+
+  async function saveCinema(quiet, retried) {
     if (!state.cinemaLoaded && !(state.cinema && (state.cinema.shots || []).length)) {
       return false;
     }
@@ -2258,7 +2424,12 @@
     const payload = cinemaPayload();
     try {
       const latest = await fetch("/api/cinema").then((r) => r.json());
+      if (latest && latest.film_id && payload.film_id && latest.film_id !== payload.film_id) {
+        noteFilmConflict({ film_id: latest.film_id, title: latest.title || "", updated_at: latest.updated_at || 0 });
+        return false;
+      }
       mergeCinemaStillsFromServer(payload, latest);
+      if (latest && latest.updated_at && !payload.base_updated_at) payload.base_updated_at = latest.updated_at;
     } catch {
       /* keep local payload */
     }
@@ -2284,6 +2455,15 @@
       }
       if (gen !== cinemaSaveGen) return false;
       const data = await r.json().catch(() => payload);
+      if (r.status === 409) {
+        const detail = cinemaConflictDetail(data) || {};
+        if (detail.code === "revision_mismatch" && !retried && detail.film_id === ensureCinema().film_id) {
+          mergeServerSelections(detail);
+          return saveCinema(quiet, true);
+        }
+        noteFilmConflict(detail);
+        return false;
+      }
       if (!r.ok) throw new Error(errDetail(data));
       if (gen !== cinemaSaveGen) return false;
       const base = emptyCinema();
@@ -2304,6 +2484,7 @@
       state.cinema = {
         ...base,
         film_id: data.film_id || payload.film_id,
+        updated_at: data.updated_at || payload.updated_at || 0,
         title: data.title || payload.title,
         script: data.script || payload.script,
         role_script: cinemaTypingIn("cinema-role-script")
@@ -2346,6 +2527,19 @@
         locations: locs,
         creatures,
         vehicles,
+        film_rules: { ...(base.film_rules || {}), ...(data.film_rules || payload.film_rules || {}) },
+        audience_reveals: Array.isArray(data.audience_reveals) ? data.audience_reveals : (payload.audience_reveals || []),
+        identities: Array.isArray(data.identities) ? data.identities : (payload.identities || []),
+        take_count: data.take_count || payload.take_count || 1,
+        take_mode: data.take_mode || payload.take_mode || "seed",
+        take_vary_seed: !!(data.take_vary_seed != null ? data.take_vary_seed : payload.take_vary_seed),
+        reference_mode: data.reference_mode || payload.reference_mode || "separate",
+        pilot: data.pilot || payload.pilot || { seconds: 0, status: "idle" },
+        director_refs_enabled: !!(data.director_refs_enabled != null ? data.director_refs_enabled : payload.director_refs_enabled),
+        director_notes: Array.isArray(data.director_notes) ? data.director_notes : (payload.director_notes || []),
+        contact_sheets: data.contact_sheets || payload.contact_sheets || {},
+        edit_history: data.edit_history || payload.edit_history || {},
+        regional_marks: data.regional_marks || payload.regional_marks || {},
       };
       if (gen === cinemaSaveGen) {
         cinemaForceLocalShots = false;
@@ -2860,8 +3054,130 @@
     return host === el || host.contains(el);
   }
 
+  function cinemaEditingField(id) {
+    if (!cinemaTypingIn(id)) return false;
+    const el = document.activeElement;
+    if (!el) return false;
+    return /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || !!el.isContentEditable;
+  }
+
   function cinemaTypingShots() {
-    return cinemaTypingIn("cinema-shots") || cinemaTypingIn("cinema-shot-draft");
+    return cinemaEditingField("cinema-shots") || cinemaEditingField("cinema-shot-draft") || cinemaEditingField("film-workspace") || cinemaEditingField("director-stage");
+  }
+
+  function cinemaShotSeconds(shot) {
+    const own = Number(shot && (shot.durationSec ?? shot.duration));
+    if (Number.isFinite(own) && own > 0) return own;
+    const film = Number(ensureCinema().duration);
+    return Number.isFinite(film) && film > 0 ? film : 0;
+  }
+
+  function cinemaShotClock(seconds) {
+    const total = Math.max(0, Number(seconds) || 0);
+    return String(Math.floor(total / 60)).padStart(2, "0") + ":" + String(Math.floor(total % 60)).padStart(2, "0");
+  }
+
+  function cinemaShotRange(shotId) {
+    const timeline = window.H3DirectorTimeline?.filmTimeline?.(ensureCinema(), state.jobs || []);
+    const located = timeline && window.H3DirectorTimeline.locateShot(timeline, shotId);
+    if (located) return { start: located.film, end: located.film + (located.section.duration || 0), duration: located.section.duration || 0 };
+    const shots = ensureCinema().shots || [];
+    let cursor = 0;
+    for (const shot of shots) {
+      const span = cinemaShotSeconds(shot);
+      if (shot.id === shotId) return { start: cursor, end: cursor + span, duration: span };
+      cursor += span;
+    }
+    return { start: 0, end: 0, duration: 0 };
+  }
+
+  function studioPlayerZone() {
+    return $("player")?.closest(".zone-player") || null;
+  }
+
+  function studioProdZone() {
+    return $("job-list")?.closest(".zone-prod") || null;
+  }
+
+  function mountDirectorBoard() {
+    const player = studioPlayerZone();
+    const prod = studioProdZone();
+    const playerSlot = $("director-player-slot");
+    const queueSlot = $("director-queue-slot");
+    if (player && playerSlot && player.parentElement !== playerSlot) {
+      directorPlayerHome = { parent: player.parentElement, next: player.nextSibling };
+      playerSlot.appendChild(player);
+    }
+    if (prod && queueSlot && prod.parentElement !== queueSlot) {
+      directorProdHome = { parent: prod.parentElement, next: prod.nextSibling };
+      queueSlot.appendChild(prod);
+    }
+    const video = $("player");
+    if (video) video.controls = false;
+    const edit = $("director-edit-panel");
+    const queue = $("director-queue-slot");
+    if (edit) edit.hidden = false;
+    if (queue) queue.hidden = true;
+  }
+
+  function unmountDirectorBoard() {
+    const player = studioPlayerZone();
+    const prod = studioProdZone();
+    if (player && directorPlayerHome?.parent) {
+      directorPlayerHome.parent.insertBefore(player, directorPlayerHome.next);
+    }
+    if (prod && directorProdHome?.parent) {
+      directorProdHome.parent.insertBefore(prod, directorProdHome.next);
+    }
+    const video = $("player");
+    if (video) video.controls = true;
+    document.body.classList.remove("director-left-open", "director-right-open");
+  }
+
+  function highlightDirectorAssets(shot) {
+    const ids = new Set();
+    (shot && Array.isArray(shot.bindings) ? shot.bindings : []).forEach((binding) => {
+      if (binding && binding.asset_id) ids.add(String(binding.asset_id));
+    });
+    const text = String((shot && shot.text) || "");
+    ["characters", "creatures", "vehicles", "locations"].forEach((key) => {
+      (ensureCinema()[key] || []).forEach((asset) => {
+        if (asset && asset.name && text.includes(asset.name)) ids.add(String(asset.id));
+      });
+    });
+    document.querySelectorAll("#cinema-asset-stack .cinema-card").forEach((card) => {
+      card.classList.toggle("is-used", ids.has(String(card.dataset.id || "")));
+    });
+  }
+
+  function revealDirectorShotChapter(id) {
+    const shot = cinemaShotById(id);
+    if (!shot) return;
+    setCinemaChapterOpen(cinemaChapterOf(shot), true);
+    const chapter = document.querySelector(`#cinema-shots .cinema-chapter[data-chapter="${CSS.escape(cinemaChapterOf(shot))}"]`);
+    if (chapter) chapter.open = true;
+  }
+
+  function selectDirectorShot(id, { seek = true } = {}) {
+    if (!id) return;
+    const nextId = String(id);
+    const changed = cinemaSelectedShotId !== nextId;
+    cinemaSelectedShotId = nextId;
+    const shot = cinemaShotById(nextId);
+    revealDirectorShotChapter(nextId);
+    highlightDirectorAssets(shot);
+    if (changed && document.body.classList.contains("ws-director") && !cinemaTypingShots()) {
+      renderCinemaShots();
+    } else {
+      document.querySelectorAll("#cinema-shots .cinema-shot").forEach((card) => {
+        card.classList.toggle("is-selected", card.dataset.id === cinemaSelectedShotId);
+      });
+    }
+    const card = document.querySelector(`#cinema-shots .cinema-shot[data-id="${CSS.escape(nextId)}"]`);
+    card?.scrollIntoView({ block: "nearest" });
+    card?.querySelector(".director-shot-prompt")?.scrollIntoView({ block: "nearest" });
+    if (filmWorkspace && typeof filmWorkspace.select === "function") filmWorkspace.select(nextId);
+    else if (seek && filmWorkspace) filmWorkspace.render();
   }
 
   function cinemaShotJobMeta(shotId, index) {
@@ -3226,7 +3542,10 @@
     if (s.opening_frame) parts.push("Opening composition: " + s.opening_frame);
     if (s.transition) parts.push("Transition from previous clip: " + s.transition + ".");
     if (s.action) parts.push("Action: " + s.action);
-    if (s.beats) parts.push("Chronological action beats: " + s.beats.split(/\r?\n/).map((v) => v.trim()).filter(Boolean).join("; ") + ".");
+    if (s.beats) {
+      const beatLines = s.beats.split(/\r?\n/).map((v) => v.trim()).filter(Boolean);
+      if (beatLines.length) parts.push(beatLines.join("\n"));
+    }
     if (s.camera_framing) parts.push("Framing: " + s.camera_framing + ".");
     let angle = s.camera_angle;
     let cameraNote = s.camera;
@@ -3317,12 +3636,21 @@
     return names;
   }
 
-  function cinemaChapterOpen(name) {
+  function chapterFoldKey(name) {
+    return "h3:chapter:" + JSON.stringify([ensureCinema().film_id || "", name]);
+  }
+  function cinemaChapterOpen(name, selectedByDefault = false) {
     const key = String(name || "");
+    try {
+      const saved = sessionStorage.getItem(chapterFoldKey(key));
+      if (saved !== null) return saved === "1";
+    } catch {}
     if (!state.cinemaChapterOpen) state.cinemaChapterOpen = {};
-    if (Object.prototype.hasOwnProperty.call(state.cinemaChapterOpen, key)) {
-      return !!state.cinemaChapterOpen[key];
+    const scopedKey = chapterFoldKey(key);
+    if (Object.prototype.hasOwnProperty.call(state.cinemaChapterOpen, scopedKey)) {
+      return !!state.cinemaChapterOpen[scopedKey];
     }
+    if (selectedByDefault) return true;
     // Newest chapter open by default
     const list = cinemaChapterList();
     return list.length ? list[list.length - 1] === key : true;
@@ -3331,8 +3659,9 @@
   function setCinemaChapterOpen(name, open) {
     const key = String(name || "");
     if (!key) return;
+    try { sessionStorage.setItem(chapterFoldKey(key), open ? "1" : "0"); } catch {}
     if (!state.cinemaChapterOpen) state.cinemaChapterOpen = {};
-    state.cinemaChapterOpen[key] = !!open;
+    state.cinemaChapterOpen[chapterFoldKey(key)] = !!open;
   }
 
   function cinemaActiveChapter() {
@@ -3342,7 +3671,121 @@
     return open.length ? open[open.length - 1] : list[list.length - 1];
   }
 
+  function directorContinuumHtml() {
+    if (!document.body.classList.contains("ws-director")) return "";
+    const on = cinemaStudioMode() === "seamless";
+    return (
+      '<div class="continuum-heading director-continuum-heading">' +
+      '<strong><span id="director-continuum-label">' + htmlEsc(tt("cinema.seamlessSwitch")) +
+      '</span> <small id="director-continuum-experimental">' + htmlEsc(tt("cinema.continuumExperimental")) +
+      "</small></strong>" +
+      '<label class="continuum-toggle"><input type="checkbox" id="cinema-seamless-toggle"' +
+      (on ? " checked" : "") +
+      " /><span>" + (on ? "ON" : "OFF") + "</span></label></div>"
+    );
+  }
+
+  function directorSourceText(shot) {
+    const source = String((shot && shot.source_text) || "").trim();
+    if (source) return source;
+    const text = String((shot && shot.text) || "");
+    if (!/integrated_multimodal_description/i.test(text)) return text;
+    const structured = cinemaShotStructured(shot);
+    return [structured.action, structured.beats, structured.dialogue].filter(Boolean).join("\n") || text;
+  }
+
+  function directorCardTitle(shot) {
+    const structured = cinemaShotStructured(shot);
+    const title = String(structured.title || shot.scene || shot.title || "").trim();
+    if (title) return title;
+    const text = String(shot.text || "").trim().split(/\n/)[0] || "";
+    return text.length > 28 ? text.slice(0, 27) + "…" : (text || tt("cinema.sectionEmpty"));
+  }
+
+  function directorGroupLabel(group, shots) {
+    const numbers = group.map((shot) => shots.indexOf(shot) + 1).filter((n) => n > 0);
+    const span = numbers.length > 1
+      ? String(numbers[0]).padStart(2, "0") + "–" + String(numbers[numbers.length - 1]).padStart(2, "0")
+      : String(numbers[0] || 0).padStart(2, "0");
+    const seconds = group.reduce((sum, shot) => sum + cinemaShotSeconds(shot), 0);
+    const kind = group.length > 1 ? tt("director.linkedTake") : tt("director.singleScene");
+    const range = directorShotRange(group[0], shots).split("–")[0] + "–" + directorShotRange(group[group.length - 1], shots).split("–")[1];
+    return span + " · " + directorCardTitle(group[0]) + " · " + range + " · " + seconds + " " + tt("sec").trim() + " · " + kind;
+  }
+
+  function directorCompiledHtml(shot) {
+    const compiled = String(shot.production_prompt || (/integrated_multimodal_description/i.test(String(shot.text || "")) ? shot.text : "") || "").trim();
+    return (
+      '<details class="director-compiled-prompt"><summary>' + htmlEsc(tt("director.compiledPrompt")) + "</summary>" +
+      '<pre data-compiled-prompt="' + htmlEsc(shot.id) + '">' + htmlEsc(compiled || tt("director.compiledPending")) + "</pre></details>"
+    );
+  }
+
+  function directorShotClock(seconds) {
+    const total = Math.max(0, Math.round(Number(seconds) || 0));
+    return String(Math.floor(total / 60)).padStart(2, "0") + ":" + String(total % 60).padStart(2, "0");
+  }
+
+  function directorShotRange(shot, shots) {
+    let start = 0;
+    for (const item of shots || []) {
+      if (item.id === shot.id) break;
+      start += cinemaShotSeconds(item);
+    }
+    const end = start + cinemaShotSeconds(shot);
+    return directorShotClock(start) + "–" + directorShotClock(end);
+  }
+
+  function directorSceneCardHtml(shot, globalIndex, sceneIndex) {
+    const shots = ensureCinema().shots || [];
+    const mode = shot.mode === "continue" ? "continue" : "t2v";
+    const selected = shot.id === cinemaSelectedShotId;
+    const jobMeta = cinemaShotJobMeta(shot.id, globalIndex);
+    const structured = cinemaShotStructured(shot);
+    const seconds = cinemaShotSeconds(shot);
+    const number = String((shots.indexOf(shot) + 1) || (sceneIndex + 1)).padStart(2, "0");
+    const next = shots[shots.indexOf(shot) + 1];
+    const linked = mode === "continue" || !!(next && next.mode === "continue");
+    const kind = linked ? tt("director.linkedSection") : tt("director.singleScene");
+    const icon = linked ? "↪" : "●";
+    const status = jobMeta.label || (shot.review === "approved" ? tt("film.ws.approved") : tt("film.ws.draft"));
+    const range = directorShotRange(shot, shots);
+    const editor = selected
+      ? directorContinuumHtml() +
+        '<div class="cinema-shot-mode">' +
+        '<button type="button" class="t2v' + (mode === "t2v" ? " on" : "") + '" data-mode="t2v">' + htmlEsc(tt("mode.t2v")) + "</button>" +
+        '<button type="button" class="continue' + (mode === "continue" ? " on" : "") + '" data-mode="continue">' + htmlEsc(tt("plan.cont")) + "</button></div>" +
+        '<label class="director-shot-edit"><span>' + htmlEsc(tt("director.sourcePrompt")) + '</span><textarea class="director-shot-prompt" data-field="text" rows="5">' + htmlEsc(directorSourceText(shot)) + "</textarea></label>" +
+        (structured.camera ? '<p class="muted director-shot-camera">' + htmlEsc(tt("film.ws.camera")) + ": " + htmlEsc(structured.camera) + "</p>" : "") +
+        (structured.dialogue ? '<p class="muted director-shot-dialogue">' + htmlEsc(structured.dialogue) + "</p>" : "") +
+        (globalThis.H3FilmRules && globalThis.H3FilmRules.physicalPanelHtml ? globalThis.H3FilmRules.physicalPanelHtml(shot) : "") +
+        directorCompiledHtml(shot) +
+        '<div class="cinema-shot-actions">' +
+        '<button type="button" class="btn-secondary cinema-shot-edit">' + htmlEsc(tt("cinema.sectionEdit")) + "</button>" +
+        '<button type="button" class="cta cinema-shot-produce">' + htmlEsc(tt("cinema.sectionProduce")) + "</button>" +
+        '<button type="button" class="btn-ghost cinema-shot-del">' + htmlEsc(tt("cinema.del")) + "</button></div>"
+      : "";
+    const binds = selected && cinemaShotCalls(shot.text).length
+      ? '<div class="cinema-shot-binds">' + cinemaShotCalls(shot.text).map((n) => '<span class="cinema-bind">' + htmlEsc(n) + "</span>").join("") + "</div>"
+      : "";
+    return (
+      '<article class="cinema-shot director-scene-card' +
+      (shot.enabled === false ? " is-disabled" : "") +
+      (selected ? " is-selected" : "") +
+      (mode === "continue" ? " is-linked" : "") +
+      '" data-id="' + htmlEsc(shot.id) + '">' +
+      '<div class="cinema-shot-head director-scene-head">' +
+      '<span class="director-scene-icon" aria-hidden="true">' + icon + "</span>" +
+      '<strong class="director-scene-label">' + htmlEsc(number + " · " + directorCardTitle(shot) + " · " + range + " · " + seconds + " " + tt("sec").trim() + " · " + kind) + "</strong>" +
+      '<span class="cinema-shot-job' + (jobMeta.cls || "") + '">' + htmlEsc(status) + "</span>" +
+      "</div>" + editor + binds + "</article>"
+    );
+  }
+
   function cinemaShotHtml(shot, globalIndex, sceneIndex) {
+    if (document.body.classList.contains("ws-director")) {
+      return directorSceneCardHtml(shot, globalIndex, sceneIndex);
+    }
     const mode = shot.mode === "continue" ? "continue" : "t2v";
     const chainParent = globalThis.H3DirectorChains?.sceneParents(ensureCinema().shots || []).get(shot.id);
     const enabled = shot.enabled !== false;
@@ -3375,10 +3818,11 @@
       '<article class="cinema-shot' +
       (chainParent ? ' cinema-shot-child' : '') +
       (enabled ? "" : " is-disabled") +
+      (shot.id === cinemaSelectedShotId ? " is-selected" : "") +
       '" data-id="' +
       htmlEsc(shot.id) +
       '"><div class="cinema-shot-head"><span class="idx">' +
-      htmlEsc(tf("cinema.sectionLabel", { n: String(sceneIndex + 1), duration: String(ensureCinema().duration || 5) })) +
+      htmlEsc(tf("cinema.sectionLabel", { n: String(sceneIndex + 1), duration: String(cinemaShotSeconds(shot) || "") })) +
       "</span>" +
       modeHtml + (chainParent ? '<span class="director-chain-badge">↳ Continuum</span>' : '') +
       (jobLabel
@@ -3404,6 +3848,16 @@
       '<p class="cinema-shot-summary">' +
       htmlEsc(summary) +
       "</p>" +
+      '<p class="muted cinema-shot-range">' +
+      htmlEsc(cinemaShotClock(cinemaShotRange(shot.id).start) + "–" + cinemaShotClock(cinemaShotRange(shot.id).end)) +
+      "</p>" +
+      (shot.id === cinemaSelectedShotId
+        ? directorContinuumHtml() +
+          '<label class="director-shot-edit"><span>' + htmlEsc(tt("director.prompt")) + '</span><textarea class="director-shot-prompt" data-field="text" rows="6">' + htmlEsc(shot.text || "") + "</textarea></label>" +
+          (globalThis.H3FilmRules && globalThis.H3FilmRules.physicalPanelHtml
+            ? globalThis.H3FilmRules.physicalPanelHtml(shot)
+            : "")
+        : "") +
       '<div class="cinema-shot-actions">' +
       '<button type="button" class="cta cinema-shot-produce">' +
       tt("cinema.sectionProduce") +
@@ -3432,22 +3886,28 @@
     const open = cinemaChapterOpen(chapterName);
     const n = shots.length;
     const active = shots.filter(s => s.enabled !== false && String(s.text || '').trim()).length;
-    const total = active ? active * Number(ensureCinema().duration || 5) : 0;
+    const total = shots.filter(s => s.enabled !== false && String(s.text || '').trim()).reduce((sum, shot) => sum + cinemaShotSeconds(shot), 0);
+    const director = typeof document !== "undefined" && document.body && document.body.classList.contains("ws-director");
     const body =
       n > 0
-        ? (cinemaStudioMode() === 'seamless' && globalThis.H3DirectorChains?.sequenceGroups
-            ? globalThis.H3DirectorChains.sequenceGroups(shots).map((group, chainIndex) =>
-                '<section class="director-sequence"><h3>' + htmlEsc('Continuum ' + (chainIndex + 1)) +
-                '</h3><p class="muted">' + htmlEsc(uiLang() !== 'tr' ? 'New video → ordered continuation sections' : 'Yeni video → sırayla işlenen devam bölümleri') + '</p>' +
-                group.shots.map((s, i) => cinemaShotHtml(s, globalIndexStart + shots.indexOf(s), shots.indexOf(s)) +
-                  '<details class="director-section-prompt"><summary>' + htmlEsc((uiLang() !== 'tr' ? 'Section prompt ' : 'Bölüm promptu ') + (i + 1)) + '</summary><textarea data-director-prompt="' + htmlEsc(s.id) + '" aria-label="Continuum prompt">' + htmlEsc(s.text || '') + '</textarea></details>').join('') +
-                '<button type="button" class="btn-secondary" data-add-continuum-section="' + htmlEsc(group.shots[group.shots.length - 1].id) + '">' + htmlEsc(uiLang() !== 'tr' ? '+ Continuation section' : '+ Devam bölümü') + '</button></section>').join('')
-            : shots.map((s, i) => cinemaShotHtml(s, globalIndexStart + i, i)).join(''))
+        ? (director && globalThis.H3DirectorChains?.sequenceGroups
+            ? globalThis.H3DirectorChains.sequenceGroups(shots).map((group) => {
+                const linked = group.shots.length > 1;
+                const cards = group.shots.map((s) => cinemaShotHtml(s, globalIndexStart + shots.indexOf(s), shots.indexOf(s))).join("");
+                if (!linked) return cards;
+                return '<section class="director-sequence director-linked-card"><header class="director-linked-head"><span aria-hidden="true">↪</span><strong>' +
+                  htmlEsc(directorGroupLabel(group.shots, ensureCinema().shots || [])) +
+                  "</strong></header>" + cards +
+                  '<button type="button" class="btn-secondary" data-add-continuum-section="' + htmlEsc(group.shots[group.shots.length - 1].id) + '">' +
+                  htmlEsc(tt("director.continueAdd")) + "</button></section>";
+              }).join("")
+            : shots.map((s, i) => cinemaShotHtml(s, globalIndexStart + i, i)).join(""))
         : '<p class="muted cinema-chapter-empty">' + htmlEsc(tt("cinema.chapterEmpty")) + "</p>";
     const tools =
       '<div class="cinema-chapter-tools">' +
       '<button type="button" class="btn-secondary cinema-chapter-add-scene">' +
-      htmlEsc(tt("cinema.addScene")) + '</button>' +
+      htmlEsc(director ? tt("director.newScene") : tt("cinema.addScene")) + '</button>' +
+      (director ? '<button type="button" class="btn-secondary" data-director-continue-add>' + htmlEsc(tt("director.continueAdd")) + "</button>" : "") +
       '<button type="button" class="cta cinema-chapter-produce" title="' +
       htmlEsc(tt("film.ws.produceChapter")) +
       '"' + (shots.some((s) => s.enabled !== false && String(s.text || "").trim()) ? '' : ' disabled') + '>' +
@@ -3492,18 +3952,41 @@
     cinemaForceLocalShots = true;
     void saveCinema(true);
   });
-  $('cinema-shots')?.addEventListener('click', (event) => {
-    const button = event.target.closest('[data-add-continuum-section]');
-    if (!button) return;
+  function addDirectorContinuation(anchorId) {
     const c = ensureCinema();
-    const index = c.shots.findIndex(s => s.id === button.dataset.addContinuumSection);
+    const index = c.shots.findIndex((s) => s.id === anchorId);
     if (index < 0) return;
-    const shot = {id: cinemaId(), text: '', mode: 'continue', enabled: true, chapter: cinemaChapterOf(c.shots[index])};
-    c.shots.splice(index + 1, 0, shot);
-    cinemaForceLocalShots = true;
+    let end = index;
+    while (end + 1 < c.shots.length && c.shots[end + 1].mode === "continue") end += 1;
+    const source = c.shots[end];
+    c.shots.splice(end + 1, 0, {
+      id: cinemaId(),
+      text: "",
+      mode: "continue",
+      mode_locked: true,
+      chapter: source.chapter,
+      scene: source.scene,
+      durationSec: source.durationSec || c.duration || 5,
+      bindings: [],
+      review: "draft",
+    });
+    cinemaSelectedShotId = c.shots[end + 1].id;
     renderCinemaShots();
     void saveCinema(true);
-    openCinemaSceneModal(shot.id, 'continue');
+  }
+  document.querySelector('.director-scene-tools')?.addEventListener('click', (event) => {
+    if (event.target.closest('[data-director-new-scene]')) {
+      openCinemaSceneModal(null, 't2v');
+      return;
+    }
+    if (event.target.closest('[data-director-continue-add]')) addDirectorContinuation(cinemaSelectedShotId);
+  });
+  $('cinema-shots')?.addEventListener('click', (event) => {
+    const continueAdd = event.target.closest('[data-director-continue-add], [data-add-continuum-section]');
+    if (continueAdd) {
+      addDirectorContinuation(continueAdd.dataset.addContinuumSection || cinemaSelectedShotId);
+      return;
+    }
   });
   let cinemaSceneEditMode = "t2v";
   let cinemaSceneEditChapter = null;
@@ -3530,6 +4013,211 @@
         el.value = s[key] || (key === "dialogue_lang" ? "auto" : "");
       });
     syncSceneBackdropFields();
+    refreshCinemaTimelineEditor({ lazy: true });
+  }
+
+  let cinemaTimelineSelected = 0;
+  let cinemaTimelineRendered = false;
+
+  function cinemaSceneDurationSec() {
+    return Math.max(2, Math.min(15, Number($("cinema-scene-duration")?.value || ensureCinema().duration || 5)));
+  }
+
+  function parseCinemaBeatRows(text, duration) {
+    const dur = Math.max(1, Number(duration) || 5);
+    const rows = [];
+    String(text || "")
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean)
+      .forEach((line) => {
+        let m = line.match(/^(\d+(?:[.,]\d+)?)\s*[–\-—to]+\s*(\d+(?:[.,]\d+)?)\s*(?:s(?:ec(?:onds?)?)?)?\s*[|:]?\s*(.+)$/i);
+        if (m) {
+          rows.push({ start: Number(m[1].replace(",", ".")), end: Number(m[2].replace(",", ".")), body: m[3].trim() });
+          return;
+        }
+        m = line.match(/^(\d+(?:[.,]\d+)?)\s*(?:s(?:ec)?)?\s*[|:]\s*(.+)$/i);
+        if (m) {
+          const a = Number(m[1].replace(",", "."));
+          rows.push({ start: a, end: a + 1, body: m[2].trim() });
+        }
+      });
+    const byStart = new Map();
+    rows.forEach((r) => {
+      const a = Math.floor(r.start);
+      if (a >= 0 && a < dur) byStart.set(a, { start: a, end: a + 1, body: r.body });
+    });
+    return Array.from({ length: dur }, (_, i) => byStart.get(i) || { start: i, end: i + 1, body: "" });
+  }
+
+  function formatCinemaBeatRows(rows) {
+    return (rows || [])
+      .map((r) => `${r.start}–${r.end} s | ${String(r.body || "").trim()}`)
+      .filter((line) => /\|/.test(line))
+      .join("\n");
+  }
+
+  function syncBeatsFromTimelineGrid() {
+    const grid = $("cinema-timeline-grid");
+    const ta = $("cinema-scene-beats");
+    if (!grid || !ta || grid.hidden) return;
+    const rows = [...grid.querySelectorAll(".cinema-timeline-row")].map((row) => ({
+      start: Number(row.dataset.start || 0),
+      end: Number(row.dataset.end || 1),
+      action: row.querySelector("[data-col=action]")?.value || "",
+      character: row.querySelector("[data-col=character]")?.value || "",
+      camera: row.querySelector("[data-col=camera]")?.value || "",
+      env: row.querySelector("[data-col=env]")?.value || "",
+      sound: row.querySelector("[data-col=sound]")?.value || "",
+    }));
+    ta.value = rows
+      .map((r) => {
+        const bits = [r.action, r.character && `Character: ${r.character}`, r.camera && `Camera: ${r.camera}`, r.env && `Env: ${r.env}`, r.sound && `SFX: ${r.sound}`]
+          .filter(Boolean)
+          .join(". ");
+        return `${r.start}–${r.end} s | ${bits}`;
+      })
+      .join("\n");
+    refreshCinemaScenePreview();
+  }
+
+  function refreshCinemaTimelineEditor(opts = {}) {
+    const fold = $("cinema-scene-timeline-fold");
+    const grid = $("cinema-timeline-grid");
+    const ta = $("cinema-scene-beats");
+    if (!fold || !grid || !ta) return;
+    const open = fold.open || opts.force;
+    if (!open && opts.lazy) {
+      cinemaTimelineRendered = false;
+      grid.hidden = true;
+      return;
+    }
+    const dur = cinemaSceneDurationSec();
+    const rows = parseCinemaBeatRows(ta.value, dur);
+    const neighbor = cinemaTimelineNeighborSummary();
+    const nav = $("cinema-timeline-nav");
+    if (nav) {
+      nav.hidden = !neighbor;
+      nav.textContent = neighbor || "";
+    }
+    grid.hidden = false;
+    grid.replaceChildren();
+    const head = document.createElement("div");
+    head.className = "cinema-timeline-head";
+    [
+      ["time", "TIME"],
+      ["action", "ACTION"],
+      ["character", "CHARACTER"],
+      ["camera", "CAMERA"],
+      ["env", "ENV"],
+      ["sfx", "SFX"],
+    ].forEach(([key, fallback]) => {
+      const cell = document.createElement("span");
+      cell.textContent = tt("scene.editor.col." + key) || fallback;
+      head.appendChild(cell);
+    });
+    grid.appendChild(head);
+    rows.forEach((r, i) => {
+      const row = document.createElement("div");
+      row.className = "cinema-timeline-row" + (i === cinemaTimelineSelected ? " on" : "");
+      row.dataset.start = String(r.start);
+      row.dataset.end = String(r.end);
+      const time = document.createElement("button");
+      time.type = "button";
+      time.className = "cinema-timeline-time";
+      time.textContent = `${r.start}–${r.end}s`;
+      time.onclick = () => {
+        cinemaTimelineSelected = i;
+        $("btn-cinema-timeline-rewrite").disabled = false;
+        refreshCinemaTimelineEditor({ force: true });
+      };
+      row.appendChild(time);
+      const parsed = splitBeatBody(r.body);
+      ["action", "character", "camera", "env", "sound"].forEach((col) => {
+        const input = document.createElement("textarea");
+        input.rows = 2;
+        input.dataset.col = col;
+        input.value = parsed[col] || (col === "action" ? r.body : "");
+        input.addEventListener("input", () => syncBeatsFromTimelineGrid());
+        row.appendChild(input);
+      });
+      grid.appendChild(row);
+    });
+    cinemaTimelineRendered = true;
+    const rewriteBtn = $("btn-cinema-timeline-rewrite");
+    if (rewriteBtn) rewriteBtn.disabled = cinemaTimelineSelected < 0;
+  }
+
+  function splitBeatBody(body) {
+    const text = String(body || "");
+    const out = { action: text, character: "", camera: "", env: "", sound: "" };
+    const cam = text.match(/Camera:\s*([^.|]+)/i);
+    const ch = text.match(/Character:\s*([^.|]+)/i);
+    const env = text.match(/Env(?:ironment)?:\s*([^.|]+)/i);
+    const sfx = text.match(/(?:SFX|Sound):\s*([^.|]+)/i);
+    if (cam) out.camera = cam[1].trim();
+    if (ch) out.character = ch[1].trim();
+    if (env) out.env = env[1].trim();
+    if (sfx) out.sound = sfx[1].trim();
+    if (cam || ch || env || sfx) {
+      out.action = text
+        .replace(/Camera:\s*[^.|]+/gi, "")
+        .replace(/Character:\s*[^.|]+/gi, "")
+        .replace(/Env(?:ironment)?:\s*[^.|]+/gi, "")
+        .replace(/(?:SFX|Sound):\s*[^.|]+/gi, "")
+        .replace(/\s{2,}/g, " ")
+        .replace(/^[\s.]+|[\s.]+$/g, "")
+        .trim();
+    }
+    return out;
+  }
+
+  function cinemaTimelineNeighborSummary() {
+    if (!cinemaSceneEditId) return "";
+    const shots = ensureCinema().shots || [];
+    const idx = shots.findIndex((s) => s.id === cinemaSceneEditId);
+    if (idx < 0) return "";
+    const prev = idx > 0 ? cinemaShotStructured(shots[idx - 1]) : null;
+    const next = idx < shots.length - 1 ? cinemaShotStructured(shots[idx + 1]) : null;
+    const bits = [];
+    if (prev?.ending_frame) bits.push(tt("scene.editor.prevEnd", { frame: prev.ending_frame }) || `Prev end: ${prev.ending_frame}`);
+    if (next?.opening_frame) bits.push(tt("scene.editor.nextOpen", { frame: next.opening_frame }) || `Next open: ${next.opening_frame}`);
+    return bits.join(" · ");
+  }
+
+  async function validateCinemaTimeline(repair) {
+    const ta = $("cinema-scene-beats");
+    const status = $("cinema-timeline-status");
+    const form = readCinemaSceneForm();
+    const r = await fetch("/api/cinema/validate-timeline", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        beats: ta?.value || form.beats || "",
+        duration: cinemaSceneDurationSec(),
+        action: form.action || "",
+        opening_frame: form.opening_frame || "",
+        ending_frame: form.ending_frame || "",
+        mode: $("cinema-scene-type")?.value || "t2v",
+        location: form.location || "",
+        character: form.character || "",
+        important: form.important || "",
+        repair: !!repair,
+      }),
+    });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(errDetail(data));
+    if (data.repaired && ta) {
+      ta.value = data.beats || ta.value;
+      refreshCinemaTimelineEditor({ force: true });
+      refreshCinemaScenePreview();
+    }
+    if (status) {
+      if (data.ok) status.textContent = tt("scene.editor.timelineOk") || "Timeline OK";
+      else status.textContent = (data.errors || []).join(", ") || "Timeline errors";
+      if ((data.warnings || []).length) status.textContent += " · " + data.warnings.join(", ");
+    }
+    return data;
   }
 
   /** A chroma key screen replaces the set; location text is kept for when it is turned off. */
@@ -3628,6 +4316,9 @@
     }
     refreshCinemaScenePreview();
     renderSceneAssetSuggestions();
+    cinemaTimelineSelected = 0;
+    cinemaTimelineRendered = false;
+    refreshCinemaTimelineEditor({ lazy: true });
     modal.classList.remove("hidden");
     modal.setAttribute("aria-hidden", "false");
     $("cinema-scene-title")?.focus();
@@ -3769,7 +4460,8 @@
     cinemaForceLocalShots = true;
     c.shots = (c.shots || []).filter((s) => cinemaChapterOf(s) !== name);
     c.chapters = (c.chapters || []).filter((ch) => ch !== name);
-    if (state.cinemaChapterOpen) delete state.cinemaChapterOpen[name];
+    try { sessionStorage.removeItem(chapterFoldKey(name)); } catch {}
+    if (state.cinemaChapterOpen) delete state.cinemaChapterOpen[chapterFoldKey(name)];
     cinemaChapterList();
     renderCinemaShots();
     renderCinema();
@@ -3944,6 +4636,7 @@
     }
   }
 
+  const directorPromptHeights = new Map();
   function renderCinemaShots() {
     const host = $("cinema-shots");
     if (!host) return;
@@ -3964,12 +4657,51 @@
       parts.push(cinemaChapterHtml(name, list, global));
       global += list.length;
     }
+    // A native textarea resize writes its height inline. Keep it across queue refreshes.
+    const promptKey = (field) => JSON.stringify([host.dataset.promptFilm, field.closest(".cinema-shot")?.dataset.id]);
+    host.querySelectorAll("textarea.director-shot-prompt").forEach((field) => {
+      if (field.style.height) directorPromptHeights.set(promptKey(field), field.style.height);
+    });
+    host.dataset.promptFilm = c.film_id || "";
     host.innerHTML = parts.join("");
+    host.querySelectorAll("textarea.director-shot-prompt").forEach((field) => {
+      const height = directorPromptHeights.get(promptKey(field));
+      if (height) field.style.height = height;
+    });
+    if (document.body.classList.contains("ws-director") && !host.querySelector("#cinema-seamless-toggle")) {
+      host.insertAdjacentHTML("afterbegin", directorContinuumHtml());
+    }
+    if (document.body.classList.contains("ws-director")) fillDirectorCompiledPrompts();
     if (filmWorkspace) renderFilmWorkspace();
+  }
+
+  async function fillDirectorCompiledPrompts() {
+    const nodes = document.querySelectorAll("[data-compiled-prompt]");
+    if (!nodes.length) return;
+    const filmId = ensureCinema().film_id;
+    let preview = null;
+    try {
+      preview = await fetch("/api/cinema/preview").then((r) => r.json());
+    } catch {
+      preview = null;
+    }
+    if (ensureCinema().film_id !== filmId) return;
+    const rows = (preview && (preview.shots || preview.prompts)) || [];
+    nodes.forEach((node) => {
+      const id = node.getAttribute("data-compiled-prompt");
+      const shot = cinemaShotById(id);
+      const row = rows.find((item) => item && (item.id === id || item.shot_id === id));
+      const text = String((row && (row.prompt || row.text || row.production_prompt)) || shot?.production_prompt || "").trim();
+      if (text) node.textContent = text;
+    });
   }
 
   const sceneAssetReferences = null;
   let filmWorkspace = null;
+  let cinemaSelectedShotId = "";
+  let directorPlayerHome = null;
+  let directorProdHome = null;
+  let cinemaLeaveSave = null;
   let planReview = null;
   let filmSaveStatus = "saved";
   let filmNavList = [];
@@ -3988,6 +4720,7 @@
       filmWorkspace = window.createFilmWorkspace({
         get: ensureCinema,
         jobs: () => state.jobs || [],
+        gallery: () => state.galleryItems || [],
         toast,
         saveStatus: () => (filmSaveStatus === "saved" || filmSaveStatus === "Kaydedildi") ? tt("film.ws.saved") : filmSaveStatus,
         films: () => filmNavList,
@@ -4009,15 +4742,34 @@
             throw new Error(tt("ui.saveFailed"));
           }
         },
-        select: (id) => {
+        activeId: () => cinemaSelectedShotId,
+        select: (id, { passive = false } = {}) => {
+          const changed = cinemaSelectedShotId !== String(id || "");
+          if (!changed && document.querySelector("#cinema-shots .cinema-shot.is-selected")) {
+            if (!passive) revealDirectorShotChapter(id);
+            return;
+          }
+          cinemaSelectedShotId = String(id || "");
+          const reveal = !passive || cinemaChapterOpen(cinemaChapterOf(cinemaShotById(id) || {}), true);
+          if (reveal) revealDirectorShotChapter(id);
+          highlightDirectorAssets(cinemaShotById(id));
+          document.querySelectorAll("#cinema-shots .cinema-shot").forEach((card) => {
+            card.classList.toggle("is-selected", card.dataset.id === cinemaSelectedShotId);
+          });
           const card = document.querySelector(`#cinema-shots .cinema-shot[data-id="${CSS.escape(String(id))}"]`);
-          card?.scrollIntoView({ block: "nearest", behavior: "smooth" });
-          if (typeof openCinemaSceneModal === "function") openCinemaSceneModal(id);
+          if (reveal) card?.scrollIntoView({ block: "nearest" });
+          if (!cinemaTypingShots()) renderCinemaShots();
+          if (reveal) document.querySelector("#cinema-shots .cinema-shot.is-selected .director-shot-prompt")?.scrollIntoView({ block: "nearest" });
         },
+        highlight: (shot) => highlightDirectorAssets(shot),
         filter: (chapter) => {
+          const director = document.body.classList.contains("ws-director");
           document.querySelectorAll("#cinema-shots .cinema-shot").forEach((el) => {
             const s = cinemaShotById(el.dataset.id);
-            el.hidden = !!s && cinemaChapterOf(s) !== chapter;
+            el.hidden = !director && !!s && cinemaChapterOf(s) !== chapter;
+          });
+          document.querySelectorAll("#cinema-shots .cinema-chapter").forEach((chapterEl) => {
+            if (director) chapterEl.hidden = false;
           });
         },
         produce: async (selected) => {
@@ -4028,16 +4780,16 @@
           }
         },
         produceTakes: async (shot, count) => {
-          const n = count === 3 ? 3 : 2;
-          const base = Math.floor(Math.random() * 1000000000);
-          for (let i = 0; i < n; i++) {
-            const ok = await produceCinemaOne(shot.id, null, {
-              seed: (base + i * 10007) % 2147483646,
-              quiet: true,
-              throwOnError: true,
-            });
-            if (ok === false) throw new Error(tt("film.ws.takesFailed"));
-          }
+          const n = Math.max(1, Math.min(3, Number(count) || 1));
+          const cine = ensureCinema();
+          cine.take_count = n;
+          const shots = cine.shots || [];
+          const index = shots.findIndex((item) => item.id === shot.id);
+          let start = Math.max(0, index);
+          while (start > 0 && shots[start] && shots[start].mode === "continue") start -= 1;
+          let end = start;
+          while (end + 1 < shots.length && shots[end + 1].mode === "continue") end += 1;
+          await produceCinema({ shots: shots.slice(start, end + 1) });
           toast(tf("film.ws.takesQueued", { n: String(n) }));
         },
         concatChapter: async () => {
@@ -4055,18 +4807,22 @@
             }
           }
           const ids = [];
+          const seenJobs = new Set();
           for (let i = 0; i < shots.length; i++) {
             const shot = shots[i];
             const seen = new Set();
             const done = [];
             for (const job of [...(state.jobs || []), ...gallery]) {
-              if (!job || !job.id || seen.has(job.id) || job.shot_id !== shot.id) continue;
+              const covers = job && (job.shot_id === shot.id || (job.continuum_scene_ids || []).includes(shot.id));
+              if (!job || !job.id || seen.has(job.id) || !covers) continue;
               if (job.status && job.status !== "done") continue;
               seen.add(job.id);
               done.push(job);
             }
             const chosen = done.find((job) => job.id === shot.selected_job) || done[0];
             if (!chosen) throw new Error(tf("film.ws.concatMissing", { n: String(i + 1) }));
+            if (seenJobs.has(chosen.id)) continue;
+            seenJobs.add(chosen.id);
             ids.push(chosen.id);
           }
           const r = await fetch("/api/cinema/concat", {
@@ -4097,6 +4853,7 @@
       renderCinemaShots();
       return;
     }
+    if (filmWorkspace) filmWorkspace.render();
     host.querySelectorAll(".cinema-shot").forEach((card, i) => {
       const meta = cinemaShotJobMeta(card.dataset.id, i);
       let badge = card.querySelector(".cinema-shot-job");
@@ -4156,6 +4913,15 @@
     renderCinemaPills();
     renderCinemaKnobs();
     renderCinemaAudio();
+    if (globalThis.H3FilmRules) {
+      globalThis.H3FilmRules.fillRules(c);
+      globalThis.H3FilmRules.bind(() => ensureCinema(), () => saveCinema(true));
+    }
+    if (globalThis.H3DirectorPhase2) {
+      globalThis.H3DirectorPhase2.fill(c);
+      globalThis.H3DirectorPhase2.bind(() => ensureCinema(), () => saveCinema(true));
+    }
+    if (globalThis.H3DirectorPhase3) globalThis.H3DirectorPhase3.bind();
     renderCinemaAssetCards("character");
     renderCinemaAssetCards("creature");
     renderCinemaAssetCards("vehicle");
@@ -4284,6 +5050,8 @@
   }
 
   async function cinemaFilmAction(action, id) {
+    cinemaLoadGen += 1;
+    abortCinemaSaves();
     const r = await fetch("/api/cinema/films", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -4480,7 +5248,11 @@
     panel?.classList.toggle("is-mode-seamless", mode === "seamless");
     panel?.classList.toggle("is-mode-assets", mode === "assets");
     const seamToggle = $("cinema-seamless-toggle");
-    if (seamToggle) seamToggle.checked = mode === "seamless";
+    if (seamToggle) {
+      seamToggle.checked = mode === "seamless";
+      const seamState = seamToggle.parentElement?.querySelector("span");
+      if (seamState) seamState.textContent = mode === "seamless" ? "ON" : "OFF";
+    }
     const continuumReady = globalThis.isDirectorContinuumReady?.() ?? !!state.multishot;
     const seam = $("cinema-seamless");
     if (seam) {
@@ -4507,6 +5279,79 @@
     if (addT2v) addT2v.textContent = mode === "seamless" ? tt("cinema.addShot") : tt("cinema.addT2v");
   }
   window.syncCinemaStudioMode = syncCinemaStudioMode;
+
+  async function openStoryMemory() {
+    const dialog = $("story-memory"), status = $("memory-status"), save = $("memory-save");
+    const keys = ["rules", "events", "knowledge", "threads"];
+    const fields = keys.map(key => $("memory-" + key));
+    const filmId = ensureCinema().film_id;
+    if (!filmId) { toast(tt("memory.noFilm")); return; }
+    const url = "/api/cinema/story-memory";
+    const readNotes = () => Object.fromEntries(keys.map((key,i) => [key, fields[i].value]));
+    let original = "", revision;
+    const changed = () => original && JSON.stringify(readNotes()) !== original;
+    dialog.oncancel = event => {
+      if (save.dataset.busy || (changed() && !confirm(tt("memory.discard")))) event.preventDefault();
+    };
+    $("memory-close").onclick = () => {
+      if (!save.dataset.busy && (!changed() || confirm(tt("memory.discard")))) dialog.close();
+    };
+    save.disabled = true;
+    fields.forEach(field => { field.value = ""; field.disabled = true; });
+    $("memory-film").textContent = "";
+    $("memory-scenes").replaceChildren();
+    const search = $("memory-search");
+    search.value = "";
+    search.oninput = null;
+    status.textContent = "…";
+    dialog.showModal();
+    const request = async (suffix, options) => {
+      const response = await fetch(url + suffix, options);
+      if (!response.ok) throw Error(response.status === 409 ? tt(errDetail(await response.json())) : tt("memory.error"));
+      return response.json();
+    };
+    const load = new AbortController();
+    dialog.onclose = () => load.abort();
+    try {
+      const data = await request("?film_id=" + encodeURIComponent(filmId), {signal:load.signal});
+      if (load.signal.aborted) return;
+      if (ensureCinema().film_id !== data.film_id) throw Error(tt("aiDirector.filmChanged"));
+      $("memory-film").textContent = data.title || filmId;
+      fields.forEach((field,i) => { field.value = data[keys[i]]; field.disabled = false; });
+      original = JSON.stringify(readNotes());
+      revision = data.revision;
+      search.oninput = () => {
+        const target = $("memory-scenes");
+        target.replaceChildren();
+        for (const row of data.board) {
+          const line = [row.chapter, row.scene, "#" + row.number, tt(row.approved ? "memory.approved" : "memory.draft"), row.text].filter(Boolean).join(" · ");
+          if (!line.toLocaleLowerCase().includes(search.value.trim().toLocaleLowerCase())) continue;
+          const p = document.createElement("p");
+          p.textContent = line;
+          target.append(p);
+        }
+      };
+      search.oninput();
+      status.textContent = "";
+      save.disabled = false;
+    } catch (error) { if (!load.signal.aborted) status.textContent = error.message; return; }
+    fields.forEach(field => field.oninput = () => { status.textContent = ""; });
+    save.onclick = async () => {
+      const notes = readNotes();
+      save.dataset.busy = "1";
+      save.disabled = true;
+      status.textContent = "…";
+      try {
+        if (ensureCinema().film_id !== filmId) throw Error(tt("aiDirector.filmChanged"));
+        const result = await request("", {method:"PUT", headers:{"Content-Type":"application/json"},
+          body:JSON.stringify({...notes, film_id:filmId, revision})});
+        original = JSON.stringify(notes);
+        revision = result.revision;
+        status.textContent = changed() ? "" : tt("memory.saved");
+      } catch (error) { status.textContent = error.message; }
+      finally { delete save.dataset.busy; save.disabled = false; }
+    };
+  }
 
   let cinemaAiBusy = false;
   function syncCinemaAiCount() {
@@ -5180,6 +6025,11 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
     state.filmMode = state.cinemaStudioMode === "seamless";
     $("view-cinema")?.classList.remove("hidden");
     document.body.classList.add("cinema-dock-open");
+    mountDirectorBoard();
+    if (cinemaLeaveSave) {
+      try { await cinemaLeaveSave; } catch { /* keep the local draft if the save failed */ }
+      cinemaLeaveSave = null;
+    }
     if (!state.loraCatalog || !state.loraCatalog.length) {
       try {
         await loadLoras();
@@ -5195,11 +6045,14 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
 
   function closeCinemaStudio() {
     if(state.cinemaLibraryView)setCinemaLibraryView(false);
+    flushCinemaFields();
+    unmountDirectorBoard();
     $("view-cinema")?.classList.add("hidden");
     document.body.classList.remove("cinema-dock-open");
     state.cinemaDirector = false;
     syncCinemaMusicWorkflow();
-    void saveCinema(true);
+    if (filmWorkspace && typeof filmWorkspace.releasePlayer === "function") filmWorkspace.releasePlayer();
+    cinemaLeaveSave = saveCinema(true);
   }
 
   async function addCinemaAsset(kind, fields = {}) {
@@ -5287,6 +6140,12 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
         : `shot-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       structured: source.structured ? { ...source.structured } : undefined,
       enabled: source.enabled !== false,
+      physical_events: Array.isArray(source.physical_events)
+        ? source.physical_events.map((event, index) => ({
+            ...event,
+            id: "copy-" + Date.now().toString(36) + "-" + index,
+          }))
+        : source.physical_events,
     };
     cinemaForceLocalShots = true;
     shots.splice(index + 1, 0, clone);
@@ -5877,34 +6736,42 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
       const cine = ensureCinema();
       cine.seed = seed;
       const queueShots = shots;
-      const r = await fetch("/api/cinema/produce", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          shots: queueShots,
-          setup: cine.setup || {},
-          audio,
-          duration: Number($("cinema-duration")?.value) || cine.duration || 5,
-          aspect: state.aspect || "16:9",
-          quality: normalizeQuality(cine.quality || state.quality || "736"),
-          steps: Number($("cinema-steps")?.value) || cine.steps || 20,
-          seed,
-          sage_attention: "disabled",
-          purpose,
-          silent_audio: !filmMode,
-          link_continue: true,
-          seamless: wantSeamless,
-          seamless_backend: globalThis.getDirectorContinuumBackend?.() || 'continuum',
-          continuum_grouping: cine.continuum_grouping || 'cuts',
-          prepare_sheets: true,
-          force_sheets: !!$("cinema-force-sheets")?.checked,
-          image_provider: normalizeCinemaImageProvider(cine.image_provider),
-          post_pass: state.postPass || "",
-          ...collectLoraPayload(),
-        }),
-      });
-      const data = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(errDetail(data));
+      const takeCount = Math.max(1, Math.min(3, Number(cine.take_count) || 1));
+      const produceOnce = async (passSeed, prepareSheets) => {
+        const response = await fetch("/api/cinema/produce", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            shots: queueShots,
+            setup: cine.setup || {},
+            audio,
+            duration: Number($("cinema-duration")?.value) || cine.duration || 5,
+            aspect: state.aspect || "16:9",
+            quality: normalizeQuality(cine.quality || state.quality || "736"),
+            steps: Number($("cinema-steps")?.value) || cine.steps || 20,
+            seed: passSeed,
+            sage_attention: "disabled",
+            purpose,
+            silent_audio: !filmMode,
+            link_continue: true,
+            seamless: wantSeamless,
+            seamless_backend: globalThis.getDirectorContinuumBackend?.() || 'continuum',
+            continuum_grouping: cine.continuum_grouping || 'cuts',
+            prepare_sheets: prepareSheets,
+            force_sheets: !!$("cinema-force-sheets")?.checked,
+            image_provider: normalizeCinemaImageProvider(cine.image_provider),
+            post_pass: state.postPass || "",
+            take_count: takeCount,
+            take_mode: cine.take_mode === "director" ? "director" : "seed",
+            take_vary_seed: !!cine.take_vary_seed,
+            ...collectLoraPayload(),
+          }),
+        });
+        const payload = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(errDetail(payload));
+        return payload;
+      };
+      let data = await produceOnce(seed, true);
       if (data.cinema_batch) {
         audio.last_batch = data.cinema_batch;
         await saveCinema(true);
@@ -5914,6 +6781,13 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
         chapterScope ||
         (shots.length === 1 ? cinemaChapterOf(shots[0]) : "") ||
         cinemaActiveChapter();
+      if (data.phase === "pilot_review" || data.phase === "pilot_running") {
+        toast(data.phase === "pilot_review" ? tt("cinema.phase2.review") : tt("cinema.phase2.running"));
+        if (globalThis.H3DirectorPhase2) globalThis.H3DirectorPhase2.status(data.message || "");
+        setProdLane("director");
+        await refreshJobs();
+        return;
+      }
       if (data.phase === "sheets") {
         const n = Array.isArray(data.sheets_queued) ? data.sheets_queued.length : 0;
         toast(
@@ -6519,11 +7393,27 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
     }
   }
 
+  function playerStage() {
+    return $("player-stage");
+  }
+
+  function playerOwnsFullscreen() {
+    const stage = playerStage();
+    const full = document.fullscreenElement;
+    return !!(stage && full && (full === stage || stage.contains(full)));
+  }
+
+  function exitPlayerFullscreen() {
+    if (!playerOwnsFullscreen()) return;
+    const exit = document.exitFullscreen?.();
+    if (exit && typeof exit.catch === "function") void exit.catch(() => {});
+  }
+
   function paintPlayerFullscreen() {
     const button = $("btn-player-fullscreen");
-    const stage = $("player-stage");
+    const stage = playerStage();
     if (!button || !stage) return;
-    const open = document.fullscreenElement === stage;
+    const open = playerOwnsFullscreen();
     const label = window.t?.(open ? "motion.exitFullscreen" : "motion.fullscreen") || (open ? "Küçült" : "Tam ekran");
     button.textContent = label;
     button.title = label;
@@ -6533,26 +7423,31 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
   }
 
   async function togglePlayerFullscreen() {
-    const stage = $("player-stage");
+    const stage = playerStage();
     if (!stage?.classList.contains("has-video")) return;
-    if (document.fullscreenElement === stage) await document.exitFullscreen?.();
-    else await stage.requestFullscreen?.();
+    try {
+      if (playerOwnsFullscreen()) await document.exitFullscreen?.();
+      else await stage.requestFullscreen?.();
+    } catch {
+      /* The browser can reject fullscreen when the document is inactive. */
+    }
   }
 
   function clearPlayer(opts) {
     const quiet = !!(opts && opts.quiet);
     const player = $("player");
-    const stage = document.querySelector(".player-stage");
+    const stage = playerStage();
+    exitPlayerFullscreen();
     if (player) {
       player.pause();
       player.removeAttribute("src");
+      player.removeAttribute("poster");
       player.load();
     }
     stage?.classList.add("cleared");
     stage?.classList.remove("has-video");
     $("btn-player-close")?.classList.add("hidden");
     $("btn-player-delete")?.classList.add("hidden");
-    if (document.fullscreenElement === stage) void document.exitFullscreen?.();
     paintPlayerFullscreen();
     $("btn-reproduce")?.classList.add("hidden");
     $("btn-player-next")?.classList.add("hidden");
@@ -6586,7 +7481,7 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
 
   function showPlayerVideo(url, jobId, prompt, downloadName, { autoplay = false } = {}) {
     const player = $("player");
-    const stage = document.querySelector(".player-stage");
+    const stage = playerStage();
     if (!player || !url) return;
     state.playerCleared = false;
     state.selectedJobId = jobId || state.selectedJobId;
@@ -6597,7 +7492,9 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
     $("btn-player-delete")?.classList.remove("hidden");
     paintPlayerFullscreen();
     const playUrl = url.split("?")[0];
-    player.src = playUrl + (playUrl.includes("?") ? "&" : "?") + "t=" + Date.now();
+    const current = String(player.getAttribute("src") || "").split("?")[0];
+    player.removeAttribute("poster");
+    if (current !== playUrl) player.src = playUrl + (playUrl.includes("?") ? "&" : "?") + "t=" + Date.now();
     if (autoplay) void player.play().catch((error) => {
       if (error.name !== "AbortError") toast(error.message);
     });
@@ -8125,6 +9022,7 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
       silent_audio: targetContext.workspace === "music" || state.projectSilent || state.projectPurpose === "music_video",
       clip_duration: targetContext.clip_duration || state.duration || 5,
       cinema_studio: targetContext.workspace === "director",
+      expected_film_id: targetContext.workspace === "director" ? ensureCinema().film_id : undefined,
       prompt_rewriter_enabled: !!$("prompt-rewriter-enabled")?.checked,
     };
     // Prefer SSE stream so thinking shows in the same assistant row
@@ -8165,7 +9063,7 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
           if (ev.type === "result") {
             result = ev.data || ev;
           } else if (ev.type === "error") {
-            err = new Error(formatStreamError(ev.detail));
+            err = new Error(ev.status === 409 ? tt(ev.detail) : formatStreamError(ev.detail));
             err.status = ev.status;
           } else if (typeof onProgress === "function") {
             onProgress(ev);
@@ -8197,6 +9095,7 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
           r.status === 500
             ? tt("err.server500")
             : `HTTP ${r.status}`;
+        if (r.status === 409) throw new Error(tt(errDetail(data)));
         throw new Error(errDetail(data) === tt("err.requestFailed") ? fallback : errDetail(data));
       }
       return data;
@@ -9009,8 +9908,7 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
         body: JSON.stringify({
           session_id: state.directorSessionId,
           queue: !!queue,
-          link_continue: !!$("link-continue")?.checked,
-          append_to_chain: !!$("link-continue")?.checked,
+          // Continue-chain / append inferred server-side from Director chat intent
           quality: state.quality,
           aspect: state.aspect || "16:9",
           purpose: state.projectPurpose,
@@ -9174,6 +10072,7 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
       newly.push(j);
     }
     if (!newly.length) return;
+    if (document.body.classList.contains("ws-director")) return;
     newly.sort((a, b) => {
       const ta = Number(a.done_at || a.created_at || 0);
       const tb = Number(b.done_at || b.created_at || 0);
@@ -9225,7 +10124,8 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
 
   function setStudioWorkspace(ws) {
     const next = ws === "music" || ws === "influencer" || ws === "audio" ? ws : normLane(ws);
-    const changed = state.studioWorkspace !== next;
+    const previous = state.studioWorkspace;
+    const changed = previous !== next;
     state.studioWorkspace = next;
     document.body.classList.toggle("ws-director", next === "director");
     document.body.classList.toggle("ws-scene", next === "scene");
@@ -9256,6 +10156,10 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
         void openCinemaStudio();
       } else if (!$("view-cinema")?.classList.contains("hidden")) {
         closeCinemaStudio();
+      }
+      if (previous === "director" && next !== "director" && !state.playerCleared && state.selectedJobId) {
+        const selected = (state.jobs || []).find((job) => job.id === state.selectedJobId);
+        if (selected?.status === "done" && selected.output?.url) selectJob(selected, { quiet: true });
       }
     }
   }
@@ -9711,7 +10615,8 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
     const laneJobs = state.jobs.filter((j) => {
       if (jobLane(j) !== state.prodLane) return false;
       if (state.prodLane !== "director") return true;
-      return filmId && String(j.film_id || "") === filmId;
+      if (filmId && String(j.film_id || "") === filmId) return true;
+      return !!(j.film_id && String(j.film_id) !== filmId);
     });
     const active = laneJobs
       .filter((j) => j.status === "running" || j.status === "queued")
@@ -9880,6 +10785,18 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
           openSketchReview(j.id);
         };
         right.appendChild(review);
+      }
+      if (j.film_id && String(j.film_id) !== String(ensureCinema().film_id || "")) {
+        const openFilm = document.createElement("button");
+        openFilm.textContent = tt("job.openOwningFilm") || "Ait olduğu filmi aç";
+        openFilm.className = "btn-secondary job-open-film";
+        openFilm.dataset.filmId = String(j.film_id || "");
+        openFilm.dataset.shotId = String(j.shot_id || "");
+        openFilm.onclick = (e) => {
+          e.stopPropagation();
+          void openOwningFilm(j.film_id, "", j.shot_id || "");
+        };
+        right.appendChild(openFilm);
       }
       if (j.status === "done") {
         if (!stillJob) {
@@ -10097,7 +11014,9 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
   }
 
   function setGalleryKind(kind) {
-    state.galleryKind = kind === "photo" ? "photo" : "video";
+    const next = kind === "photo" ? "photo" : "video";
+    const changed = state.galleryKind !== next;
+    state.galleryKind = next;
     document.querySelectorAll("#gallery-kind-switch [data-gallery-kind]").forEach((button) => {
       button.classList.toggle("on", button.dataset.galleryKind === state.galleryKind);
     });
@@ -10113,12 +11032,26 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
       state.galleryVideoSelectMode = false;
       state.galleryVideoPickIds = [];
     }
+    if (state.galleryKind !== "photo" && state.galleryPhotoSelectMode) {
+      state.galleryPhotoSelectMode = false;
+      state.galleryPhotoPickNames = [];
+    }
+    // Drop stale cards/signature when switching tabs so video/photo never reuse each other.
+    if (changed) {
+      const grid = $("gallery-grid");
+      if (grid) {
+        delete grid.dataset.gallerySignature;
+        grid.innerHTML = `<p class="muted">${tt("gallery.loading")}</p>`;
+      }
+      galleryRenderToken += 1;
+    }
     void renderGallery();
   }
 
   async function renderGalleryPhotos() {
     const grid = $("gallery-grid");
     if (!grid) return;
+    delete grid.dataset.gallerySignature;
     grid.innerHTML = `<p class="muted">${tt("gallery.loading")}</p>`;
     try {
       const data = await fetch("/api/refs").then((r) => r.json());
@@ -10264,18 +11197,23 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
     if (!grid) return;
     if (state.galleryKind === "photo") return renderGalleryPhotos();
     const token = ++galleryRenderToken;
-    const hadCards = !!grid.querySelector(".gallery-card");
-    if (!hadCards) grid.innerHTML = `<p class="muted">${tt("gallery.loading")}</p>`;
+    // Photo cards also use .gallery-card; never treat them as a warm video cache.
+    if (grid.querySelector(".gallery-photo-card")) {
+      delete grid.dataset.gallerySignature;
+      grid.innerHTML = `<p class="muted">${tt("gallery.loading")}</p>`;
+    }
+    const hadVideoCards = !!grid.querySelector(".gallery-card:not(.gallery-photo-card)");
+    if (!hadVideoCards) grid.innerHTML = `<p class="muted">${tt("gallery.loading")}</p>`;
     let done = [];
     try {
       const data = await fetch("/api/gallery").then((r) => r.json());
-      if (token !== galleryRenderToken) return;
+      if (token !== galleryRenderToken || state.galleryKind !== "video") return;
       done = (data.items || []).slice();
       state.galleryItems = done;
       state.galleryLoaded = true;
     } catch {
-      if (token !== galleryRenderToken) return;
-      if (!hadCards) grid.innerHTML = `<p class="muted">${tt("gallery.fail")}</p>`;
+      if (token !== galleryRenderToken || state.galleryKind !== "video") return;
+      if (!hadVideoCards) grid.innerHTML = `<p class="muted">${tt("gallery.fail")}</p>`;
       return;
     }
     // Newest finished first (left) → oldest right
@@ -10292,13 +11230,13 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
       syncGallerySelectAll();
       return;
     }
-    const signature = [state.galleryMergeMode ? 1 : 0, state.galleryVideoSelectMode ? 1 : 0, document.documentElement.lang || "", ...done.map((item) => item.id)].join("|");
+    const signature = ["video", state.galleryMergeMode ? 1 : 0, state.galleryVideoSelectMode ? 1 : 0, document.documentElement.lang || "", ...done.map((item) => item.id)].join("|");
     const scroller = grid.closest(".gallery-panel") || grid;
     if (!scroller.dataset.thumbScroll) {
       scroller.dataset.thumbScroll = "1";
       scroller.addEventListener("scroll", () => pumpGalleryThumbs(), { passive: true });
     }
-    if (signature === grid.dataset.gallerySignature && grid.querySelector(".gallery-card")) {
+    if (signature === grid.dataset.gallerySignature && grid.querySelector(".gallery-card:not(.gallery-photo-card)")) {
       syncMergeToolbar();
       syncGalleryMergeHeader();
       syncGalleryVideoToolbar();
@@ -10667,6 +11605,7 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
         }
       }
       renderJobs();
+      paintOtherFilmNotice();
       document.dispatchEvent(new CustomEvent("h3-jobs", { detail: { jobs: state.jobs } }));
       noteMotionResults(prevStatus);
       autoPlayNewestFinished(prevStatus);
@@ -10676,7 +11615,7 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
         syncCinemaShotJobs();
         if (!cinemaTypingShots()) renderCinemaAudio();
       }
-      if (!state.playerCleared && state.selectedJobId) {
+      if (!document.body.classList.contains("ws-director") && !state.playerCleared && state.selectedJobId) {
         const j = state.jobs.find((x) => x.id === state.selectedJobId);
         if (j?.status === "done" && j.output?.url) {
           const player = $("player");
@@ -10950,18 +11889,22 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
       return false;
     }
     const isSwap = isV2v && state.v2vKind === "swap";
-    if (isSwap && !prompt && state.v2vImages.length) {
-      prompt = "Replace the main person in <Video 1> with the character in <Picture 1>. Keep the reference character face, hair and clothing. Follow the source pose, gaze, expression and movement. Preserve the scene, camera and other people. No added dialogue, captions or cuts.";
+    const multiBindings = isV2v ? currentSwapBindings() : [];
+    const multiSwap = multiBindings.length >= 2;
+    if (isSwap && !prompt && (state.v2vImages.length || multiSwap)) {
+      prompt = multiSwap
+        ? multiCharacterSwapPrompt(multiBindings)
+        : "Replace the main person in <Video 1> with the character in <Picture 1>. Keep the reference character face, hair and clothing. Follow the source pose, gaze, expression and movement. Preserve the scene, camera and other people. No added dialogue, captions or cuts.";
     }
     const faceSwapEnabled = isV2v && !isSwap && !!$("v2v-face-swap")?.checked;
-    const isFaceSwap = faceSwapEnabled && state.v2vImages.length > 0;
+    const isFaceSwap = faceSwapEnabled && (state.v2vImages.length > 0 || multiSwap);
     if (isV2v && !prompt && !isFaceSwap) {
       noteGenerate(tf(faceSwapEnabled ? "toast.v2vFaceNeedImage" : "toast.writePrompt"));
       return false;
     }
     let swapLora = null;
     if (isSwap) {
-      if (!state.v2vImages.length) {
+      if (!state.v2vImages.length && !multiSwap) {
         noteGenerate(tf("toast.v2vSwapNeedImage"));
         return false;
       }
@@ -10992,20 +11935,28 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
         noteGenerate(tf("toast.v2vFaceLora"));
         return false;
       }
-      if (isFaceSwap && $("v2v-face-lock")?.checked && !state.faceLock?.label) {
+      const selectedFaces = state.faceLocks || [];
+      const selectedCharacters = state.characterLocks || [];
+      if (isFaceSwap && $("v2v-face-lock")?.checked && !selectedFaces.length) {
         noteGenerate(tt("v2v.faceLockPick"));
         return false;
       }
       const characterLockOn = isSwap && !!$("v2v-character-lock")?.checked;
-      if (characterLockOn && !state.characterLock?.label) {
+      if (characterLockOn && !selectedCharacters.length) {
         noteGenerate(tt("v2v.characterLockPick"));
         return false;
       }
+      if (multiSwap && multiBindings.some((item) => !item.ref_name)) {
+        noteGenerate(tt(isSwap ? "v2v.characterSlotNeed" : "v2v.faceSlotNeed"));
+        return false;
+      }
       const faceLockOn = !!$("face-lock-chain")?.checked && state.faceImages.length > 0;
+      const faceLockLabel = selectedFaces.length === 1 ? selectedFaces[0].label : "";
+      const characterLockLabel = selectedCharacters.length === 1 ? selectedCharacters[0].label : "";
       const body = {
         prompt: isFaceSwap
-          ? [V2V_FACE_SWAP_PROMPT, state.faceLock?.label ? `Face lock: change only the ${state.faceLock.label}. Leave every other face unchanged.` : "", prompt].filter(Boolean).join("\n\n")
-          : [withStyleLock(prompt), characterLockOn && state.characterLock?.label ? `Character lock: change only the ${state.characterLock.label}. Leave every other person and object unchanged.` : ""].filter(Boolean).join("\n\n"),
+          ? [multiSwap ? multiFaceSwapPrompt(multiBindings) : V2V_FACE_SWAP_PROMPT, !multiSwap && faceLockLabel ? `Face lock: change only the ${faceLockLabel}. Leave every other face unchanged.` : "", prompt].filter(Boolean).join("\n\n")
+          : [withStyleLock(prompt), characterLockOn && !multiSwap && characterLockLabel ? `Character lock: change only the ${characterLockLabel}. Leave every other person and object unchanged.` : "", characterLockOn && multiSwap ? multiCharacterLockPrompt(multiBindings) : ""].filter(Boolean).join("\n\n"),
         ...window.getSceneAudioPayload?.(),
         ...sceneAssetReferences?.payload(),
         duration: state.duration,
@@ -11042,7 +11993,8 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
       }
       if (isV2v) {
         body.ref_videos = state.v2vVideos.map((x) => x.name);
-        body.ref_images = state.v2vImages.map((x) => x.name);
+        body.ref_images = multiSwap ? multiBindings.map((item) => item.ref_name) : state.v2vImages.map((x) => x.name);
+        if (multiSwap) body.swap_bindings = multiBindings;
         body.ref_image_size = state.refImageSize || "match";
         body.include_video_audio = !!$("v2v-include-audio")?.checked;
         body.continuation_method = "standard";
@@ -11055,7 +12007,7 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
       if (isFaceSwap) {
         body.v2v_role = "face_swap";
         body.prompt_rewriter_enabled = false;
-        if ($("v2v-face-lock")?.checked && state.faceLock?.label) body.face_lock = state.faceLock.label;
+        if ($("v2v-face-lock")?.checked && faceLockLabel) body.face_lock = faceLockLabel;
         addLoraToBody(body, faceLora);
       }
       if (isSwap) {
@@ -11068,10 +12020,11 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
         addLoraToBody(body, swapLora);
         body.lora_strengths = {...body.lora_strengths, [swapLora.file]: 1.0};
         if (body.lora_id === swapLora.id) body.lora_strength = 1.0;
-        if (characterLockOn && state.characterLock?.label) {
-          body.face_lock = state.characterLock.label;
+        if (characterLockOn && characterLockLabel) {
+          body.face_lock = characterLockLabel;
           body.prompt_rewriter_enabled = false;
         }
+        if (characterLockOn && multiSwap) body.prompt_rewriter_enabled = false;
       }
       if (isI2v) {
         if (state.firstFrameName) body.first_frame_name = state.firstFrameName;
@@ -11252,6 +12205,119 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
     state.loraApplied = selected.size > 0;
     if (state.cinemaLoaded && state.cinema) state.cinema.lora_selection = [...selected];
     updateLoraHint();
+  }
+
+  function currentSwapBindings() {
+    const swap = state.v2vKind === "swap";
+    const lockOn = swap
+      ? !!$("v2v-character-lock")?.checked
+      : !!$("v2v-face-swap")?.checked && !!$("v2v-face-lock")?.checked;
+    const faces = swap ? (state.characterLocks || []) : (state.faceLocks || []);
+    if (!lockOn || faces.length < 2) return [];
+    return faces.map((face) => ({
+      target_id: face.id,
+      target_label: face.label,
+      ref_name: state.swapSlots?.[face.id]?.name || "",
+    }));
+  }
+
+  function multiFaceSwapPrompt(bindings) {
+    const lines = bindings.map((item, index) =>
+      `<Picture ${index + 1}> supplies facial identity only for the ${item.target_label}.`
+    );
+    return "Edit <Video 1> on its original timeline. "
+      + lines.join(" ")
+      + " Change only the listed faces. Use each Picture for that person's facial identity only. "
+      + "All composition, appearance outside the listed faces and motion come from <Video 1>. "
+      + "Preserve every unlisted person's original face and hair. "
+      + "Preserve each listed person's source hairstyle, hairline, clothing and body. "
+      + "Preserve the complete source video from its first frame to its last, including source audio and synchronization. "
+      + "Leave every other face unchanged.";
+  }
+
+  function multiCharacterSwapPrompt(bindings) {
+    const lines = bindings.map((item, index) =>
+      `Replace the ${item.target_label} in <Video 1> with the character in <Picture ${index + 1}>.`
+    );
+    return lines.join(" ")
+      + " Keep each replacement character's face, hair and clothing. Follow the source pose, gaze, expression and movement. "
+      + "Preserve the scene, camera and every unlisted person. No added dialogue, captions or cuts.";
+  }
+
+  function multiCharacterLockPrompt(bindings) {
+    const lines = bindings.map((item, index) =>
+      `Change only the ${item.target_label} using <Picture ${index + 1}>.`
+    );
+    return `Character lock: ${lines.join(" ")} Leave every other person and object unchanged.`;
+  }
+
+  function syncSwapImageUi() {
+    const multi = currentSwapBindings().length >= 2;
+    $("v2v-shared-images")?.classList.toggle("hidden", multi);
+    $("v2v-image-thumbs")?.classList.toggle("hidden", multi);
+    const box = $("v2v-swap-slots");
+    if (!box) return;
+    box.classList.toggle("hidden", !multi);
+    if (!multi) {
+      box.replaceChildren();
+      return;
+    }
+    const swap = state.v2vKind === "swap";
+    const faces = swap ? (state.characterLocks || []) : (state.faceLocks || []);
+    box.replaceChildren();
+    faces.forEach((face, index) => {
+      const slot = document.createElement("label");
+      slot.className = "swap-slot";
+      const image = document.createElement("img");
+      image.alt = faceLockCaption(face);
+      image.src = face.url || "";
+      const copy = document.createElement("div");
+      const title = document.createElement("strong");
+      title.textContent = `${faceLockCaption(face)} · Picture ${index + 1}`;
+      const hint = document.createElement("small");
+      hint.className = "muted";
+      hint.textContent = tt(swap ? "v2v.characterSlotHint" : "v2v.faceSlotHint");
+      const input = document.createElement("input");
+      input.type = "file";
+      input.accept = "image/*";
+      input.addEventListener("change", () => {
+        void uploadSwapSlot(face.id, input.files);
+        input.value = "";
+      });
+      const chosen = document.createElement("small");
+      chosen.textContent = state.swapSlots?.[face.id]?.filename || tt("pick.none");
+      copy.append(title, hint, input, chosen);
+      slot.append(image, copy);
+      box.appendChild(slot);
+    });
+  }
+
+  async function uploadSwapSlot(faceId, fileList) {
+    const file = Array.from(fileList || [])[0];
+    if (!file) return;
+    const fd = new FormData();
+    fd.append("file", file);
+    toast(tf("toast.uploading", { name: file.name }));
+    try {
+      const r = await fetch("/api/refs/upload", { method: "POST", body: fd });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(errDetail(data));
+      state.swapSlots[faceId] = { name: data.name, filename: data.filename, url: data.url || "#" };
+      syncSwapImageUi();
+    } catch (e) {
+      toast(String(e.message || e));
+    }
+  }
+
+  function toggleLockedFace(list, face, note) {
+    const index = list.findIndex((item) => item.id === face.id);
+    if (index >= 0) list.splice(index, 1);
+    else if (list.length >= 9) {
+      tToast("toast.imageMax", { n: "9" });
+      return list;
+    } else list.push(face);
+    if (note && list.length) note.textContent = list.map((item) => faceLockCaption(item)).join(", ");
+    return list;
   }
 
   const V2V_FACE_SWAP_PROMPT = "Edit <Video 1> on its original timeline. Change only the selected person's facial identity to the face in <Picture 1>. "
@@ -11570,8 +12636,9 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
   function renderH3Engine(engine) {
     const host = $("h3-engine-control");
     if (!host) return;
-    const en = window.h3Lang?.() !== "tr";
-    host.innerHTML = `<h3>${en ? "Video engine" : "Video motoru"}</h3><div class="h3-engine-switch" role="group" aria-label="Video engine">${[["minimax", "MiniMax H3"], ["singularity", "H3 Singularity"]].map(([id, label]) => `<button type="button" data-engine="${id}" aria-pressed="${engine.active === id}" ${id === "singularity" && !engine.singularity_ready ? "disabled" : ""}>${label}</button>`).join("")}</div><p class="muted">${en ? "Active" : "Aktif"}: <strong>${engine.active === "singularity" ? "H3 Singularity" : engine.active === "minimax" ? "MiniMax H3" : (en ? "Custom models" : "Özel modeller")}</strong> · ${en ? "Applies to new Scene and Director jobs." : "Yeni Sahne ve Direktör üretimlerinde geçerli."}</p><p class="muted">${engine.singularity_ready ? (en ? "Singularity installed; no download needed." : "Singularity yüklü; yeniden indirme gerekmiyor.") : (en ? "Download Singularity below to enable it." : "Singularity için aşağıdan modeli indir.")}</p>`;
+    const active = engine.active === "singularity" ? "H3 Singularity"
+      : engine.active === "minimax" ? "MiniMax H3" : tt("settings.engineCustom");
+    host.innerHTML = `<h3>${tt("settings.engineTitle")}</h3><div class="h3-engine-switch" role="group" aria-label="${tt("settings.engineTitle")}">${[["minimax", "MiniMax H3"], ["singularity", "H3 Singularity"]].map(([id, label]) => `<button type="button" data-engine="${id}" aria-pressed="${engine.active === id}" ${id === "singularity" && !engine.singularity_ready ? "disabled" : ""}>${label}</button>`).join("")}</div><p class="muted">${tt("settings.engineActive")}: <strong>${active}</strong> · ${tt("settings.engineScope")}</p><p class="muted">${engine.singularity_ready ? tt("settings.engineReady") : tt("settings.engineMissing")}</p>`;
     host.onclick = async event => {
       const button = event.target.closest("button[data-engine]");
       if (!button || button.disabled) return;
@@ -11591,7 +12658,6 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
       const response = await fetch("/api/h3-acceleration");
       if (!response.ok || !host.isConnected) return;
       const data = await response.json();
-      const en = window.h3Lang?.() !== "tr";
       let panel = document.getElementById("h3-acceleration-settings");
       if (!panel) {
         panel = document.createElement("div");
@@ -11600,22 +12666,12 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
       }
       panel.className = "h3-spectrum-control";
       let current = data;
-      const labels = en ? {light:"Light", balanced:"Balanced", strong:"Strong", custom:"Custom"} : {light:"Hafif", balanced:"Dengeli", strong:"Güçlü", custom:"Özel"};
-      const tips = en ? {
-        spectrum: "Speeds up the render. Instead of computing every step from scratch, it predicts part of the step from the one before. A higher blend is faster and can change motion and the mouth a little. Extendable Continuum runs leave it off.",
-        blend: "How much of each step is predicted. 0 computes the step fully. 1 predicts almost the whole step. The audio blend stays at 0. Applies to new jobs.",
-        sparse: "Speeds up attention. The first steps look at the whole frame. Later steps look only at the parts that matter and skip the rest. The picture does the same job with less work.",
-        sage: "Runs the attention math by a shorter path. Same job, less time and memory. Turn it off if this GPU does not support it or the picture comes out wrong.",
-      } : {
-        spectrum: "Üretimi hızlandırır. Her adımı baştan hesaplamak yerine bir kısmını bir önceki adımdan tahmin eder. Pay yükseldikçe hız artar, hareket ve ağız biraz değişebilir. Uzatılabilir Continuum işinde kullanılmaz.",
-        blend: "Her adımın ne kadarının tahmin edileceği. 0 adımı tam hesaplar. 1 neredeyse tüm adımı tahmin eder. Ses payı 0 kalır. Yeni işlerde geçerli.",
-        sparse: "Dikkati hızlandırır. İlk adımlar bütün kareye bakar. Sonrakiler yalnızca önemli bölgelere bakar, gerisini atlar. Görüntü aynı işi daha kısa hesapla görür.",
-        sage: "Dikkat hesabını daha kısa bir yoldan yapar. Aynı işi daha az süre ve bellekle görür. Kart desteklemezse ya da görüntü bozulursa kapat.",
-      };
+      const labels = {light:tt("settings.accel.light"), balanced:tt("settings.accel.balanced"), strong:tt("settings.accel.strong"), custom:tt("settings.accel.custom")};
+      const tips = {spectrum:tt("settings.accel.spectrum"), blend:tt("settings.accel.blend"), sparse:tt("settings.accel.sparse"), sage:tt("settings.accel.sage")};
       const paint = () => {
         const weight = Number(current.spectrum_blend_weight ?? 0.5);
         const presets = current.spectrum_presets || [{id:"light",blend_weight:0.25},{id:"balanced",blend_weight:0.5},{id:"strong",blend_weight:0.75}];
-        panel.innerHTML = `<label class="h3-spectrum-row"><span class="h3-spectrum-name">Spectrum</span><span class="h3-spectrum-toggle"><input type="checkbox" role="switch" aria-label="Spectrum" id="h3-spectrum-enabled" data-acceleration="spectrum" ${current.spectrum_enabled ? "checked" : ""} ${current.spectrum_installed ? "" : "disabled"}><span class="h3-spectrum-track" aria-hidden="true"><span class="h3-spectrum-knob"></span></span><span class="h3-spectrum-state" aria-hidden="true"></span></span>${infoTipHtml(tips.spectrum)}</label><fieldset class="h3-spectrum-blend" ${current.spectrum_installed ? "" : "disabled"}><legend>${en ? "Video prediction blend" : "Video tahmin payı"}</legend>${infoTipHtml(tips.blend)}<div class="h3-spectrum-presets">${[...presets,{id:"custom"}].map(p => `<button type="button" data-spectrum-preset="${p.id}" aria-pressed="${(current.spectrum_preset || "balanced") === p.id}">${labels[p.id]}${p.blend_weight == null ? "" : `<span>${Number(p.blend_weight).toFixed(2)}</span>`}</button>`).join("")}</div><div class="h3-spectrum-value"><input type="range" min="0" max="1" step="0.01" value="${weight}" data-spectrum-range aria-label="${en ? "Video prediction blend" : "Video tahmin payı"}"><input type="number" min="0" max="1" step="0.01" value="${weight}" data-spectrum-weight aria-label="${en ? "Custom prediction blend" : "Özel tahmin payı"}"></div></fieldset><label class="h3-spectrum-row"><span class="h3-spectrum-name">Sol Attention</span><span class="h3-spectrum-toggle"><input type="checkbox" role="switch" aria-label="Sol Attention" id="h3-sparse-enabled" data-acceleration="sparse" ${current.sparse_enabled ? "checked" : ""}><span class="h3-spectrum-track" aria-hidden="true"><span class="h3-spectrum-knob"></span></span><span class="h3-spectrum-state" aria-hidden="true"></span></span>${infoTipHtml(tips.sparse)}</label><p class="muted">${en ? "After the first steps it looks only at the parts that matter." : "İlk adımlardan sonra yalnızca önemli bölgelere bakar."}</p><label class="h3-spectrum-row"><span class="h3-spectrum-name">Sage Attention</span><span class="h3-spectrum-toggle"><input type="checkbox" role="switch" aria-label="Sage Attention" id="h3-sage-enabled" data-acceleration="sage" ${current.sage_enabled && current.sage_available ? "checked" : ""} ${current.sage_available ? "" : "disabled"}><span class="h3-spectrum-track" aria-hidden="true"><span class="h3-spectrum-knob"></span></span><span class="h3-spectrum-state" aria-hidden="true"></span></span>${infoTipHtml(tips.sage)}</label><p class="muted">${current.sage_available ? (en ? "Shortens the attention math on this GPU." : "Bu kartta dikkat hesabını kısaltır.") : (en ? "Not installed or not supported by this GPU." : "Kurulu değil ya da bu kart desteklemiyor.")}</p>`;
+        panel.innerHTML = `<label class="h3-spectrum-row"><span class="h3-spectrum-name">Spectrum</span><span class="h3-spectrum-toggle"><input type="checkbox" role="switch" aria-label="Spectrum" id="h3-spectrum-enabled" data-acceleration="spectrum" ${current.spectrum_enabled ? "checked" : ""} ${current.spectrum_installed ? "" : "disabled"}><span class="h3-spectrum-track" aria-hidden="true"><span class="h3-spectrum-knob"></span></span><span class="h3-spectrum-state" aria-hidden="true"></span></span>${infoTipHtml(tips.spectrum)}</label><fieldset class="h3-spectrum-blend" ${current.spectrum_installed ? "" : "disabled"}><legend>${tt("settings.accel.blendTitle")}</legend>${infoTipHtml(tips.blend)}<div class="h3-spectrum-presets">${[...presets,{id:"custom"}].map(p => `<button type="button" data-spectrum-preset="${p.id}" aria-pressed="${(current.spectrum_preset || "balanced") === p.id}">${labels[p.id]}${p.blend_weight == null ? "" : `<span>${Number(p.blend_weight).toFixed(2)}</span>`}</button>`).join("")}</div><div class="h3-spectrum-value"><input type="range" min="0" max="1" step="0.01" value="${weight}" data-spectrum-range aria-label="${tt("settings.accel.blendTitle")}"><input type="number" min="0" max="1" step="0.01" value="${weight}" data-spectrum-weight aria-label="${tt("settings.accel.blendCustom")}"></div></fieldset><label class="h3-spectrum-row"><span class="h3-spectrum-name">Sol Attention</span><span class="h3-spectrum-toggle"><input type="checkbox" role="switch" aria-label="Sol Attention" id="h3-sparse-enabled" data-acceleration="sparse" ${current.sparse_enabled ? "checked" : ""}><span class="h3-spectrum-track" aria-hidden="true"><span class="h3-spectrum-knob"></span></span><span class="h3-spectrum-state" aria-hidden="true"></span></span>${infoTipHtml(tips.sparse)}</label><p class="muted">${tt("settings.accel.sparseHint")}</p><label class="h3-spectrum-row"><span class="h3-spectrum-name">Sage Attention</span><span class="h3-spectrum-toggle"><input type="checkbox" role="switch" aria-label="Sage Attention" id="h3-sage-enabled" data-acceleration="sage" ${current.sage_enabled && current.sage_available ? "checked" : ""} ${current.sage_available ? "" : "disabled"}><span class="h3-spectrum-track" aria-hidden="true"><span class="h3-spectrum-knob"></span></span><span class="h3-spectrum-state" aria-hidden="true"></span></span>${infoTipHtml(tips.sage)}</label><p class="muted">${current.sage_available ? tt("settings.accel.sageOn") : tt("settings.accel.sageOff")}</p>`;
       };
       const save = async changes => {
         panel.querySelectorAll("button, input").forEach(control => control.disabled = true);
@@ -11640,7 +12696,7 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
         if (!target.matches("[data-spectrum-range], [data-spectrum-weight]")) return;
         const value = Number(target.value);
         if (!target.value.trim() || !target.validity.valid || !Number.isFinite(value) || value < 0 || value > 1) {
-          toast(en ? "Enter a value between 0 and 1." : "0 ile 1 arasında bir değer gir.");
+          toast(tt("settings.accel.range"));
           paint(); return;
         }
         await save({spectrum_preset:"custom", spectrum_blend_weight:value});
@@ -11654,13 +12710,12 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
     const host = $("optional-h3-models");
     if (!host) return;
     clearTimeout(optionalModelTimer);
-    const english = window.h3Lang?.() !== "tr";
     try {
       const response = await fetch("/api/h3-models/optional");
       if (!response.ok) return;
       const data = await response.json();
-      host.innerHTML = `<h4>${english ? "Optional base models" : "İsteğe bağlı ana modeller"}</h4>` + data.models.map(model =>
-        `<div class="film-asset"><strong>${htmlEsc(model.label)}</strong><p>${model.ready ? (english ? "Installed. Select H3 Singularity using the engine switch above. Experimental." : "Yüklü. Üstteki motor seçicisinden H3 Singularity’yi seç. Deneysel.") : (english ? "21 GB download. Experimental. Installing does not change the active engine." : "21 GB indirme. Deneysel. İndirme aktif motoru değiştirmez.")}</p><a href="${htmlEsc(model.source)}" target="_blank" rel="noopener">${english ? "Model page" : "Model sayfası"}</a><p>${model.ready ? (english ? "Installed" : "Yüklü") : model.phase === "verifying" ? (english ? "Checking SHA256…" : "SHA256 doğrulanıyor…") : `${model.progress}%`}</p>${model.error ? `<p>${htmlEsc(model.error)}</p>` : ""}<button type="button" class="btn-secondary" data-optional-download="${htmlEsc(model.id)}" ${model.ready || model.busy ? "disabled" : ""}>${model.ready ? (english ? "Installed" : "Yüklü") : model.busy ? (english ? "Downloading…" : "İndiriliyor…") : (english ? "Download optional model" : "İsteğe bağlı modeli indir")}</button></div>`).join("");
+      host.innerHTML = `<h4>${tt("settings.optionalTitle")}</h4>` + data.models.map(model =>
+        `<div class="film-asset"><strong>${htmlEsc(model.label)}</strong><p>${model.ready ? tt("settings.optionalReady") : tt("settings.optionalMissing")}</p><a href="${htmlEsc(model.source)}" target="_blank" rel="noopener">${tt("settings.optionalPage")}</a><p>${model.ready ? tt("settings.optionalInstalled") : model.phase === "verifying" ? tt("settings.optionalChecking") : `${model.progress}%`}</p>${model.error ? `<p>${htmlEsc(model.error)}</p>` : ""}<button type="button" class="btn-secondary" data-optional-download="${htmlEsc(model.id)}" ${model.ready || model.busy ? "disabled" : ""}>${model.ready ? tt("settings.optionalInstalled") : model.busy ? tt("settings.optionalDownloading") : tt("settings.optionalDownload")}</button></div>`).join("");
       host.onclick = async event => {
         const download = event.target.dataset.optionalDownload;
         if (download) {
@@ -12121,7 +13176,8 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
       const data = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(errDetail(data));
       if (data.prompt) $("prompt").value = data.prompt;
-      toast(data.rewritten ? tt("prompt.rewritten") : tt("prompt.unchanged"));
+      if ((data.motion_conflicts || []).length) toast((tt("director.motionConflict") || "Hareket çelişkisi") + ": " + data.motion_conflicts.join(" "));
+      else toast(data.rewritten ? tt("prompt.rewritten") : tt("prompt.unchanged"));
     } catch (e) {
       toast(String(e.message || e));
     } finally {
@@ -12274,6 +13330,7 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
     $("v2v-swap-model-field")?.classList.toggle("hidden", !swap);
     void scanFaceLock();
     void scanCharacterLock();
+    syncSwapImageUi();
     for (const [id, key] of [["v2v-motion-label", swap ? "v2v.swapVideo" : "v2v.motion"], ["v2v-look-label", swap ? "v2v.swapLook" : "v2v.look"]]) {
       const label = $(id);
       if (!label) continue;
@@ -12296,15 +13353,19 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
     const row = $("v2v-face-lock-faces");
     if (!faceOn || !$("v2v-face-lock")?.checked) {
       state.faceLock = null;
+      state.faceLocks = [];
       row?.replaceChildren();
       if (note) note.textContent = tt("v2v.faceLockHint");
+      syncSwapImageUi();
       return;
     }
     const video = state.v2vVideos[0]?.name;
     if (!video) {
       state.faceLock = null;
+      state.faceLocks = [];
       row?.replaceChildren();
       if (note) note.textContent = tt("v2v.faceLockNeedVideo");
+      syncSwapImageUi();
       return;
     }
     if (note) note.textContent = tt("v2v.faceLockScanning");
@@ -12320,29 +13381,38 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
       if (token !== faceLockToken) return;
       if (response.status === 404) {
         state.faceLock = null;
+        state.faceLocks = [];
         if (note) note.textContent = tt("v2v.faceLockWait");
+        syncSwapImageUi();
         return;
       }
       if (!response.ok) throw new Error(data.detail || response.statusText);
     } catch (error) {
       if (token !== faceLockToken) return;
       state.faceLock = null;
+      state.faceLocks = [];
       if (note) note.textContent = String(error.message || error);
+      syncSwapImageUi();
       return;
     }
     const faces = Array.isArray(data.faces) ? data.faces : [];
     if (!faces.length) {
       state.faceLock = null;
+      state.faceLocks = [];
       if (note) note.textContent = tt("v2v.faceLockNone");
+      syncSwapImageUi();
       return;
     }
-    const kept = faces.find((face) => face.id === state.faceLock?.id) || null;
-    state.faceLock = kept;
-    if (note) note.textContent = tt("v2v.faceLockPick");
+    const keptIds = new Set((state.faceLocks || []).map((face) => face.id));
+    state.faceLocks = faces.filter((face) => keptIds.has(face.id));
+    state.faceLock = state.faceLocks.length === 1 ? state.faceLocks[0] : null;
+    if (note) note.textContent = state.faceLocks.length
+      ? state.faceLocks.map((face) => faceLockCaption(face)).join(", ")
+      : tt("v2v.faceLockPick");
     faces.forEach((face) => {
       const button = document.createElement("button");
       button.type = "button";
-      button.className = "face-lock-pick" + (kept && kept.id === face.id ? " on" : "");
+      button.className = "face-lock-pick" + (keptIds.has(face.id) ? " on" : "");
       const image = document.createElement("img");
       image.alt = faceLockCaption(face);
       image.src = face.url;
@@ -12350,12 +13420,16 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
       caption.textContent = faceLockCaption(face);
       button.append(image, caption);
       button.addEventListener("click", () => {
-        state.faceLock = face;
-        row.querySelectorAll(".face-lock-pick").forEach((item) => item.classList.toggle("on", item === button));
-        if (note) note.textContent = faceLockCaption(face);
+        state.faceLocks = toggleLockedFace(state.faceLocks || [], face, note);
+        state.faceLock = state.faceLocks.length === 1 ? state.faceLocks[0] : null;
+        const on = new Set(state.faceLocks.map((item) => item.id));
+        row.querySelectorAll(".face-lock-pick").forEach((item, index) => item.classList.toggle("on", on.has(faces[index].id)));
+        if (!state.faceLocks.length && note) note.textContent = tt("v2v.faceLockPick");
+        syncSwapImageUi();
       });
       row?.appendChild(button);
     });
+    syncSwapImageUi();
   }
   let characterLockToken = 0;
   async function scanCharacterLock() {
@@ -12367,15 +13441,19 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
     const row = $("v2v-character-lock-faces");
     if (!swap || !$("v2v-character-lock")?.checked) {
       state.characterLock = null;
+      state.characterLocks = [];
       row?.replaceChildren();
       if (note) note.textContent = tt("v2v.characterLockHint");
+      syncSwapImageUi();
       return;
     }
     const video = state.v2vVideos[0]?.name;
     if (!video) {
       state.characterLock = null;
+      state.characterLocks = [];
       row?.replaceChildren();
       if (note) note.textContent = tt("v2v.characterLockNeedVideo");
+      syncSwapImageUi();
       return;
     }
     if (note) note.textContent = tt("v2v.characterLockScanning");
@@ -12391,29 +13469,38 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
       if (token !== characterLockToken) return;
       if (response.status === 404) {
         state.characterLock = null;
+        state.characterLocks = [];
         if (note) note.textContent = tt("v2v.characterLockWait");
+        syncSwapImageUi();
         return;
       }
       if (!response.ok) throw new Error(data.detail || response.statusText);
     } catch (error) {
       if (token !== characterLockToken) return;
       state.characterLock = null;
+      state.characterLocks = [];
       if (note) note.textContent = String(error.message || error);
+      syncSwapImageUi();
       return;
     }
     const faces = Array.isArray(data.faces) ? data.faces : [];
     if (!faces.length) {
       state.characterLock = null;
+      state.characterLocks = [];
       if (note) note.textContent = tt("v2v.characterLockNone");
+      syncSwapImageUi();
       return;
     }
-    const kept = faces.find((face) => face.id === state.characterLock?.id) || null;
-    state.characterLock = kept;
-    if (note) note.textContent = tt("v2v.characterLockPick");
+    const keptIds = new Set((state.characterLocks || []).map((face) => face.id));
+    state.characterLocks = faces.filter((face) => keptIds.has(face.id));
+    state.characterLock = state.characterLocks.length === 1 ? state.characterLocks[0] : null;
+    if (note) note.textContent = state.characterLocks.length
+      ? state.characterLocks.map((face) => faceLockCaption(face)).join(", ")
+      : tt("v2v.characterLockPick");
     faces.forEach((face) => {
       const button = document.createElement("button");
       button.type = "button";
-      button.className = "face-lock-pick" + (kept && kept.id === face.id ? " on" : "");
+      button.className = "face-lock-pick" + (keptIds.has(face.id) ? " on" : "");
       const image = document.createElement("img");
       image.alt = faceLockCaption(face);
       image.src = face.url;
@@ -12421,16 +13508,20 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
       caption.textContent = faceLockCaption(face);
       button.append(image, caption);
       button.addEventListener("click", () => {
-        state.characterLock = face;
-        row.querySelectorAll(".face-lock-pick").forEach((item) => item.classList.toggle("on", item === button));
-        if (note) note.textContent = faceLockCaption(face);
+        state.characterLocks = toggleLockedFace(state.characterLocks || [], face, note);
+        state.characterLock = state.characterLocks.length === 1 ? state.characterLocks[0] : null;
+        const on = new Set(state.characterLocks.map((item) => item.id));
+        row.querySelectorAll(".face-lock-pick").forEach((item, index) => item.classList.toggle("on", on.has(faces[index].id)));
+        if (!state.characterLocks.length && note) note.textContent = tt("v2v.characterLockPick");
+        syncSwapImageUi();
       });
       row?.appendChild(button);
     });
+    syncSwapImageUi();
   }
-  $("v2v-face-swap")?.addEventListener("change", () => { void scanFaceLock(); });
-  $("v2v-face-lock")?.addEventListener("change", () => { void scanFaceLock(); });
-  $("v2v-character-lock")?.addEventListener("change", () => { void scanCharacterLock(); });
+  $("v2v-face-swap")?.addEventListener("change", () => { void scanFaceLock(); syncSwapImageUi(); });
+  $("v2v-face-lock")?.addEventListener("change", () => { void scanFaceLock(); syncSwapImageUi(); });
+  $("v2v-character-lock")?.addEventListener("change", () => { void scanCharacterLock(); syncSwapImageUi(); });
   document.querySelectorAll("#v2v-kind [data-v2v-kind]").forEach((button) => {
     button.addEventListener("click", () => setV2vKind(button.dataset.v2vKind));
   });
@@ -12606,13 +13697,15 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
   });
   $("btn-cinema-close")?.addEventListener("click", () => closeCinemaStudio());
   $("btn-cinema-plan")?.addEventListener("click", () => void planCinemaWithDirector());
+  $("btn-story-memory")?.addEventListener("click", () => void openStoryMemory());
   $("btn-cinema-ai-close")?.addEventListener("click", closeCinemaAiDirector);
   $("btn-cinema-ai-generate")?.addEventListener("click", () => void generateCinemaAiPlan());
   $("cinema-ai-total")?.addEventListener("input", syncCinemaAiCount);
   $("cinema-ai-modal")?.addEventListener("click", event => { if (event.target.id === "cinema-ai-modal") closeCinemaAiDirector(); });
   document.addEventListener("keydown", event => { if (event.key === "Escape" && !$("cinema-ai-modal")?.classList.contains("hidden")) closeCinemaAiDirector(); });
-  $("cinema-seamless-toggle")?.addEventListener("change", () => {
-    setCinemaStudioMode($("cinema-seamless-toggle").checked ? "seamless" : "assets");
+  document.addEventListener("change", (e) => {
+    if (!e.target || e.target.id !== "cinema-seamless-toggle") return;
+    setCinemaStudioMode(e.target.checked ? "seamless" : "assets");
     renderCinemaKnobs();
   });
   $('cinema-continuum-grouping')?.addEventListener('change', event => {
@@ -13076,10 +14169,22 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
       ?.querySelectorAll(".film-pill.open")
       .forEach((el) => el.classList.remove("open"));
   });
-  $("cinema-shots")?.addEventListener("toggle", (e) => {
-    const card = e.target;
-    if (!(card instanceof HTMLDetailsElement) || !card.classList.contains("cinema-chapter")) return;
+  $("cinema-shots")?.addEventListener("click", (e) => {
+    const summary = e.target.closest(".cinema-chapter-sum");
+    if (!summary || e.target.closest("button, a, input")) return;
+    // Persist synchronously before a queue refresh can replace the details element.
+    e.preventDefault();
+    const card = summary.closest(".cinema-chapter");
+    card.open = !card.open;
     setCinemaChapterOpen(card.dataset.chapter, card.open);
+  }, true);
+  $("cinema-shots")?.addEventListener("input", (e) => {
+    if (!e.target.classList?.contains("director-shot-prompt")) return;
+    const card = e.target.closest(".cinema-shot");
+    const shot = card ? cinemaShotById(card.dataset.id) : null;
+    if (!shot) return;
+    shot.text = e.target.value;
+    if (document.body.classList.contains("ws-director")) shot.source_text = e.target.value;
   });
   $("cinema-shots")?.addEventListener("change", (e) => {
     const card = e.target.closest(".cinema-shot");
@@ -13088,6 +14193,7 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
     if (!shot) return;
     if (e.target.dataset.field === "text") {
       shot.text = e.target.value;
+      if (document.body.classList.contains("ws-director")) shot.source_text = e.target.value;
       void saveCinema(true);
       scheduleCinemaPreview();
     }
@@ -13167,7 +14273,7 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
     if (produce) {
       e.preventDefault();
       e.stopPropagation();
-      const id = produce.closest(".cinema-shot")?.dataset.id;
+      const id = produce.closest(".cinema-shot")?.dataset.id || produce.dataset.shotId;
       if (id) void produceCinemaOne(id, produce);
       return;
     }
@@ -13210,6 +14316,11 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
       void saveCinema(true);
       return;
     }
+    const shotCard = e.target.closest(".cinema-shot");
+    if (shotCard && !e.target.closest("button, textarea, input, select, a, summary, .director-continuum-heading, .continuum-toggle")) {
+      selectDirectorShot(shotCard.dataset.id);
+      return;
+    }
     const modeBtn = e.target.closest(".cinema-shot [data-mode]");
     if (modeBtn) {
       e.preventDefault();
@@ -13217,15 +14328,104 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
       const card = modeBtn.closest(".cinema-shot");
       const shot = card ? cinemaShotById(card.dataset.id) : null;
       if (!shot) return;
-      shot.mode = modeBtn.dataset.mode === "continue" ? "continue" : "t2v";
+      const next = modeBtn.dataset.mode === "continue" ? "continue" : "t2v";
+      if (shot.mode === "continue" && next === "t2v") {
+        const shots = ensureCinema().shots || [];
+        const index = shots.findIndex((item) => item.id === shot.id);
+        const affected = [];
+        for (let i = index; i < shots.length; i++) {
+          if (i > index && shots[i].mode !== "continue") break;
+          affected.push(String(i + 1).padStart(2, "0") + " · " + directorCardTitle(shots[i]));
+        }
+        if (!window.confirm(tt("director.unlinkAsk") + "\n" + affected.join("\n"))) return;
+      }
+      shot.mode = next;
       shot.mode_locked = true;
       renderCinemaShots();
       void saveCinema(true);
     }
   });
+  function setDirectorSide(tab) {
+    document.querySelectorAll("[data-director-side-tab]").forEach((btn) => {
+      const on = btn.dataset.directorSideTab === tab;
+      btn.classList.toggle("on", on);
+      btn.setAttribute("aria-selected", on ? "true" : "false");
+    });
+    document.querySelectorAll("[data-director-side]").forEach((panel) => {
+      const on = panel.dataset.directorSide === tab;
+      panel.hidden = !on;
+      if (panel.tagName === "DETAILS") panel.open = on;
+    });
+  }
+  document.querySelectorAll("[data-director-side-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => setDirectorSide(btn.dataset.directorSideTab));
+  });
+  $("director-advanced-toggle")?.addEventListener("click", () => {
+    const open = document.body.classList.toggle("director-advanced-open");
+    $("director-advanced-toggle")?.setAttribute("aria-expanded", open ? "true" : "false");
+  });
+  $("director-fold-left")?.addEventListener("click", () => {
+    document.body.classList.toggle("director-left-open");
+    document.body.classList.remove("director-right-open");
+  });
+  $("director-fold-right")?.addEventListener("click", () => {
+    document.body.classList.toggle("director-right-open");
+    document.body.classList.remove("director-left-open");
+  });
   $("btn-cinema-scene-close")?.addEventListener("click", closeCinemaSceneModal);
   $("btn-cinema-scene-cancel")?.addEventListener("click", closeCinemaSceneModal);
   $("btn-cinema-scene-save")?.addEventListener("click", () => saveCinemaSceneModal());
+  $("cinema-scene-timeline-fold")?.addEventListener("toggle", () => {
+    if ($("cinema-scene-timeline-fold")?.open) refreshCinemaTimelineEditor({ force: true });
+  });
+  $("btn-cinema-timeline-build")?.addEventListener("click", async () => {
+    try {
+      await validateCinemaTimeline(true);
+      $("cinema-scene-timeline-fold").open = true;
+      refreshCinemaTimelineEditor({ force: true });
+      toast(tt("scene.editor.timelineBuilt") || "Second rows ready");
+    } catch (e) {
+      toast(String(e.message || e));
+    }
+  });
+  $("btn-cinema-timeline-validate")?.addEventListener("click", async () => {
+    try {
+      syncBeatsFromTimelineGrid();
+      await validateCinemaTimeline(false);
+    } catch (e) {
+      toast(String(e.message || e));
+    }
+  });
+  $("btn-cinema-timeline-rewrite")?.addEventListener("click", async () => {
+    try {
+      syncBeatsFromTimelineGrid();
+      const form = readCinemaSceneForm();
+      const r = await fetch("/api/cinema/rewrite-beat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          beats: $("cinema-scene-beats")?.value || "",
+          duration: cinemaSceneDurationSec(),
+          second_index: cinemaTimelineSelected,
+          action: form.action || "",
+          camera: form.camera || "",
+          context: [form.opening_frame, form.ending_frame].filter(Boolean).join(" | "),
+        }),
+      });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(errDetail(data));
+      if ($("cinema-scene-beats")) $("cinema-scene-beats").value = data.beats || "";
+      refreshCinemaTimelineEditor({ force: true });
+      refreshCinemaScenePreview();
+      toast(tt("scene.editor.timelineRewrote") || "Second rewritten");
+    } catch (e) {
+      toast(String(e.message || e));
+    }
+  });
+  $("cinema-scene-beats")?.addEventListener("change", () => refreshCinemaTimelineEditor({ force: true }));
+  $("cinema-scene-duration")?.addEventListener("change", () => {
+    if ($("cinema-scene-timeline-fold")?.open) refreshCinemaTimelineEditor({ force: true });
+  });
   $("cinema-scene-modal")?.addEventListener("click", (e) => {
     if (e.target === $("cinema-scene-modal")) closeCinemaSceneModal();
   });
@@ -13467,8 +14667,9 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
         duration: state.duration,
         aspect: state.aspect || "16:9",
         quality: state.quality,
-        link_continue: !!$("link-continue")?.checked,
-        append_to_chain: !!$("link-continue")?.checked,
+        // Scene batch: intra-batch continue; do not append to global tip by default
+        link_continue: true,
+        append_to_chain: false,
         face_lock: true,
         seed: numOr("seed", -1),
         purpose: state.projectPurpose || null,
@@ -13522,6 +14723,33 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
       toast(String(e.message || e));
     }
   };
+
+  function closeDirectorQueueMenu() {
+    const pop = $("director-queue-menu-pop");
+    const btn = $("director-queue-menu-btn");
+    if (pop) pop.hidden = true;
+    if (btn) btn.setAttribute("aria-expanded", "false");
+  }
+  $("director-queue-menu-btn")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const pop = $("director-queue-menu-pop");
+    const open = !!(pop && pop.hidden);
+    if (pop) pop.hidden = !open;
+    $("director-queue-menu-btn")?.setAttribute("aria-expanded", open ? "true" : "false");
+  });
+  $("director-queue-menu-pop")?.addEventListener("click", (e) => {
+    const item = e.target.closest("[data-queue-target]");
+    if (!item) return;
+    closeDirectorQueueMenu();
+    $(item.dataset.queueTarget)?.click();
+  });
+  document.addEventListener("click", (e) => {
+    if (e.target.closest(".director-queue-actions")) return;
+    closeDirectorQueueMenu();
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") closeDirectorQueueMenu();
+  });
 
   $("btn-cancel-queue")?.addEventListener("click", async () => {
     if (!tConfirm("confirm.cancelQueue")) return;
@@ -14725,12 +15953,10 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
   $("btn-director-reset")?.addEventListener("click", () => void resetDirectorSession());
 
   document.addEventListener("h3-lang", () => {
-    const engineHeading = $("h3-engine-control")?.querySelector('h3');
-    if (engineHeading) engineHeading.textContent = window.h3Lang?.() !== 'tr' ? 'Video engine' : 'Video motoru';
-    if ($("h3-engine-control")) void renderH3Acceleration($("h3-engine-control"));
+    if ($("h3-engine-control")) void loadH3Models();
     syncGalleryPhotoToolbar();
     syncGalleryVideoToolbar();
-    if (!$("view-settings")?.classList.contains("hidden")) { void loadH3Models(); void refreshNotifySettings(); }
+    if (!$("view-settings")?.classList.contains("hidden")) void refreshNotifySettings();
     if (state.musicMeta) renderMusicLyricTimeline();
     ensureCinema();
     refreshStudioWorkspaceChrome();

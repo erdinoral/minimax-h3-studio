@@ -7,9 +7,19 @@ from typing import Any, Optional
 
 from lib.comfy import DEFAULT_MODELS, REF2VA_MODELS
 
+import os
+
 STUDIO_ROOT = Path(__file__).resolve().parent.parent
-MODELS_ROOT = STUDIO_ROOT.parent / "app" / "models"
-SETTINGS_PATH = STUDIO_ROOT / "data" / "h3_models.json"
+MODELS_ROOT = (
+    Path(os.environ["H3_MODEL_ROOT"])
+    if os.environ.get("H3_STUDIO_TEST") == "1" and os.environ.get("H3_MODEL_ROOT")
+    else STUDIO_ROOT.parent / "app" / "models"
+)
+SETTINGS_PATH = (
+    Path(os.environ["H3_STUDIO_DATA"]) / "h3_models.json"
+    if os.environ.get("H3_STUDIO_TEST") == "1" and os.environ.get("H3_STUDIO_DATA")
+    else STUDIO_ROOT / "data" / "h3_models.json"
+)
 
 # Empty string = use Studio default for that slot
 SLOT_KEYS = ("unet", "unet_ref2va", "clip", "vae", "audio_vae", "video_decoder")

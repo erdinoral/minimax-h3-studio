@@ -6,11 +6,15 @@ Choose the workflow before writing prompts. Verify installed capabilities using 
 
 Scene suits one clip or an explicitly ordered Continuum sequence. Director suits named character/location cards, story planning, shot approval, chapters and saved film projects. Inspect the current film ID and existing shot IDs before mutation; check the film again before attaching delayed results.
 
-Use the repository's `studio/schemas/h3-cinema-v1.example.json` or `h3-cinema-seamless-v1.example.json` for imports. Follow the actual parser's section and grouping contract. Validate import behavior on isolated data before replacing a live film. Return a concrete importable file when requested, not disconnected prompts that omit assets.
+Use the repository's `studio/schemas/h3-cinema-v1.example.json` or `h3-cinema-seamless-v1.example.json` for imports. Their `_instructions.production_skills` carry the second-by-second and coverage rules for AI authors who only see the JSON. Follow the actual parser's section and grouping contract. Validate import behavior on isolated data before replacing a live film. Return a concrete importable file when requested, not disconnected prompts that omit assets.
 
 New location, time, camera cut or wardrobe setup generally needs a new rooted shot and a suitable opening frame. Use Continuum inside a continuous shot, not as a substitute for cuts between unrelated locations. Character and location references complement Continuum: they answer who/where, whereas continuation carries the current visual/motion state. A changed place must become visible on screen; repeating the previous ending cannot establish an arrival somewhere else.
 
 Check grouping against intent: three five-second sections in one take should become one approximately fifteen-second output, not an unrelated five-second video plus a ten-second video. Confirm the assembled duration, all section prompts, parent links and selected takes. Never call separate clips manually concatenated with ffmpeg a native Continuum production.
+
+### Evren hafızası / Story memory
+
+In the Director film workspace, open Evren hafızası beside AI Yönetmen. Save one fact per line with a chapter and scene reference in rules, events, knowledge or threads. Keep episodes in the same Studio film to share notes. The film chat and AI chapter planner automatically retrieve selected notes and enabled scene excerpts for the configured LLM. Drafts remain provisional. Review new facts before entering them. This local store is separate from Codex Markdown and portable film exports. Deleting a film also deletes its notes. Check the running OpenAPI for /api/cinema/story-memory before using GET with film_id or PUT with film_id, current revision and all four fields. On conflict preserve edits and reconcile before saving.
 
 ## H3 Image character references
 

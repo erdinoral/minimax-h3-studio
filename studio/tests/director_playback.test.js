@@ -85,6 +85,23 @@ test('linked cards keep real source in and out instead of wrapping', () => {
   assert.equal(next, null);
 });
 
+test('main strip keeps every film shot while chapter playback stays scoped', () => {
+  const js = fs.readFileSync('studio/static/film-workspace.js', 'utf8');
+  const css = fs.readFileSync('studio/static/film-workspace.css', 'utf8');
+  const app = fs.readFileSync('studio/static/app.js', 'utf8');
+  assert.match(js, /const stripShots = film\.shots \|\| \[\]/);
+  assert.doesNotMatch(js, /const stripShots = v2Timeline \? \(film\.shots \|\| \[\]\) : visible/);
+  assert.match(js, /function stripTimeline\(\)/);
+  assert.match(js, /scope: 'film'/);
+  assert.match(js, /playScope === 'film'/);
+  assert.match(js, /function followSection/);
+  assert.match(js, /revealTimelineShot\(sectionId\)/);
+  assert.match(css, /#cinema-shots \.cinema-shot:hover/);
+  assert.match(css, /#cinema-shots \.cinema-shot:focus-visible/);
+  assert.match(app, /tabindex="0"/);
+  assert.match(app, /selectDirectorShot\(first\.id\)/);
+});
+
 test('chapter scope stays on the active chapter until whole film is chosen', () => {
   const timelineApi = loadTimeline();
   const film = {

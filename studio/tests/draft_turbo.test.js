@@ -67,9 +67,21 @@ test('generation waits for the missing adapter and fails closed on download erro
   const {context, messages} = setup(() => new Promise((resolve, reject) => pending.push({resolve, reject})));
   context.prepareDraftLora('draft');
   const waiting = context.waitForDraftLora();
+  await new Promise(resolve => setImmediate(resolve));
   pending.forEach(({reject}) => reject(Error('download failed')));
   await assert.rejects(waiting, /LoRA/);
   assert.equal(messages[0], 'download failed');
+});
+
+test('draft downloads the Ref2VA companion after the FL2VA adapter', async () => {
+  const order = [];
+  const {context} = setup(async spec => {
+    order.push(spec.id);
+    return {...spec, ready: true};
+  });
+  context.prepareDraftLora('draft');
+  await context.waitForDraftLora();
+  assert.deepEqual(order, ['pika-flex-fl2va', 'pika-flex-ref2va']);
 });
 
 test('quality drops every speed adapter, including the old Hybrid draft', async () => {
@@ -79,12 +91,11 @@ test('quality drops every speed adapter, including the old Hybrid draft', async 
   assert.deepEqual(selected, ['actor']);
 });
 
-test('medium preset uses the same 6-step Pika Flex adapter as draft', async () => {
-  const {context, elements, selected} = setup();
+test('medium preset drops Pika Flex and other speed adapters', async () => {
+  const {context, selected} = setup();
   context.prepareDraftLora('quick');
-  assert.equal(elements.steps.value, '6');
   await context.waitForDraftLora();
-  assert.deepEqual(selected, ['actor', id]);
+  assert.deepEqual(selected, ['actor']);
 });
 
 test('switching to quality during a download cannot activate the draft adapter later', async () => {
@@ -92,7 +103,10 @@ test('switching to quality during a download cannot activate the draft adapter l
   const {context, selected} = setup(() => new Promise(resolve => pending.push(resolve)));
   context.prepareDraftLora('draft');
   context.prepareDraftLora('quality');
+  await new Promise(resolve => setImmediate(resolve));
   pending.forEach(resolve => resolve({id, ready: true, sampler: 'lcm', scheduler: 'simple'}));
+  await new Promise(resolve => setImmediate(resolve));
+  pending.forEach(resolve => resolve({id: 'pika-flex-ref2va', ready: true, sampler: 'lcm', scheduler: 'simple'}));
   await new Promise(resolve => setImmediate(resolve));
   await context.waitForDraftLora();
   assert.equal(selected.includes(id), false);

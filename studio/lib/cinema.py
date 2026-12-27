@@ -1472,7 +1472,7 @@ def save(data: dict[str, Any], *, preserve_stills: bool = True,
     film_scoped = (
         "film_rules", "identities", "audience_reveals", "take_count", "reference_mode", "pilot",
         "director_refs_enabled", "director_notes", "contact_sheets", "edit_history", "regional_marks",
-        "take_mode", "take_vary_seed",
+        "take_mode", "take_vary_seed", "seed_scan_base",
     )
     if same_film:
         for key in film_scoped:

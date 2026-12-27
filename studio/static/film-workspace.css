@@ -48,6 +48,7 @@
 .film-shot-strip button { flex: 0 0 145px; text-align: left; }
 .film-shot-strip span { display: block; font-size: 12px; margin: 6px 0; }
 .film-clip { display: flex; gap: 6px; flex: 0 0 auto; padding: 4px; border: 1px solid transparent; border-radius: 8px; }
+.film-chapter-mark { flex: 0 0 auto; align-self: center; padding: 0 6px; color: var(--text-muted); font-size: 11px; white-space: nowrap; }
 .film-clip.is-continuum { border-color: var(--border); }
 .film-clip-label { align-self: center; font-size: 11px; color: var(--text-muted); }
 .film-shot-thumb { display: block; width: 100%; height: 54px; object-fit: contain; background: #000; border-radius: 6px; pointer-events: none; }
@@ -690,6 +691,18 @@ body.ws-director .cinema-shot:not(.is-selected) .cinema-shot-binds {
   display: none;
 }
 body.ws-director .cinema-shot.is-selected { border-color: var(--accent); display: flex; flex-direction: column; }
+body.ws-director #cinema-shots .cinema-shot,
+body.ws-director #cinema-shots .cinema-chapter-sum { cursor: pointer; }
+body.ws-director #cinema-shots .cinema-shot:hover,
+body.ws-director #cinema-shots .cinema-shot:focus-visible,
+body.ws-director #cinema-shots .cinema-shot:focus-within,
+body.ws-director #cinema-shots .cinema-chapter-sum:hover,
+body.ws-director #cinema-shots .cinema-chapter-sum:focus-visible {
+  background: color-mix(in srgb, var(--accent) 28%, var(--bg-panel, #1b1b1b));
+  border-color: var(--accent);
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
 body:not(.ws-director) .director-scene-tools { display: none; }
 body.ws-director .director-scene-tools { display: flex; gap: 6px; margin: 0 0 8px; }
 body.ws-director .director-scene-card { padding: 6px 8px; margin: 0 0 6px; }
@@ -707,6 +720,8 @@ body.ws-director .director-take-head, body.ws-director .director-take-actions { 
 body.ws-director .director-take-strip { display: flex; gap: 8px; overflow-x: auto; padding: 6px 0; max-width: 100%; }
 body.ws-director .director-take-row button { flex: 0 0 auto; }
 body.ws-director .director-take-card { flex: 0 0 132px; text-align: left; }
+body.ws-director .director-take-card-wrap { flex: 0 0 148px; display: grid; gap: 4px; }
+body.ws-director .director-take-card small { display: block; white-space: normal; }
 body.ws-director .director-take-card video, body.ws-director .director-take-empty { display: block; width: 100%; height: 42px; object-fit: contain; background: #000; border-radius: 6px; }
 body.ws-director .director-take-card.is-preview, body.ws-director .director-take-card.is-edit { border-color: var(--accent); }
 body.ws-director .director-new-take { display: grid; gap: 6px; margin-top: 6px; }
@@ -882,6 +897,7 @@ body.ws-director .film-toolbar { display: flex; }
   body.ws-director:not(.director-advanced-open) #cinema-refmod-slot,
   body.ws-director:not(.director-advanced-open) .cinema-knobs label:has(#cinema-steps),
   body.ws-director:not(.director-advanced-open) .cinema-knobs label:has(#cinema-seed-lock),
+  html:not([data-ui-style="h3-v2"]) body.ws-director:not(.director-advanced-open) #cinema-beta57-wrap,
   body.ws-director:not(.director-advanced-open) .cinema-lora-row { display: none; }
 }
 @media (max-width: 980px) {
@@ -940,8 +956,8 @@ body.ws-director .film-toolbar { display: flex; }
   body.ws-director .director-player-slot .zone-player,
   body.ws-director .director-player-slot #player-stage { flex: 1 1 auto; height: auto; max-height: none; min-height: 0; }
   body.ws-director .director-player-slot video { max-height: none; width: 100%; height: 100%; object-fit: contain; }
-  body.ws-director .director-take-note { display: none; }
-  body.ws-director .director-take-card small { display: none; }
+  body.ws-director .director-take-note { display: block; }
+  body.ws-director .director-take-card small { display: block; white-space: normal; }
   body.ws-director .film-shot-thumb, body.ws-director .film-shot-thumb-slot { height: 28px; }
   body.ws-director .director-take-strip { padding: 2px 0; }
   body.ws-director .cinema-pills, body.ws-director .film-pills { display: none; }

@@ -146,12 +146,13 @@
     const pills = document.getElementById('cinema-pills');
     const fps = document.getElementById('cinema-post-pass-chips');
     const seedLock = document.getElementById('cinema-seed-lock')?.closest('label');
+    const beta57 = document.getElementById('cinema-beta57-wrap');
     const advancedToggle = document.getElementById('director-advanced-toggle');
     if (qualityDrop) move(qualityDrop, quality);
     if (speed) move(speed, quality);
     if (duration) move(duration, quality);
     if (pills) move(pills, visual);
-    [steps, seed, seedLock, fps, lora, advancedToggle].forEach((node) => move(node, advanced));
+    [steps, seed, seedLock, beta57, fps, lora, advancedToggle].forEach((node) => move(node, advanced));
     bar.append(visual, quality, advanced);
     bar.dataset.v2Grouped = '1';
     if (!document.getElementById('v2-scope-note')) {

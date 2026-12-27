@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from . import physical_choreography
+from . import scene_continuity
 
 RULE_FIELDS = (
     "visual_language",
@@ -915,6 +916,7 @@ def review(lib: dict[str, Any], *, refs_dir: Path | None = None) -> dict[str, An
         "physical_warnings": checks["warnings"],
         "identity_exclusions": film_excluded,
         "identity_cleanup": identity_cleanup_preview(working),
+        "scene_continuity": scene_continuity.review_film(working),
     }
 
 

@@ -27,8 +27,8 @@
   <link rel="stylesheet" href="/static/chrome-fit.css?v=cinema112" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;700&family=Instrument+Serif:ital@0;1&family=Nunito:wght@400;600;700&family=Source+Serif+4:ital,wght@0,400;0,600;1,400&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/film-workspace.css?v=nav-keep1" />
-  <link rel="stylesheet" href="/static/h3-v2.css?v=19" />
+  <link rel="stylesheet" href="/static/film-workspace.css?v=phase10-seed4" />
+  <link rel="stylesheet" href="/static/h3-v2.css?v=phase10-seed7" />
   <link rel="stylesheet" href="/static/director-local.css?v=phase9c" />
   <link rel="stylesheet" href="/static/music-video.css?v=mv-full2" />
   <link rel="stylesheet" href="/static/prompt-library.css?v=4" />
@@ -309,7 +309,7 @@
             <button type="button" data-v2v-kind="swap" aria-pressed="false" data-i18n="v2v.tabSwap">Karakter / Nesne</button>
           </div>
           <p class="muted mode-hint" id="v2v-hint-motion" data-i18n="hint.v2v">Motion Transfer: kaynak video hareket ve kamera için referanstır. FaceSwap açıkken yüz görseli, prompt yazsan da yüz değiştirmek için kullanılır.</p>
-          <p class="muted mode-hint hidden" id="v2v-hint-swap" data-i18n="hint.v2vSwap">Objects swap: kaynak videodaki sahne, kamera ve hareket korunur; prompt’ta adını verdiğin kişi veya nesne eklediğin görseldekiyle değiştirilir. Character Swap LoRA otomatik açılır.</p>
+          <p class="muted mode-hint hidden" id="v2v-hint-swap" data-i18n="hint.v2vSwap">Objects swap: kaynak videodaki sahne, kamera ve hareket korunur; prompt’ta adını verdiğin kişi veya nesne eklediğin görseldekiyle değiştirilir. Character Swap LoRA ve kaynak kilidi için Pika Flex Ref2VA otomatik açılır.</p>
           <label id="v2v-swap-model-field" class="hidden"><span data-i18n="v2v.swapModel">Character Swap modeli</span>
             <select id="v2v-swap-model"><option value="character-swap">Akatz · V1</option><option value="character-swap-v15">Akatz · V1.5</option></select>
             <small class="muted" data-i18n="v2v.swapModelHint">Model seçince Karakter / Nesne modu açılır; normal FaceSwap ayrıdır.</small>
@@ -428,7 +428,7 @@
         <label id="ayar-speed-label">Hız</label>
         <div class="chips wrap" id="speed-chips" role="group" aria-label="Hız" data-i18n-aria-label="ui.speed-chips.aria-label">
           <button type="button" class="chip" id="btn-fast-preset" data-speed="draft" title="5sn · 480p · 6 adım · Pika Flex · tüm hızlandırmalar" data-i18n-title="ui.btn-fast-preset.title">Taslak</button>
-          <button type="button" class="chip" id="btn-speed-quick" data-speed="quick" title="5sn · 736p · 6 adım · Pika Flex · tüm hızlandırmalar" data-i18n-title="ui.btn-speed-quick.title">Orta</button>
+          <button type="button" class="chip" id="btn-speed-quick" data-speed="quick" title="5sn · 736p · 12 adım · LoRA yok · tüm hızlandırmalar" data-i18n-title="ui.btn-speed-quick.title">Orta</button>
           <button type="button" class="chip" id="btn-speed-quality" data-speed="quality" data-i18n="ayar.qualityPreset" title="1088p · 18 adım · LoRA yok · tüm hızlandırmalar" data-i18n-title="ui.btn-speed-quality.title">Kalite</button>
         </div>
         </div>
@@ -1523,6 +1523,10 @@
           <label><span id="cinema-steps-label">Adım</span>
             <input type="number" id="cinema-steps" min="1" max="50" value="20" />
           </label>
+          <label class="cinema-seamless-label" id="cinema-beta57-wrap" title="Euler + Beta 57" data-i18n-title="director.beta57Help">
+            <input type="checkbox" id="cinema-beta57" />
+            <span id="cinema-beta57-label" data-i18n="director.beta57">Euler + Beta 57</span>
+          </label>
           <label><span id="cinema-seed-label">Seed</span>
             <input type="number" id="cinema-seed" value="-1" />
           </label>
@@ -2387,8 +2391,8 @@
     </div>
   </div>
 
-  <script src="/static/i18n.js?v=face-lock-orient1" charset="utf-8"></script>
-  <script src="/static/film-workspace.js?v=player-fs1" charset="utf-8"></script>
+  <script src="/static/i18n.js?v=phase10-seed2" charset="utf-8"></script>
+  <script src="/static/film-workspace.js?v=phase10-seed2" charset="utf-8"></script>
   <script src="/static/film-rules.js?v=direction5" charset="utf-8"></script>
   <script src="/static/director-phase2.js?v=director-takes3" charset="utf-8"></script>
   <script src="/static/director-phase3.js?v=phase3" charset="utf-8"></script>
@@ -2421,7 +2425,7 @@
       <span id="memory-status" role="status"></span>
     </div>
   </dialog>
-  <script src="/static/app.js?v=face-lock-orient1" charset="utf-8"></script>
+  <script src="/static/app.js?v=phase10-seed2" charset="utf-8"></script>
   <script src="/static/director-local.js?v=director-film4" charset="utf-8"></script>
   <script src="/static/audio-sync.js?v=studio1" charset="utf-8"></script>
   <script src="/static/welcome-splash.js?v=1" charset="utf-8"></script>
@@ -2432,7 +2436,7 @@
   <script src="/static/model-downloads.js?v=settings-lang1" charset="utf-8"></script>
   <script src="/static/studio-guide.js?v=9" charset="utf-8"></script>
   <script src="/static/workflow-access.js?v=h3-v2" charset="utf-8"></script>
-  <script src="/static/h3-v2.js?v=player-fs1" charset="utf-8"></script>
+  <script src="/static/h3-v2.js?v=phase10-seed1" charset="utf-8"></script>
 <script src="/static/h3-enhancements.js?v=4"></script>
   <script src="/static/video-workflows.js?v=17"></script>
   <script src="/static/build-planner.js?v=1"></script>

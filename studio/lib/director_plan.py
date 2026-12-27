@@ -862,6 +862,23 @@ def consistency_report(lib: dict[str, Any], *, inspected_image: bool = False) ->
             for warning in cont:
                 warnings.append({"shot_id": shot.get("id"), "code": "continuity", "detail": warning})
         previous = shot
+    try:
+        from . import scene_continuity
+        tracked = scene_continuity.review_film(lib)
+        for item in tracked.get("warnings") or []:
+            warnings.append({
+                "shot_id": item.get("shot_id"),
+                "code": item.get("code") or "continuity",
+                "detail": item.get("detail"),
+                "scene": item.get("scene"),
+                "second": item.get("second"),
+                "suggest": item.get("suggest") or "",
+                "video_verified": False,
+            })
+    except Exception:
+        pass
+    for shot in shots:
+        structured = _structured(shot)
         suggestions.append({
             "id": f"sug-{shot.get('id')}",
             "shot_id": shot.get("id"),

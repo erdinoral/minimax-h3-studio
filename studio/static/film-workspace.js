@@ -197,6 +197,18 @@ window.createFilmWorkspace = function (api) {
       gallery: galleryItems(),
     });
   }
+  function stripTimeline() {
+    const film = playbackFilm();
+    return timelineApi().filmTimeline(film, api.jobs() || [], {
+      scope: 'film',
+      gallery: galleryItems(),
+    });
+  }
+  function revealTimelineShot(shotId) {
+    if (!shotId || typeof document.querySelector !== 'function') return;
+    const card = document.querySelector('#film-workspace [data-shot="' + shotId + '"], #v2-timeline-dock [data-shot="' + shotId + '"]');
+    if (card && typeof card.scrollIntoView === 'function') card.scrollIntoView({ inline: 'nearest', block: 'nearest' });
+  }
   function currentFilmTime() {
     const video = player();
     const timeline = editTimeline();
@@ -309,7 +321,7 @@ window.createFilmWorkspace = function (api) {
       return;
     }
     paintDirectorTools(s, film, jobs, selected, inChapter);
-    const timeline = editTimeline();
+    const timeline = stripTimeline();
     const keptVideos = new Map();
     const stripBefore = typeof host.querySelector === 'function' ? host.querySelector('.film-shot-strip') : null;
     const keepScroll = stripBefore ? stripBefore.scrollLeft : 0;
@@ -319,14 +331,14 @@ window.createFilmWorkspace = function (api) {
       }
     }
     const v2Timeline = document.documentElement?.dataset?.uiStyle === 'h3-v2';
-    const stripShots = v2Timeline ? (film.shots || []) : visible;
+    const stripShots = film.shots || [];
     const groupsForStrip = (window.H3DirectorChains?.sequenceGroups ? window.H3DirectorChains.sequenceGroups(stripShots) : stripShots.map(item => ({shots:[item]})));
     let lastChapter = '';
     const strip = groupsForStrip.map((group) => {
       const job = timelineApi().jobForShot(group.shots[0], api.jobs() || [], film.film_id);
       const shared = group.shots.length > 1;
       const chapterName = chapterOf(group.shots[0]);
-      const chapterMark = v2Timeline && chapterName !== lastChapter ? `<div class="film-chapter-mark">${esc(chapterDisplay(chapterName))}</div>` : '';
+      const chapterMark = chapterName !== lastChapter && chapters.length > 1 ? `<div class="film-chapter-mark">${esc(chapterDisplay(chapterName))}</div>` : '';
       lastChapter = chapterName;
       const sections = group.shots.map((item) => {
         const located = timelineApi().locateShot(timeline, item.id);
@@ -378,6 +390,7 @@ window.createFilmWorkspace = function (api) {
       }).join('') || `<p>${esc(w('noCards'))} <button type="button" data-film="library">${esc(w('library'))}</button> ${esc(w('addToFilm'))}</p>`}</fieldset>`).join('')}
       <p class="film-warning">${esc(w('cardsHint'))}</p>` : `<p>${esc(w('pickShot'))}</p>`}</aside></div>`;
     attachStripThumbs(keptVideos, keepScroll);
+    revealTimelineShot(active);
     bindTransport();
     if (openEditMenu) {
       const btn = document.querySelector('[data-edit-menu="' + openEditMenu + '"]');
@@ -541,6 +554,7 @@ window.createFilmWorkspace = function (api) {
       el.classList.toggle('selected', shotId === sectionId);
       el.classList.toggle('is-selected', shotId === sectionId);
     });
+    revealTimelineShot(sectionId);
   }
   function paintClock() {
     const video = player();
@@ -837,7 +851,8 @@ window.createFilmWorkspace = function (api) {
         : (take.missing_file ? (window.t('director.takeNotReady') || take.status)
         : (take.status === 'done' ? (window.t('ui.progress5') || take.status) : (take.status || '')));
       const unit = (window.t('sec') || 'sn').trim();
-      return `<button type="button" class="director-take-card${take.selected ? ' is-edit' : ''}${previewJobId === take.id ? ' is-preview' : ''}" data-take-preview="${esc(take.id)}"${disabled}>${thumb}<b>${esc(takeLabel(take, index))}</b><small>${esc(String(take.duration || seconds) + ' ' + unit)} · ${esc(status)}</small></button>`;
+      const seedText = take.seed == null || take.seed === '' ? '' : ` · ${esc((window.t('director.takeSeed') || 'Seed') + ' ' + take.seed)}`;
+      return `<div class="director-take-card-wrap"><button type="button" class="director-take-card${take.selected ? ' is-edit' : ''}${previewJobId === take.id ? ' is-preview' : ''}" data-take-preview="${esc(take.id)}"${disabled}>${thumb}<b>${esc(takeLabel(take, index))}</b><small>${esc(String(take.duration || seconds) + ' ' + unit)} · ${esc(status)}${seedText}</small></button><button type="button" data-take-reproduce="${esc(take.id)}">${esc(window.t('director.reproduceTake') || 'Aynı ayarlarla tekrar üret')}</button></div>`;
     }).join('') || `<p class="muted">${esc(window.t('director.takeEmpty') || 'Karşılaştırılacak çekim yok')}</p>`;
     const previewName = preview ? takeLabel(preview, takes.indexOf(preview)) : '';
     const useDisabled = preview && preview.selectable && preview.id !== current.selected_job ? '' : ' disabled';
@@ -846,6 +861,7 @@ window.createFilmWorkspace = function (api) {
         <button type="button" data-take-new>${esc(window.t('director.newTake') || '+ Yeni çekim')}</button>
         <button type="button" data-take-close>${esc(window.t('director.takeClose') || 'Kapat')}</button></div>
       ${linkedNote ? `<p class="director-take-note">${esc(linkedNote)}</p>` : ''}
+      ${current.continuity_stale ? `<p class="director-take-note">${esc(window.t('director.dependentStale') || 'Bağımlı devam güncel değil. Otomatik yeniden üretilmez.')}</p>` : ''}
       <div class="director-take-strip">${cards}</div>
       <div class="director-take-actions"><span>${preview ? esc(previewName + ' ' + (window.t('director.takePreviewing') || 'önizleniyor')) : esc(window.t('director.takeEdit') || 'Kurgu seçimi')}</span>
         <button type="button" data-take-use ${useDisabled}>${esc(window.t('director.useTake') || 'Bunu kullan')}</button>
@@ -860,18 +876,26 @@ window.createFilmWorkspace = function (api) {
     const framing = (catalog.framings || []).find((item) => item.id === framingId) || {};
     const movement = (catalog.movements || []).find((item) => item.id === movementId) || {};
     const plan = takePlan || {};
+    const scanSummary = newTakeMode === 'seed_scan' && (plan.scan_seeds || []).length && window.tf
+      ? window.tf('director.seedScanSummary', {
+          n: String(plan.count || newTakeCount),
+          secs: String((plan.scope && plan.scope.job_seconds) || plan.edit_seconds || ''),
+          seeds: (plan.scan_seeds || []).join(', '),
+        })
+      : (plan.summary || '');
     return `<div class="director-new-take">
       <div class="film-takes">
         <button type="button" data-new-mode="same_angle" class="${newTakeMode === 'same_angle' ? 'selected' : ''}">${esc(window.t('director.sameAngle') || 'Aynı açı, farklı yorum')}</button>
         <button type="button" data-new-mode="camera" class="${newTakeMode === 'camera' ? 'selected' : ''}">${esc(window.t('director.changeAngle') || 'Kamera açısını değiştir')}</button>
         <button type="button" data-new-mode="director" class="${newTakeMode === 'director' ? 'selected' : ''}">${esc(window.t('film.ws.takeDirector') || 'Yönetmen varyasyonu')}</button>
+        <button type="button" data-new-mode="seed_scan" class="${newTakeMode === 'seed_scan' ? 'selected' : ''}">${esc(window.t('director.seedScan') || 'Seed tara')}</button>
       </div>
       <div class="film-takes"><span>${esc(window.t('director.newCount') || 'Yeni alternatif')}</span>
         ${[1, 2, 3].map((n) => `<button type="button" data-new-count="${n}" class="${newTakeCount === n ? 'selected' : ''}">${n}</button>`).join('')}</div>
       ${newTakeMode === 'camera' ? `<div class="director-camera-picks"><span>${esc(window.t('director.framing') || 'Kadraj')}</span>${(catalog.framings || []).map((item) => `<button type="button" data-framing="${esc(item.id)}" class="${framingId === item.id ? 'selected' : ''}">${esc(lang === 'tr' ? item.label_tr : item.label)}</button>`).join('')}</div>
       <div class="director-camera-picks"><span>${esc(window.t('director.movement') || 'Hareket')}</span>${(catalog.movements || []).map((item) => `<button type="button" data-movement="${esc(item.id)}" class="${movementId === item.id ? 'selected' : ''}">${esc(lang === 'tr' ? item.label_tr : item.label)}</button>`).join('')}</div>
       <p class="muted">${esc(lang === 'tr' ? (framing.example || '') : (framing.example_en || ''))} ${esc(lang === 'tr' ? (movement.example || '') : (movement.example_en || ''))}</p>` : ''}
-      <p class="director-take-plan">${esc(plan.summary || '')}</p>
+      <p class="director-take-plan">${esc(scanSummary)}</p>
       <p class="muted">${esc((window.t('director.takeQuality') || 'Kalite') + ': ' + (plan.quality || film.quality || ''))}</p>
       ${(plan.conflicts || []).length ? `<label>${esc(window.t('director.cameraConflict') || 'Kamera çelişkisi')}<textarea data-conflict-preview rows="3">${esc(plan.preview_text || (plan.conflicts || []).join('\n'))}</textarea></label>` : ''}
       <p class="muted">${esc(window.t('director.motionNote') || 'Yeni üretimde hareketin birebir aynı kalacağı varsayılmaz.')}</p>
@@ -1124,14 +1148,16 @@ window.createFilmWorkspace = function (api) {
       if (!btn || btn.dataset.bound === '1') return;
       btn.dataset.bound = '1';
       btn.addEventListener('click', () => {
-        const time = currentFilmTime();
         if (id === 'director-play-shot') playMode = 'shot';
         if (id === 'director-play-edit') playMode = 'edit';
         if (id === 'director-scope-chapter') playScope = 'chapter';
         if (id === 'director-scope-film') playScope = 'film';
-        heldFilmTime = time;
+        const located = timelineApi().locateShot(editTimeline(), active);
+        heldFilmTime = located ? located.film : 0;
+        pendingSeek = located ? located.local : pendingSeek;
         paintPlayMode();
         paintClock();
+        revealTimelineShot(active);
       });
     });
     if (video && video.dataset.directorBound !== '1') {
@@ -1246,6 +1272,32 @@ window.createFilmWorkspace = function (api) {
       else syncPlayer(true);
       return;
     }
+    if (el.dataset.takeReproduce) {
+      const current = shot();
+      if (!current || takeProduceLock) return;
+      takeProduceLock = true;
+      takeStatus = window.t('director.takeWaiting') || 'Bekliyor';
+      render();
+      try {
+        const response = await fetch('/api/cinema/takes/reproduce', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            film_id: api.get().film_id, shot_id: current.id, job_id: el.dataset.takeReproduce,
+            request_id: 'repro-' + el.dataset.takeReproduce + '-' + Date.now(),
+          }),
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(data.detail || 'reproduce');
+        takeStatus = window.t('director.takeQueued') || 'Sıraya alındı';
+        takePayload = null;
+      } catch (err) {
+        takeStatus = (window.t('director.takeFailed') || 'Hata') + ': ' + (err.message || err);
+      } finally {
+        takeProduceLock = false;
+        render();
+      }
+      return;
+    }
     if (el.hasAttribute('data-take-use')) {
       const current = shot();
       if (!current || !previewJobId) return;
@@ -1287,6 +1339,7 @@ window.createFilmWorkspace = function (api) {
             film_id: api.get().film_id, shot_id: current.id, mode: newTakeMode, framing_id: framingId,
             movement_id: movementId, count: newTakeCount, quality: api.get().quality || '',
             grouping: api.get().continuum_grouping || 'cuts', request_id: String(Date.now()) + '-' + current.id,
+            expert_beta57: !!(document.getElementById('cinema-beta57') && document.getElementById('cinema-beta57').checked),
             resolved_text: (document.querySelector('[data-conflict-preview]') || {}).value || '',
           }),
         });

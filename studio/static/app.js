@@ -102,12 +102,13 @@
   let pendingDraftLoraApply = Promise.resolve(true);
   let draftLoraRequest = 0;
   // Pika Flex FL2VA is the draft adapter; Ref2VA jobs swap to the companion file on the server.
+  // Medium is the older undistilled 12-step recipe and does not take a speed LoRA.
   const DRAFT_LORA_ID = "pika-flex-fl2va";
   const DRAFT_LORA_FILE = "pika_h3_flex_fl2va_comfy_bf16.safetensors";
   const DRAFT_LORA_STEPS = 6;
   const DRAFT_LORA_COMPANION_ID = "pika-flex-ref2va";
   const OLD_DRAFT_LORA_IDS = ["erosmax-beta1-fl2v-4step", "lightx2v-fl2v-4step-v12", "lightx2v-hybrid-r48"];
-  const SPEED_LORA_PROFILES = ["draft", "quick"];
+  const SPEED_LORA_PROFILES = ["draft"];
 
   function prepareDraftLora(kind) {
     const request = ++draftLoraRequest;
@@ -131,10 +132,15 @@
         ? "Draft LoRA not found. Update Studio and try again."
         : "Taslak LoRA bulunamadı. Studio'yu güncelleyip yeniden deneyin.");
       const companion = state.loraCatalog.find(item => item.id === DRAFT_LORA_COMPANION_ID);
-      const [ready] = await Promise.all([
-        downloadCatalogLora(spec, false),
-        companion ? downloadCatalogLora(companion, false).catch(() => null) : Promise.resolve(null),
-      ]);
+      const ready = await downloadCatalogLora(spec, false);
+      if (companion) {
+        try {
+          await downloadCatalogLora(companion, false);
+        } catch (error) {
+          // Motion and other Ref2VA jobs need the matching speed adapter.
+          if (state.studioWorkspace === "motion") throw error;
+        }
+      }
       if (request !== draftLoraRequest) return true;
       if (!ready?.ready) throw Error(en
         ? "Could not download the Draft LoRA."
@@ -3773,7 +3779,7 @@
       (shot.enabled === false ? " is-disabled" : "") +
       (selected ? " is-selected" : "") +
       (mode === "continue" ? " is-linked" : "") +
-      '" data-id="' + htmlEsc(shot.id) + '">' +
+      '" data-id="' + htmlEsc(shot.id) + '" tabindex="0">' +
       '<div class="cinema-shot-head director-scene-head">' +
       '<span class="director-scene-icon" aria-hidden="true">' + icon + "</span>" +
       '<strong class="director-scene-label">' + htmlEsc(number + " · " + directorCardTitle(shot) + " · " + range + " · " + seconds + " " + tt("sec").trim() + " · " + kind) + "</strong>" +
@@ -4663,6 +4669,9 @@
       if (field.style.height) directorPromptHeights.set(promptKey(field), field.style.height);
     });
     host.dataset.promptFilm = c.film_id || "";
+    const parkedAdvanced = host.querySelector('.v2-setup-menu[data-v2-kind="advanced"]');
+    const knobs = document.querySelector(".cinema-setup-bar .cinema-knobs");
+    if (parkedAdvanced && knobs) knobs.append(parkedAdvanced);
     host.innerHTML = parts.join("");
     host.querySelectorAll("textarea.director-shot-prompt").forEach((field) => {
       const height = directorPromptHeights.get(promptKey(field));
@@ -10149,6 +10158,7 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
     $("panel-workspace-game")?.classList.toggle("hidden", next !== "game");
     refreshStudioWorkspaceChrome();
     if (next === "motion" && state.produceMode !== "v2v") setProduceMode("v2v");
+    if (next === "motion") prefetchMotionLoras();
     if (next === "scene" && (state.produceMode === "v2v" || state.produceMode === "cinema")) setProduceMode("t2v");
     if (changed) {
       if (next !== "influencer" && next !== "audio") setProdLane(next === "music" ? "scene" : next);
@@ -11908,10 +11918,17 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
         noteGenerate(tf("toast.v2vSwapNeedImage"));
         return false;
       }
-      swapLora = $("v2v-swap-model")?.value === "character-swap-v15"
-        ? readyLora("character-swap-v15") || readyLora("file:h3_character_swap_v1.5.safetensors")
-        : readyLora("character-swap");
+      const swapId = $("v2v-swap-model")?.value === "character-swap-v15" ? "character-swap-v15" : "character-swap";
+      swapLora = readyLora(swapId) || (swapId === "character-swap-v15" ? readyLora("file:h3_character_swap_v1.5.safetensors") : null);
       if (!swapLora) {
+        try {
+          swapLora = await ensureCatalogLora(swapId);
+        } catch (e) {
+          noteGenerate(String(e.message || e) || tf("toast.v2vSwapLora"));
+          return false;
+        }
+      }
+      if (!swapLora?.ready) {
         noteGenerate(tf("toast.v2vSwapLora"));
         return false;
       }
@@ -11930,8 +11947,16 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
         ? "Acceleration settings could not be saved; retry before generating."
         : "Hızlandırma ayarı kaydedilemedi; üretmeden önce tekrar deneyin.");
       await h3AccelerationLatestSave;
-      const faceLora = isFaceSwap ? readyLora("face-swap") : null;
+      let faceLora = isFaceSwap ? readyLora("face-swap") : null;
       if (isFaceSwap && !faceLora) {
+        try {
+          faceLora = await ensureCatalogLora("face-swap");
+        } catch (e) {
+          noteGenerate(String(e.message || e) || tf("toast.v2vFaceLora"));
+          return false;
+        }
+      }
+      if (isFaceSwap && !faceLora?.ready) {
         noteGenerate(tf("toast.v2vFaceLora"));
         return false;
       }
@@ -12009,6 +12034,7 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
         body.prompt_rewriter_enabled = false;
         if ($("v2v-face-lock")?.checked && faceLockLabel) body.face_lock = faceLockLabel;
         addLoraToBody(body, faceLora);
+        await attachMotionSwapSourceLock(body);
       }
       if (isSwap) {
         body.v2v_role = "swap";
@@ -12025,6 +12051,7 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
           body.prompt_rewriter_enabled = false;
         }
         if (characterLockOn && multiSwap) body.prompt_rewriter_enabled = false;
+        await attachMotionSwapSourceLock(body);
       }
       if (isI2v) {
         if (state.firstFrameName) body.first_frame_name = state.firstFrameName;
@@ -12104,14 +12131,24 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
       button.classList.toggle("on", selected);
       button.setAttribute("aria-pressed", String(selected));
     });
-    const profile = {draft: {duration: 5, quality: "480", steps: 6},
-      quick: {duration: 5, quality: "736", steps: 6},
-      quality: {quality: "1088", steps: 18}}[kind];
+    const profile = {draft: {duration: 5, quality: "480", steps: 6, sampler: "lcm", scheduler: "simple"},
+      quick: {duration: 5, quality: "736", steps: 12, sampler: "res_multistep", scheduler: "simple"},
+      quality: {quality: "1088", steps: 18, sampler: "res_multistep", scheduler: "simple"}}[kind];
     if (!profile) return;
     if (profile.duration) setDuration(profile.duration);
     setQuality(profile.quality);
     const steps = $("steps");
     if (steps) steps.value = String(profile.steps);
+    for (const key of ["sampler", "scheduler"]) {
+      const select = $(key);
+      const value = profile[key];
+      if (!select || !value) continue;
+      if (![...select.options].some(opt => opt.value === value)) {
+        const option = document.createElement("option");
+        option.value = value; option.textContent = value; select.appendChild(option);
+      }
+      select.value = value;
+    }
     // Every preset runs with all accelerators; only the missing ones are switched on.
     pendingSpeedSpectrumApply = fetch("/api/h3-acceleration")
       .then(async response => {
@@ -12125,12 +12162,48 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
       })
       .catch(error => { toast(String(error.message || error)); return false; });
     if (kind === "quick") tToast("toast.quickPreset");
+    syncMotionSwapSourceLockUi();
+  }
+
+  function motionSourceLockActive() {
+    try {
+      if (state.studioWorkspace !== "motion" && state.produceMode !== "v2v") return false;
+      if (state.v2vKind === "swap") return true;
+      return !!$("v2v-face-swap")?.checked;
+    } catch {
+      return false;
+    }
+  }
+
+  function setSamplingRecipe(steps, sampler, scheduler) {
+    if ($("steps") && steps) $("steps").value = String(steps);
+    for (const [key, value] of [["sampler", sampler], ["scheduler", scheduler]]) {
+      const select = $(key);
+      if (!select || !value) continue;
+      if (![...select.options].some(opt => opt.value === value)) {
+        const option = document.createElement("option");
+        option.value = value; option.textContent = value; select.appendChild(option);
+      }
+      select.value = value;
+    }
+  }
+
+  function syncMotionSwapSourceLockUi() {
+    if (motionSourceLockActive()) {
+      setSamplingRecipe(DRAFT_LORA_STEPS, "lcm", "simple");
+      return;
+    }
+    const kind = document.querySelector?.("#speed-chips [data-speed].on")?.dataset.speed;
+    const profile = {draft: {steps: 6, sampler: "lcm", scheduler: "simple"},
+      quick: {steps: 12, sampler: "res_multistep", scheduler: "simple"},
+      quality: {steps: 18, sampler: "res_multistep", scheduler: "simple"}}[kind];
+    if (profile) setSamplingRecipe(profile.steps, profile.sampler, profile.scheduler);
   }
 
   $("btn-generate").onclick = () => submitGenerate();
   bindSketchReview();
   document.addEventListener("h3-motion-source", syncGenerateLabel);
-  document.addEventListener("h3-workspace", syncGenerateLabel);
+  document.addEventListener("h3-workspace", () => { syncGenerateLabel(); syncMotionSwapSourceLockUi(); });
   document.addEventListener("h3-lang", () => { syncGenerateLabel(); renderSketchReview(); });
   syncGenerateLabel();
   $("btn-fast-preset")?.addEventListener("click", () => applySpeedProfile("draft"));
@@ -12333,6 +12406,37 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
     return (state.loraCatalog || []).find((spec) => spec.id === id && spec.file && spec.ready) || null;
   }
 
+  async function attachMotionSwapSourceLock(body) {
+    // Orta/Kalite drop the draft speed adapter, but Character Swap / Face Swap
+    // still need Pika Ref2VA so the source shot stays put and only the person changes.
+    const names = String(body.lora_name || "").split("|").filter(Boolean);
+    const hasSpeed = names.some((file) => {
+      const spec = (state.loraCatalog || []).find((item) => item.file === file);
+      return spec && (spec.category === "speed" || (spec.preset && spec.steps));
+    });
+    if (hasSpeed) return;
+    let lock = readyLora(DRAFT_LORA_COMPANION_ID);
+    if (!lock) {
+      try {
+        lock = await ensureCatalogLora(DRAFT_LORA_COMPANION_ID);
+      } catch (error) {
+        throw Error(String(error.message || error) || (window.h3Lang?.() !== "tr"
+          ? "Pika H3 Flex Ref2VA is required to keep the source video during Character Swap."
+          : "Karakter değişiminde kaynak videoyu korumak için Pika H3 Flex Ref2VA gerekli."));
+      }
+    }
+    if (!lock?.ready) {
+      throw Error(window.h3Lang?.() !== "tr"
+        ? "Pika H3 Flex Ref2VA is required to keep the source video during Character Swap."
+        : "Karakter değişiminde kaynak videoyu korumak için Pika H3 Flex Ref2VA gerekli.");
+    }
+    addLoraToBody(body, lock);
+    body.lora_strengths = { ...(body.lora_strengths || {}), [lock.file]: 1.0 };
+    body.steps = DRAFT_LORA_STEPS;
+    body.sampler = lock.sampler || "lcm";
+    body.scheduler = lock.scheduler || "simple";
+  }
+
   function addLoraToBody(body, spec) {
     const names = String(body.lora_name || "").split("|").filter(Boolean);
     if (names.includes(spec.file)) return;
@@ -12365,10 +12469,13 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
     styleHint: (style) => STYLE_HINT[style] || STYLE_HINT.realistic,
     async speedLora() {
       if (!state.loraCatalog.length) await loadLoras();
-      const spec = readyLora(DRAFT_LORA_ID);
-      if (!spec) throw Error(document.documentElement.lang === "tr"
-        ? "Taslak ve Orta için Ayarlar’dan Pika H3 Flex LoRA’yı indirin."
-        : "Download the Pika H3 Flex LoRA in Settings for Draft and Medium.");
+      let spec = readyLora(DRAFT_LORA_ID);
+      if (!spec) spec = await ensureCatalogLora(DRAFT_LORA_ID);
+      const companion = (state.loraCatalog || []).find((item) => item.id === DRAFT_LORA_COMPANION_ID);
+      if (companion && !companion.ready) await downloadCatalogLora(companion, false);
+      if (!spec?.ready) throw Error(document.documentElement.lang === "tr"
+        ? "Taslak LoRA indirilemedi. Bağlantıyı kontrol edip tekrar deneyin."
+        : "The Draft LoRA could not be downloaded. Check the connection and try again.");
       return { lora_id: spec.id, lora_name: spec.file, lora_strength: 1,
         lora_strengths: { [spec.file]: 1 }, steps: DRAFT_LORA_STEPS,
         sampler: spec.sampler || "lcm", scheduler: spec.scheduler || "simple" };
@@ -12843,13 +12950,7 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
     return text;
   }
 
-  async function downloadCatalogLora(spec, selectAfterDownload = true) {
-    if (!spec?.id || !spec.file) return spec;
-    if (spec.ready) return spec;
-    if (!spec.downloadable) {
-      throw new Error(tt("err.loraNoUrl"));
-    }
-    toast(tf("toast.loraDownloadingLabel", { label: spec.label }));
+  async function requestLoraDownload(spec) {
     const r = await fetch("/api/loras/download", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -12857,28 +12958,54 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
     });
     const data = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(loraDownloadMessage(errDetail(data)));
-    if (data.ready) {
-      await loadLoras();
-      return (state.loraCatalog || []).find((x) => x.id === spec.id) || spec;
+    return data;
+  }
+
+  function loraLabel(id, fallback) {
+    return (state.loraCatalog || []).find((item) => item.id === id)?.label || fallback;
+  }
+
+  async function downloadCatalogLora(spec, selectAfterDownload = true) {
+    if (!spec?.id || !spec.file) return spec;
+    if (spec.ready) return spec;
+    if (!spec.downloadable) {
+      throw new Error(tt("err.loraNoUrl"));
     }
+    toast(tf("toast.loraDownloadingLabel", { label: spec.label }));
     state.loraDownload = { busy: true, id: spec.id, error: null };
     fillLoraShop();
     try {
-      for (let i = 0; i < 600; i++) {
-        await new Promise((res) => setTimeout(res, 2000));
-        const st = await fetch("/api/loras").then((x) => x.json());
-        state.loraDownload = st.download || {};
-        if (st.download?.error) throw new Error(st.download.error);
-        const now = (st.loras || []).find((x) => x.id === spec.id);
-        if (now?.ready) {
-          state.loraCatalog = st.loras || state.loraCatalog;
-          fillLoraSelect();
-          if (selectAfterDownload && $("lora-select")) $("lora-select").value = spec.id;
-          if (selectAfterDownload && $("cinema-lora-select")) $("cinema-lora-select").value = spec.id;
-          return now;
+      for (let attempt = 0; attempt < 8; attempt++) {
+        const data = await requestLoraDownload(spec);
+        if (data.ready) {
+          await loadLoras();
+          return (state.loraCatalog || []).find((x) => x.id === spec.id) || { ...spec, ready: true };
         }
-        fillLoraShop();
-        if (i % 5 === 0) toast(tf("toast.loraDownloadingProgress", { label: spec.label }));
+        // The server downloads one LoRA at a time. A busy reply for another file
+        // means this download has not started yet.
+        const waitingOnOther = Boolean(data.busy && data.id && data.id !== spec.id);
+        for (let i = 0; i < 600; i++) {
+          await new Promise((res) => setTimeout(res, 2000));
+          const st = await fetch("/api/loras").then((x) => x.json());
+          state.loraDownload = st.download || {};
+          const now = (st.loras || []).find((x) => x.id === spec.id);
+          if (now?.ready) {
+            state.loraCatalog = st.loras || state.loraCatalog;
+            fillLoraSelect();
+            if (selectAfterDownload && $("lora-select")) $("lora-select").value = spec.id;
+            if (selectAfterDownload && $("cinema-lora-select")) $("cinema-lora-select").value = spec.id;
+            return now;
+          }
+          const activeId = st.download?.id || "";
+          if (st.download?.error && activeId === spec.id) throw new Error(st.download.error);
+          if (!st.download?.busy) break;
+          fillLoraShop();
+          if (i % 5 === 0) {
+            const activeLabel = activeId && activeId !== spec.id ? loraLabel(activeId, spec.label) : spec.label;
+            toast(tf("toast.loraDownloadingProgress", { label: activeLabel }));
+          }
+        }
+        if (waitingOnOther || attempt < 7) continue;
       }
       throw new Error(tt("err.loraStillDownloadingPinokio"));
     } catch (e) {
@@ -12887,6 +13014,30 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
       fillLoraShop();
       throw new Error(message);
     }
+  }
+
+  async function ensureCatalogLora(id) {
+    if (!state.loraCatalog.length) await loadLoras();
+    const spec = (state.loraCatalog || []).find((item) => item.id === id)
+      || (state.loraCatalog || []).find((item) => item.file && id === `file:${item.file}`);
+    if (!spec) return null;
+    if (spec.ready) return spec;
+    return downloadCatalogLora(spec, false);
+  }
+
+  function prefetchMotionLoras() {
+    if (state.studioWorkspace !== "motion" && state.produceMode !== "v2v") return;
+    const jobs = [];
+    if (state.v2vKind === "swap") {
+      const swapId = $("v2v-swap-model")?.value === "character-swap-v15" ? "character-swap-v15" : "character-swap";
+      jobs.push(ensureCatalogLora(swapId));
+      jobs.push(ensureCatalogLora(DRAFT_LORA_COMPANION_ID));
+    } else if ($("v2v-face-swap")?.checked) {
+      jobs.push(ensureCatalogLora("face-swap"));
+      jobs.push(ensureCatalogLora(DRAFT_LORA_COMPANION_ID));
+    }
+    if (!jobs.length) return;
+    void Promise.all(jobs).catch((error) => toast(String(error.message || error)));
   }
 
   async function applyLora() {
@@ -13331,6 +13482,8 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
     void scanFaceLock();
     void scanCharacterLock();
     syncSwapImageUi();
+    prefetchMotionLoras();
+    syncMotionSwapSourceLockUi();
     for (const [id, key] of [["v2v-motion-label", swap ? "v2v.swapVideo" : "v2v.motion"], ["v2v-look-label", swap ? "v2v.swapLook" : "v2v.look"]]) {
       const label = $(id);
       if (!label) continue;
@@ -13519,7 +13672,7 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
     });
     syncSwapImageUi();
   }
-  $("v2v-face-swap")?.addEventListener("change", () => { void scanFaceLock(); syncSwapImageUi(); });
+  $("v2v-face-swap")?.addEventListener("change", () => { void scanFaceLock(); syncSwapImageUi(); prefetchMotionLoras(); syncMotionSwapSourceLockUi(); });
   $("v2v-face-lock")?.addEventListener("change", () => { void scanFaceLock(); syncSwapImageUi(); });
   $("v2v-character-lock")?.addEventListener("change", () => { void scanCharacterLock(); syncSwapImageUi(); });
   document.querySelectorAll("#v2v-kind [data-v2v-kind]").forEach((button) => {
@@ -14177,6 +14330,10 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
     const card = summary.closest(".cinema-chapter");
     card.open = !card.open;
     setCinemaChapterOpen(card.dataset.chapter, card.open);
+    if (document.body.classList.contains("ws-director") && card.open) {
+      const first = (ensureCinema().shots || []).find((shot) => cinemaChapterOf(shot) === card.dataset.chapter);
+      if (first) selectDirectorShot(first.id);
+    }
   }, true);
   $("cinema-shots")?.addEventListener("input", (e) => {
     if (!e.target.classList?.contains("director-shot-prompt")) return;
@@ -14344,6 +14501,13 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
       renderCinemaShots();
       void saveCinema(true);
     }
+  });
+  $("cinema-shots")?.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    const card = e.target.closest(".cinema-shot");
+    if (!card || e.target !== card || !card.dataset.id) return;
+    e.preventDefault();
+    selectDirectorShot(card.dataset.id);
   });
   function setDirectorSide(tab) {
     document.querySelectorAll("[data-director-side-tab]").forEach((btn) => {

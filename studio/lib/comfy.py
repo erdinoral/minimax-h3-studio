@@ -620,6 +620,10 @@ def build_t2v_prompt(
     fast_preview_tae: Optional[str] = None,
 ) -> dict[str, Any]:
     """Build FL2VA graph. silent_audio skips AudioVAE load + VAEDecodeAudio (faster end)."""
+    want_beta57 = str(scheduler) == "beta57"
+    if want_beta57:
+        scheduler = "simple"
+        sampler = "euler"
     m = {**DEFAULT_MODELS, **(models or {})}
     g: dict[str, Any] = {
         "6": {
@@ -736,10 +740,54 @@ def build_t2v_prompt(
     if fast_preview_tae:
         # Draft-only: bypass the expensive full video VAE. Never used for finals.
         _add_tae_decode(g, fast_preview_tae)
-    return apply_image_post(
+    graph = apply_image_post(
         apply_sage_attention(apply_lora(g, lora_name, lora_strength), sage_attention),
         post_pass=post_pass,
     )
+    if want_beta57:
+        graph = apply_beta57(graph, steps=steps)
+    return graph
+
+
+def apply_beta57(graph: dict[str, Any], *, steps: int | None = None) -> dict[str, Any]:
+    """Replace a compatible BasicScheduler with BetaSamplingScheduler alpha=0.5 beta=0.7.
+
+    Full denoise is implicit: the built-in node has no denoise input. Standard
+    BasicScheduler beta (0.6/0.6) is a different schedule and is not substituted.
+    """
+    sampler = next((node for node in graph.values() if node.get("class_type") == "SamplerCustomAdvanced"), None)
+    if not sampler:
+        raise ValueError("Beta 57 needs a SamplerCustomAdvanced sigmas input")
+    sigmas = (sampler.get("inputs") or {}).get("sigmas")
+    if not (isinstance(sigmas, list) and len(sigmas) == 2):
+        raise ValueError("Beta 57 needs a compatible sigmas input")
+    sched_id = str(sigmas[0])
+    node = graph.get(sched_id) or {}
+    kind = str(node.get("class_type") or "")
+    if kind not in ("BasicScheduler", "BetaSamplingScheduler"):
+        raise ValueError("Beta 57 cannot attach: sigmas input is not a compatible scheduler")
+    inputs = dict(node.get("inputs") or {})
+    model = inputs.get("model")
+    if not model:
+        raise ValueError("Beta 57 needs the existing model connection")
+    try:
+        step_count = int(steps if steps is not None else inputs.get("steps") or 20)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Beta 57 needs the selected step count") from exc
+    graph[sched_id] = {
+        "class_type": "BetaSamplingScheduler",
+        "inputs": {
+            "model": model,
+            "steps": step_count,
+            "alpha": 0.5,
+            "beta": 0.7,
+        },
+    }
+    sampler_id = str((sampler.get("inputs") or {}).get("sampler", ["17", 0])[0])
+    select = graph.get(sampler_id)
+    if select and select.get("class_type") == "KSamplerSelect":
+        select.setdefault("inputs", {})["sampler_name"] = "euler"
+    return graph
 
 
 MULTISHOT_MAX_SHOTS = 8
@@ -802,6 +850,8 @@ def build_multishot_prompt(
     script: one prompt per shot, '---' on its own line (or JSON {"prompts": [...]}).
     shot_count 0 = one sampled shot per script block (pack max 8).
     """
+    if str(scheduler) == "beta57":
+        raise ValueError("Beta 57 needs a compatible sigmas input; this graph has none")
     m = {**DEFAULT_MODELS, **(models or {})}
     g: dict[str, Any] = {
         "6": {
@@ -922,6 +972,10 @@ def build_ref2va_prompt(
     Videos: LoadVideo → GetVideoComponents → IMAGE (+ optional AUDIO) into
     ref_videos / ref_video_audios (Comfy object_info: ref_video is IMAGE).
     """
+    want_beta57 = str(scheduler) == "beta57"
+    if want_beta57:
+        scheduler = "simple"
+        sampler = "euler"
     ref_image_names = list(ref_image_names or [])
     ref_video_names = list(ref_video_names or [])
     ref_audio_names = list(ref_audio_names or [])
@@ -1069,10 +1123,13 @@ def build_ref2va_prompt(
         }
     if fast_preview_tae:
         _add_tae_decode(g, fast_preview_tae)
-    return apply_image_post(
+    graph = apply_image_post(
         apply_sage_attention(apply_lora(g, lora_name, lora_strength), sage_attention),
         post_pass=post_pass,
     )
+    if want_beta57:
+        graph = apply_beta57(graph, steps=steps)
+    return graph
 
 
 def add_h3_first_frame_guide(graph: dict[str, Any], first_frame_name: str) -> dict[str, Any]:

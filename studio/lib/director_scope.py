@@ -399,7 +399,7 @@ def plan_new_take(
     if not shot:
         raise ValueError("Scene not found")
     count = max(1, min(3, int(count or 1)))
-    mode = mode if mode in ("same_angle", "camera", "director") else "same_angle"
+    mode = mode if mode in ("same_angle", "camera", "director", "seed_scan") else "same_angle"
     scope = scope_for_shot(
         lib, shot_id, jobs, grouping=grouping, pack=pack,
         quality=quality or str(lib.get("quality") or ""), native_tail_ready=native_tail_ready,
@@ -410,6 +410,18 @@ def plan_new_take(
         seed = int(seed)
     except (TypeError, ValueError):
         seed = 1
+    scan_base = None
+    scan = []
+    if mode == "seed_scan":
+        from . import director_phase2
+        stored = None
+        if source and source.get("take_scan_base") is not None:
+            stored = source.get("take_scan_base")
+        elif lib.get("seed_scan_base") is not None:
+            stored = lib.get("seed_scan_base")
+        scan_base = director_phase2.resolve_scan_base(seed, stored=stored)
+        scan = director_phase2.scan_seeds(scan_base, count)
+        seed = scan_base
     camera_plan = None
     if mode == "camera":
         camera_plan = compose_camera(framing_id or "over_shoulder", movement_id or "static")
@@ -424,7 +436,7 @@ def plan_new_take(
             copies.append(apply_camera(item, camera_plan))
         else:
             copied = copy.deepcopy(item)
-            if mode == "same_angle":
+            if mode in ("same_angle", "seed_scan"):
                 copied["take_camera"] = str((item.get("structured") or {}).get("camera") or "")
                 copied["take_camera_id"] = str(item.get("take_camera_id") or "")
             copies.append(copied)
@@ -438,25 +450,31 @@ def plan_new_take(
             conflicts = camera_conflicts(shot, str((camera_plan or {}).get("camera") or "")) or [str(shot.get("text") or "")[:240]]
     numbers = scope.get("job_numbers") or []
     target = scope.get("target_number")
+    job_seconds = int(scope["job_seconds"])
     if len(scope["job_ids"]) > 1:
         span = f"{numbers[0]}–{numbers[-1]}" if numbers and numbers[0] and numbers[-1] else "bağlı grup"
         summary = (
-            f"{target}. çekimin açısı değişecek. {span} birlikte {int(scope['job_seconds'])} sn üretilecek."
+            f"{target}. çekimin açısı değişecek. {span} birlikte {job_seconds} sn üretilecek."
             if mode == "camera"
-            else f"{span} birlikte {int(scope['job_seconds'])} sn üretilecek."
+            else f"{span} birlikte {job_seconds} sn üretilecek."
         )
     else:
         summary = (
-            f"{target}. çekimin açısı değişecek. {int(scope['job_seconds'])} sn üretilecek."
+            f"{target}. çekimin açısı değişecek. {job_seconds} sn üretilecek."
             if mode == "camera"
-            else f"{target}. çekim {int(scope['job_seconds'])} sn üretilecek."
+            else f"{target}. çekim {job_seconds} sn üretilecek."
         )
-    return {
+    if mode == "seed_scan":
+        summary = (
+            f"{count} aday, her biri ayrı {job_seconds} sn iş. "
+            f"Kurgu süresi {job_seconds} sn kalır. Seed: " + ", ".join(str(item) for item in scan) + "."
+        )
+    plan = {
         "shot_id": shot_id,
         "mode": mode,
         "count": count,
         "seed": seed,
-        "vary_seed": mode == "same_angle" or bool(vary_seed),
+        "vary_seed": (mode == "same_angle" or bool(vary_seed)) and mode != "seed_scan",
         "quality": quality or str(lib.get("quality") or ""),
         "camera": camera_plan,
         "copies": copies,
@@ -467,7 +485,14 @@ def plan_new_take(
         "keep_selection": True,
         "auto_select": False,
         "motion_promise": False,
+        "dependents": list(scope.get("dependents") or []),
+        "edit_seconds": job_seconds,
     }
+    if mode == "seed_scan":
+        plan["scan_seeds"] = scan
+        plan["scan_base"] = scan_base
+        plan["job_count"] = count
+    return plan
 
 
 def card_label(

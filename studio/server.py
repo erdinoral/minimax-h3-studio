@@ -45,6 +45,7 @@ from lib.comfy import (
     ComfyClient,
     build_t2v_prompt,
     build_ref2va_prompt,
+    apply_beta57,
     add_h3_first_frame_guide,
     build_multishot_prompt,
     detect_sage_mode,
@@ -619,6 +620,55 @@ def _graph_for_mode(mode: str) -> str:
         if (mode or "").lower() in ("ref", "face", "v2v", "face_continue", "audio_continue")
         else "fl2va"
     )
+
+
+MOTION_SWAP_SOURCE_LOCK_ID = "pika-flex-ref2va"
+
+
+def _lora_names(body: Any) -> list[str]:
+    return [name.strip() for name in str(getattr(body, "lora_name", None) or "").split("|") if name.strip()]
+
+
+def _has_speed_lora(names: list[str]) -> bool:
+    for name in names:
+        spec = find_spec(file=name) or find_spec(lora_id=name)
+        if spec and (spec.get("category") == "speed" or spec.get("preset") and spec.get("steps")):
+            return True
+    return False
+
+
+def _with_motion_swap_source_lock(body: Any, mode: str) -> None:
+    """Keep Character Swap / Face Swap on the Pika Ref2VA source-lock recipe.
+
+    H3 regenerates the clip from the source video as a reference. The undistilled
+    Orta/Kalite sampler can rewrite framing and scene even when the prompt asks
+    to preserve them. Draft already uses Pika Flex Ref2VA at 6 steps / lcm, which
+    is the recipe that keeps the source shot and only replaces the chosen person.
+    Scene Orta stays the 12-step undistilled path; this lock is Motion swap only.
+    """
+    if (mode or "").strip().lower() != "v2v":
+        return
+    role = (getattr(body, "v2v_role", None) or "").strip().lower()
+    if role not in ("swap", "face_swap"):
+        return
+    names = _lora_names(body)
+    if _has_speed_lora(names):
+        return
+    spec = find_spec(lora_id=MOTION_SWAP_SOURCE_LOCK_ID)
+    if not spec or not spec.get("file") or not spec_ready(spec):
+        raise HTTPException(
+            400,
+            "Character Swap and Face Swap need Pika H3 Flex Ref2VA to keep the source video. "
+            "Download that adapter and try again.",
+        )
+    names.append(spec["file"])
+    body.lora_name = "|".join(names)
+    strengths = dict(getattr(body, "lora_strengths", None) or {})
+    strengths[spec["file"]] = float(spec.get("strength") or 1.0)
+    body.lora_strengths = strengths
+    if not getattr(body, "lora_id", None):
+        body.lora_id = spec.get("id") or MOTION_SWAP_SOURCE_LOCK_ID
+        body.lora_strength = strengths[spec["file"]]
 
 
 def _lora_src_for_shot(body: Any, bound: Optional[dict[str, Any]], mode: str):
@@ -3167,6 +3217,7 @@ async def generate(body: GenerateBody):
     sampler = body.sampler or "res_multistep"
     scheduler = body.scheduler or "simple"
     audio_reference = bool(body.scene_audio_file and body.scene_audio_mode in ("reference", "performance"))
+    _with_motion_swap_source_lock(body, mode)
     lora_src, graph = _lora_src_for_shot(body, cinema_bound, "ref" if audio_reference else mode)
     steps, sampler, scheduler = _with_lora_preset(
         lora_src, steps, sampler, scheduler, graph=graph
@@ -5419,7 +5470,9 @@ async def _cinema_produce_take_locked(body, lib, film_id, shot_id, request_id):
     duration = int((source or {}).get("continuum_chunk_seconds") or lib.get("duration") or 5)
     quality = str((body or {}).get("quality") or (source or {}).get("quality") or lib.get("quality") or "480")
     grouping = str((body or {}).get("grouping") or lib.get("continuum_grouping") or "cuts")
+    candidate_errors: list[dict[str, Any]] = []
     for offset in range(plan["count"]):
+      try:
         copies = [dict(item) for item in plan["copies"]]
         if plan["mode"] == "director":
             copies = director_phase2.variation_shots(copies, start_index + offset, "director", target_id=shot_id)
@@ -5428,7 +5481,14 @@ async def _cinema_produce_take_locked(body, lib, film_id, shot_id, request_id):
         except film_rules.FilmDirectionError as exc:
             raise HTTPException(400, str(exc)) from exc
         seed = int(plan["seed"] if plan["seed"] is not None else 1)
-        if plan["vary_seed"]:
+        if (body or {}).get("force_seed") is not None:
+            seed = int((body or {}).get("force_seed"))
+        elif plan.get("mode") == "seed_scan":
+            scan = list(plan.get("scan_seeds") or [])
+            if offset >= len(scan):
+                raise HTTPException(400, "Seed scan candidate is missing")
+            seed = int(scan[offset])
+        elif plan["vary_seed"]:
             seed = director_phase2.take_seed(seed, start_index + offset, "seed", True)
         produce_body = CinemaProduceBody(
             shots=copies,
@@ -5483,23 +5543,94 @@ async def _cinema_produce_take_locked(body, lib, film_id, shot_id, request_id):
             job["film_id"] = film_id
             if source:
                 for key in ("lora_id", "lora_name", "lora_strength", "lora_strengths", "sampler", "scheduler",
-                            "sage_attention", "post_pass", "h3_models", "acceleration_settings"):
+                            "sage_attention", "post_pass", "h3_models", "acceleration_settings", "steps",
+                            "prompt", "aspect", "silent_audio"):
                     if source.get(key) not in (None, "", []):
                         job[key] = source.get(key)
+            if plan.get("mode") == "seed_scan":
+                job["take_scan_base"] = plan.get("scan_base")
+                job["take_scan_seeds"] = list(plan.get("scan_seeds") or [])
+            if bool((body or {}).get("expert_beta57")):
+                job["sampler"] = "euler"
+                job["scheduler"] = "beta57"
+                job["expert_beta57"] = True
             queued_jobs.append(job)
+      except HTTPException as exc:
+        candidate_errors.append({"index": offset, "detail": str(exc.detail)})
+        if not queued_jobs:
+            raise
+        break
+      except Exception as exc:
+        candidate_errors.append({"index": offset, "detail": str(exc)})
+        if not queued_jobs:
+            raise HTTPException(502, str(exc)) from exc
+        break
     if queued_jobs:
         _save_jobs()
+    if plan.get("mode") == "seed_scan" and plan.get("scan_base") is not None:
+        lib["seed_scan_base"] = plan.get("scan_base")
+        cinema.save(lib)
     result = {
-        "ok": True,
+        "ok": not candidate_errors,
         "jobs": queued_jobs,
         "count": len(queued_jobs),
         "plan": {key: plan[key] for key in plan if key != "copies"},
         "selected_job": next((item.get("selected_job") for item in lib.get("shots") or [] if item.get("id") == shot_id), ""),
         "auto_selected": False,
+        "candidate_errors": candidate_errors,
     }
     if request_id:
         _take_requests[request_id] = result
     return result
+
+
+@app.post("/api/cinema/takes/reproduce")
+async def cinema_reproduce_take(body: dict[str, Any]):
+    """Requeue one recorded take with the same seed and locked settings. Does not change the edit."""
+    lib = cinema.load()
+    film_id = str((body or {}).get("film_id") or "")
+    if not film_id or str(lib.get("film_id") or "") != film_id:
+        raise HTTPException(409, "The film changed; refresh the page.")
+    request_id = str((body or {}).get("request_id") or "").strip()
+    if request_id and request_id in _take_requests:
+        return _take_requests[request_id]
+    job_id = str((body or {}).get("job_id") or "")
+    source = next((job for job in _phase3_jobs() if str(job.get("id") or "") == job_id), None)
+    if not source:
+        raise HTTPException(404, "Take not found")
+    shot_id = str((body or {}).get("shot_id") or source.get("take_section_id") or source.get("shot_id") or "")
+    nested = {
+        "film_id": film_id,
+        "shot_id": shot_id,
+        "mode": "seed_scan" if source.get("take_mode") == "seed_scan" else str(source.get("take_mode") or "same_angle"),
+        "count": 1,
+        "quality": source.get("quality") or lib.get("quality") or "",
+        "grouping": source.get("continuum_grouping") or lib.get("continuum_grouping") or "cuts",
+        "request_id": "",
+        "expert_beta57": bool(source.get("expert_beta57") or source.get("scheduler") == "beta57"),
+        "resolved_text": "",
+        "force_seed": source.get("seed"),
+    }
+    inflight_key = film_id + ":" + shot_id + ":repro:" + job_id
+    if inflight_key in _take_inflight:
+        raise HTTPException(409, "This take request is already queued.")
+    _take_inflight.add(inflight_key)
+    try:
+        result = await _cinema_produce_take_locked(nested, lib, film_id, shot_id, "")
+        for job in result.get("jobs") or []:
+            job["seed"] = source.get("seed")
+            for key in ("steps", "sampler", "scheduler", "lora_id", "lora_name", "lora_strength", "lora_strengths",
+                        "prompt", "h3_models", "acceleration_settings", "expert_beta57"):
+                if source.get(key) not in (None, "", []):
+                    job[key] = source.get(key)
+            job["take_reproduced_from"] = job_id
+        if result.get("jobs"):
+            _save_jobs()
+        if request_id:
+            _take_requests[request_id] = result
+        return result
+    finally:
+        _take_inflight.discard(inflight_key)
 
 
 @app.post("/api/cinema/history/undo")
@@ -12973,6 +13104,11 @@ async def _run_job_impl(job: dict):
         if not job.get('decode_only'):
             prompt = h3_enhancements.patch_graph(prompt, job)
             prompt = local_quality.apply(prompt, job)
+        if str(job.get("scheduler") or "") == "beta57":
+            try:
+                prompt = apply_beta57(prompt, steps=int(job.get("steps") or 20))
+            except ValueError as exc:
+                raise RuntimeError(str(exc)) from exc
         if job.get('save_continuation_tail') and not job.get('decode_only'):
             prompt = native_continuation.capture(prompt, job, length)
         if mode == 'continuum' and 'c_sample' in prompt:

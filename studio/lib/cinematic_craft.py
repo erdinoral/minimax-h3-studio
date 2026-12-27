@@ -38,7 +38,9 @@ _PACKS: dict[str, str] = {
     "continuity": (
         "Track identity, wardrobe, position, gaze, prop hand, damage, wetness, light, "
         "weather, camera state, and motion phase. Continue never replays the prior action; "
-        "opening_frame equals previous ending_frame. New setup = t2v cut."
+        "opening_frame equals previous ending_frame. New setup = t2v cut. "
+        "Carry goal, place, held object, and process result forward unless a cut or time jump says otherwise. "
+        "Do not restate these rules inside the shot prompt."
     ),
     "ad_direction": (
         "Cinematic pacing: first two seconds show a subject-specific change; one main event "
@@ -463,6 +465,13 @@ def continuity_warnings(
             warnings.append("possible_damage_reset")
     if a["prop_hand"] and b["prop_hand"] and a["prop_hand"].casefold() != b["prop_hand"].casefold():
         warnings.append("prop_hand_changed")
+    try:
+        from . import scene_continuity
+        for code in scene_continuity.pairwise_warnings(prev, curr, mode=mode):
+            if code not in warnings:
+                warnings.append(code)
+    except Exception:
+        pass
     return warnings
 
 

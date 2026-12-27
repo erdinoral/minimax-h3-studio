@@ -23,6 +23,8 @@ LOCATION_ROLES = (
 TAKE_MIN = 1
 TAKE_MAX = 3
 PILOT_SECONDS = (5, 10, 15, 20, 30, 45, 60)
+SEED_MAX = 2147483646
+SCAN_STEP = 1000
 
 
 def clean_take_count(value: Any) -> int:
@@ -44,6 +46,41 @@ def take_seed(base: int, take_index: int, mode: str, vary_seed: bool = False) ->
     if take_index <= 1:
         return seed
     return (seed + (take_index - 1) * 10007) % 2147483646
+
+
+def resolve_scan_base(seed: Any, stored: Any = None) -> int:
+    """Resolve a scan base once. A stored value wins; random is never redrawn."""
+    if stored is not None and str(stored).strip() != "":
+        try:
+            value = int(stored)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Stored scan seed is not an integer") from exc
+        if value < 0 or value > SEED_MAX:
+            raise ValueError("Stored scan seed is outside the allowed range")
+        return value
+    try:
+        value = int(seed)
+    except (TypeError, ValueError):
+        value = -1
+    if value >= 0:
+        if value > SEED_MAX:
+            raise ValueError("Seed is outside the allowed range")
+        return value
+    import random
+    return random.randint(0, SEED_MAX - (SCAN_STEP * 2))
+
+
+def scan_seeds(base: int, count: int = 3) -> list[int]:
+    """Seed Hunter calculators: S, S+1000, S+2000. Overflow is an error."""
+    start = int(base)
+    n = max(1, min(TAKE_MAX, int(count or 1)))
+    seeds = []
+    for index in range(n):
+        value = start + (index * SCAN_STEP)
+        if value < 0 or value > SEED_MAX:
+            raise ValueError("Seed scan exceeds the allowed range")
+        seeds.append(value)
+    return seeds
 
 
 def variation_shots(

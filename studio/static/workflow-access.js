@@ -15,7 +15,10 @@
     const names = {
       'scene-reference-title': ['Visual references', 'Görsel referanslar'],
       'scene-audio-title': ['Audio', 'Ses'],
-      'scene-audio-purpose': ['Upload a recording to guide generated sound, restore it on export, or drive an experimental performance take.', 'Ses yükle: üretilen sese referans ver, dışa aktarımda geri koy veya deneysel performans üret.'],
+      'scene-audio-purpose': ['Pick a voice prepared in Audio Sync. Scene uses that ready clip.', 'Audio Sync’te hazırlanan sesi seç. Sahne hazır klibi kullanır.'],
+      'scene-audio-ready-label': ['Ready voice', 'Hazır ses'],
+      'scene-audio-use-ready': ['Use saved voice', 'Hazır sesi kullan'],
+      'scene-audio-open-hub': ['Open Audio Sync', 'Audio Sync’i aç'],
       'scene-audio-mode-label': ['Use audio as', 'Ses kullanım amacı'],
       'scene-audio-pick': ['Select audio', 'Ses seç'],
       'scene-audio-remove': ['Remove', 'Kaldır'],
@@ -51,6 +54,39 @@
       ${v2 ? `<button type="button" class="btn-secondary" data-style-return>${window.t('settings.theme.returnClassic')}</button>` : ''}
       <p class="muted appearance-hint">${window.t('settings.theme.hint')}</p>`;
   }
+  async function loadReadyVoices() {
+    const select = $('scene-audio-ready');
+    if (!select) return;
+    const current = select.value;
+    try {
+      const response = await fetch('/api/voice/library');
+      const data = await response.json();
+      select.replaceChildren(new Option(label('No saved voice', 'Hazır ses yok'), ''));
+      for (const clip of data.clips || []) select.add(new Option(clip.name || clip.id, clip.id));
+      if ([...select.options].some(option => option.value === current)) select.value = current;
+    } catch (_) {}
+  }
+  $('scene-audio-use-ready')?.addEventListener('click', async () => {
+    const clipId = $('scene-audio-ready')?.value;
+    if (!clipId) return status(label('Choose a saved voice first.', 'Önce hazır bir ses seç.'));
+    const token = ++revision;
+    busy = true;
+    status(label('Attaching saved voice…', 'Hazır ses bağlanıyor…'));
+    try {
+      const response = await fetch(`/api/voice/library/${encodeURIComponent(clipId)}/attach`, { method: 'POST' });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : 'Could not attach the saved voice');
+      if (token !== revision) return;
+      audio = data;
+      $('scene-audio-preview').src = data.url;
+      $('scene-audio-preview').hidden = false;
+      status(label('Ready: ', 'Hazır: ') + ($('scene-audio-ready').selectedOptions[0]?.textContent || clipId));
+    } catch (error) { if (token === revision) status(error.message); }
+    finally { busy = false; }
+  });
+  $('scene-audio-open-hub')?.addEventListener('click', () => { $('ws-audio-sync')?.click(); });
+  document.addEventListener('h3-workspace', () => { if (!$('view-studio')?.classList.contains('hidden')) loadReadyVoices(); });
+  loadReadyVoices();
   $('scene-audio-file').addEventListener('change', clear);
   for (const id of ['scene-audio-start', 'scene-audio-end']) $(id).addEventListener('input', clear);
   $('scene-audio-mode').addEventListener('change', render);

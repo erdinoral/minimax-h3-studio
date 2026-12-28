@@ -167,6 +167,21 @@ class SwapBindingsApiTest(unittest.TestCase):
         props = spec["components"]["schemas"]["GenerateBody"]["properties"]
         self.assertIn("swap_bindings", props)
         self.assertIn("face_lock", props)
+        self.assertIn("background_image", props)
+
+    def test_missing_background_image_is_rejected(self):
+        status, data = post_json(self.base + "/api/generate", {
+            "prompt": "Edit the source.",
+            "duration": 5,
+            "quality": "480",
+            "mode": "v2v",
+            "v2v_role": "face_swap",
+            "ref_images": ["a.png"],
+            "ref_videos": ["src.mp4"],
+            "background_image": "missing-bg.png",
+        })
+        self.assertEqual(status, 400)
+        self.assertIn("background", str(data.get("detail", "")).lower())
 
 
 if __name__ == "__main__":

@@ -120,7 +120,26 @@ def enhance_ref_prompt(
     return prompt
 
 
-def enhance_video_ref_prompt(text: str, *, n_videos: int, role: str = "motion", n_images: int = 0, face_target: str = "", swap_bindings: Optional[list] = None) -> str:
+def _background_lock(tags: str, picture: int) -> str:
+    return (
+        f"Background lock: replace only the background with the environment shown in <Picture {picture}>. "
+        f"Keep {tags}'s camera path, framing, shot cuts and timing. "
+        "Match the new background to that camera movement in every frame. "
+        f"Do not copy people, faces, clothing or foreground objects from <Picture {picture}>. "
+        "Keep the people in front of the new background."
+    )
+
+
+def enhance_video_ref_prompt(
+    text: str,
+    *,
+    n_videos: int,
+    role: str = "motion",
+    n_images: int = 0,
+    face_target: str = "",
+    swap_bindings: Optional[list] = None,
+    background_picture: int = 0,
+) -> str:
     """Give Ref2VA video inputs their required tags and a transform-first role.
 
     Ref2VA only associates a connected video with the requested role when the
@@ -136,9 +155,36 @@ def enhance_video_ref_prompt(text: str, *, n_videos: int, role: str = "motion", 
         re.search(rf"<\s*video\s+{i}\s*>", prompt, flags=re.IGNORECASE)
         for i in range(1, n_videos + 1)
     )
-    pics = ", ".join(f"<Picture {i}>" for i in range(1, n_images + 1)) or "the reference picture"
+    try:
+        background_picture = int(background_picture or 0)
+    except (TypeError, ValueError):
+        background_picture = 0
+    if background_picture < 1 or background_picture > n_images:
+        background_picture = 0
+    identity_pics = [i for i in range(1, n_images + 1) if i != background_picture]
+    pics = ", ".join(f"<Picture {i}>" for i in identity_pics) or "the reference picture"
     bindings = [item for item in (swap_bindings or []) if isinstance(item, dict) and item.get("target_label")]
     multi = len(bindings) >= 2
+    if background_picture:
+        scene_lock = (
+            f"Keep {tags}'s full motion, camera path, framing, shot cuts and timing. "
+            f"Replace only the background with the environment shown in <Picture {background_picture}>. "
+        )
+        region_lock = (
+            "The listed faces and the background are the edited regions. "
+            if multi else
+            "The selected face and the background are the edited regions. "
+        )
+    else:
+        scene_lock = (
+            "Preserve the source background and its full motion, camera path, framing, shot cuts "
+            "and timing. "
+        )
+        region_lock = (
+            "The listed faces are the only edited regions. "
+            if multi else
+            "The selected face is the sole edited region."
+        )
     if role == "face_swap":
         if multi:
             mapped = " ".join(
@@ -160,10 +206,9 @@ def enhance_video_ref_prompt(text: str, *, n_videos: int, role: str = "motion", 
                 "Preserve the source hairstyle, hairline, body, clothing and objects covering the face. "
                 "Preserve every unlisted person's identity and actions. "
                 "Do not apply any listed identity to an unlisted person. "
-                "Preserve the source background and its full motion, camera path, framing, shot cuts "
-                "and timing. Preserve the source audio and its synchronization. "
+                f"{scene_lock}Preserve the source audio and its synchronization. "
                 "Match each replacement face to its source frame's lighting and shadows. "
-                "The listed faces are the only edited regions. "
+                f"{region_lock}"
                 "Leave every other face unchanged."
             )
         else:
@@ -183,10 +228,9 @@ def enhance_video_ref_prompt(text: str, *, n_videos: int, role: str = "motion", 
                 "Preserve the source hairstyle, hairline, body, clothing and objects covering the face. "
                 "Preserve every other person's identity and actions. "
                 "Do not apply the reference identity to any other person. "
-                "Preserve the source background and its full motion, camera path, framing, shot cuts "
-                "and timing. Preserve the source audio and its synchronization. "
+                f"{scene_lock}Preserve the source audio and its synchronization. "
                 "Match the replacement face to each source frame's lighting and shadows. "
-                "The selected face is the sole edited region."
+                f"{region_lock.rstrip()}"
             )
             target = " ".join(str(face_target or "").split())
             if target:
@@ -196,15 +240,19 @@ def enhance_video_ref_prompt(text: str, *, n_videos: int, role: str = "motion", 
                     "The lock follows that same person when the shot reverses."
                 )
         if "Source timeline lock:" in prompt:
-            return prompt
-        fallback = (
-            f"{lock}\n\nApply each listed Picture to its named person, matching "
-            "the source head pose, expressions, mouth shapes and lip timing."
-            if multi else
-            f"{lock}\n\nApply the face identity in {pics} to the main person, matching "
-            "the source head pose, expressions, mouth shapes and lip timing."
-        )
-        return (f"{lock}\n\n{prompt}" if prompt else fallback).strip()
+            result = prompt
+        else:
+            fallback = (
+                f"{lock}\n\nApply each listed Picture to its named person, matching "
+                "the source head pose, expressions, mouth shapes and lip timing."
+                if multi else
+                f"{lock}\n\nApply the face identity in {pics} to the main person, matching "
+                "the source head pose, expressions, mouth shapes and lip timing."
+            )
+            result = (f"{lock}\n\n{prompt}" if prompt else fallback).strip()
+        if background_picture and "Background lock:" not in result:
+            result = f"{_background_lock(tags, background_picture)}\n\n{result}".strip()
+        return result
     if role == "swap":
         target = " ".join(str(face_target or "").split())
         lock = ""
@@ -223,29 +271,43 @@ def enhance_video_ref_prompt(text: str, *, n_videos: int, role: str = "motion", 
                 "Leave every other person and object unchanged.\n\n"
             )
         if has_tags:
-            return f"{lock}{prompt}".strip()
-        subject = (
-            "Replace only the listed people with their matching Picture references, matching "
-            if multi else
-            f"Replace only the subject named below with the subject shown in {pics}, matching "
-        )
-        return (
-            f"{lock}{tags} {'is the source video' if n_videos == 1 else 'are the source videos'} to edit. "
-            "Keep its scene, background, camera movement, framing, timing, lighting and every "
-            f"other person and object unchanged. {subject}"
-            "its appearance exactly while keeping the original "
-            "motion, pose, scale and contact with the scene.\n\n"
+            result = f"{lock}{prompt}".strip()
+        else:
+            subject = (
+                "Replace only the listed people with their matching Picture references, matching "
+                if multi else
+                f"Replace only the subject named below with the subject shown in {pics}, matching "
+            )
+            keep = (
+                "Keep its camera movement, framing, timing, lighting and every "
+                "other person and object unchanged. "
+                if background_picture else
+                "Keep its scene, background, camera movement, framing, timing, lighting and every "
+                "other person and object unchanged. "
+            )
+            result = (
+                f"{lock}{tags} {'is the source video' if n_videos == 1 else 'are the source videos'} to edit. "
+                f"{keep}{subject}"
+                "its appearance exactly while keeping the original "
+                "motion, pose, scale and contact with the scene.\n\n"
+                f"{prompt}"
+            ).strip()
+        if background_picture and "Background lock:" not in result:
+            result = f"{_background_lock(tags, background_picture)}\n\n{result}".strip()
+        return result
+    if has_tags:
+        result = prompt
+    else:
+        result = (
+            f"{tags} {'is' if n_videos == 1 else 'are'} motion, timing, choreography, "
+            "and camera reference only. Keep their action and framing, but transform "
+            "the subjects, appearance, style, and scene exactly as the prompt and "
+            "<Picture N> references request; do not simply reproduce the source video.\n\n"
             f"{prompt}"
         ).strip()
-    if has_tags:
-        return prompt
-    return (
-        f"{tags} {'is' if n_videos == 1 else 'are'} motion, timing, choreography, "
-        "and camera reference only. Keep their action and framing, but transform "
-        "the subjects, appearance, style, and scene exactly as the prompt and "
-        "<Picture N> references request; do not simply reproduce the source video.\n\n"
-        f"{prompt}"
-    ).strip()
+    if background_picture and "Background lock:" not in result:
+        result = f"{_background_lock(tags, background_picture)}\n\n{result}".strip()
+    return result
 
 
 class ComfyClient:

@@ -18,35 +18,35 @@ H3 = "Comfy-Org/MiniMax-H3"
 H3_IMAGE = "Comfy-Org/MiniMax-H3-Image"
 
 PACKS = [
-    {"id": "shared", "group": "base", "bytes": int(21.5 * GB),
+    {"id": "shared", "group": "base", "bytes": 15687142551 + 5207808496 + 605254808,
      "label": ("Ortak metin kodlayıcı + VAE'ler", "Shared text encoder + VAEs"),
      "note": ("Tüm video ve görsel modları için gerekli.", "Required by every video and image mode."),
-     "files": [("text_encoders", "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors", _hf(H3, "text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors")),
-               ("vae", "minimax_h3_video_vae_fp16.safetensors", _hf(H3, "vae/minimax_h3_video_vae_fp16.safetensors")),
-               ("vae", "minimax_h3_audio_vae_fp32.safetensors", _hf(H3, "vae/minimax_h3_audio_vae_fp32.safetensors"))]},
-    {"id": "fl2va", "group": "base", "bytes": int(21.0 * GB),
+     "files": [("text_encoders", "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors", _hf(H3, "text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors"), 15687142551),
+               ("vae", "minimax_h3_video_vae_fp16.safetensors", _hf(H3, "vae/minimax_h3_video_vae_fp16.safetensors"), 5207808496),
+               ("vae", "minimax_h3_audio_vae_fp32.safetensors", _hf(H3, "vae/minimax_h3_audio_vae_fp32.safetensors"), 605254808)]},
+    {"id": "fl2va", "group": "base", "bytes": 20970379616,
      "label": ("FL2VA · metin / ilk-son kare", "FL2VA · text / first-last frame"),
      "note": ("T2V, I2V ve devam klipleri.", "T2V, I2V and continuation clips."),
-     "files": [("diffusion_models", "minimax_h3_fl2va_pruned_int8_convrot.safetensors", _hf(H3, "diffusion_models/minimax_h3_fl2va_pruned_int8_convrot.safetensors"))]},
-    {"id": "ref2va", "group": "base", "bytes": int(21.0 * GB),
+     "files": [("diffusion_models", "minimax_h3_fl2va_pruned_int8_convrot.safetensors", _hf(H3, "diffusion_models/minimax_h3_fl2va_pruned_int8_convrot.safetensors"), 20970379616)]},
+    {"id": "ref2va", "group": "base", "bytes": 20970379616,
      "label": ("Ref2VA · referanslı video", "Ref2VA · reference video"),
      "note": ("Karakter / referans görselli video.", "Character and reference-image video."),
-     "files": [("diffusion_models", "minimax_h3_ref2va_pruned_int8_convrot.safetensors", _hf(H3, "diffusion_models/minimax_h3_ref2va_pruned_int8_convrot.safetensors"))]},
-    {"id": "h3-image", "group": "base", "bytes": int(22.2 * GB),
+     "files": [("diffusion_models", "minimax_h3_ref2va_pruned_int8_convrot.safetensors", _hf(H3, "diffusion_models/minimax_h3_ref2va_pruned_int8_convrot.safetensors"), 20970379616)]},
+    {"id": "h3-image", "group": "base", "bytes": 20979314802 + 1168505312,
      "label": ("H3-Image · fotoğraf", "H3-Image · stills"),
      "note": ("Görsel üretimi ve karakter sayfaları.", "Image generation and character sheets."),
-     "files": [("diffusion_models", "minimax_h3_image_pruned_int8_convrot.safetensors", _hf(H3_IMAGE, "diffusion_models/minimax_h3_image_pruned_int8_convrot.safetensors")),
-               ("vae", "minimax_h3_image_vae_fp16.safetensors", _hf(H3_IMAGE, "vae/minimax_h3_image_vae_fp16.safetensors"))]},
-    {"id": "fl2va-int4", "group": "optional", "bytes": int(11.3 * GB),
+     "files": [("diffusion_models", "minimax_h3_image_pruned_int8_convrot.safetensors", _hf(H3_IMAGE, "diffusion_models/minimax_h3_image_pruned_int8_convrot.safetensors"), 20979314802),
+               ("vae", "minimax_h3_image_vae_fp16.safetensors", _hf(H3_IMAGE, "vae/minimax_h3_image_vae_fp16.safetensors"), 1168505312)]},
+    {"id": "fl2va-int4", "group": "optional", "bytes": 11337536776,
      "label": ("FL2VA INT4 · düşük bellek", "FL2VA INT4 · lower memory"),
      "note": ("Daha küçük video modeli. İndirdikten sonra Gelişmiş · H3 modelleri bölümünde FL2VA olarak seç. Ortak metin kodlayıcı ve VAE'ler gerekli.",
               "Smaller video model. After downloading, select it as FL2VA under Advanced H3 models. Requires the shared text encoder and VAEs."),
      "files": [("diffusion_models", "minimax_h3_fl2va_pruned_int4_convrot.safetensors",
-                _hf("Merserk/MiniMax-H3-INT4-ConvRot", "minimax_h3_fl2va_pruned_int4_convrot.safetensors"))]},
-    {"id": "encoder-int8", "group": "optional", "bytes": int(27.1 * GB),
+                _hf("Merserk/MiniMax-H3-INT4-ConvRot", "minimax_h3_fl2va_pruned_int4_convrot.safetensors"), 11337536776)]},
+    {"id": "encoder-int8", "group": "optional", "bytes": 27141342152,
      "label": ("INT8 metin kodlayıcı", "INT8 text encoder"),
      "note": ("NVFP4 desteklemeyen GPU'lar için alternatif.", "Alternative for GPUs without NVFP4 support."),
-     "files": [("text_encoders", "qwen3vl_32b_minimax_h3_int8_convrot.safetensors", _hf(H3, "text_encoders/qwen3vl_32b_minimax_h3_int8_convrot.safetensors"))]},
+     "files": [("text_encoders", "qwen3vl_32b_minimax_h3_int8_convrot.safetensors", _hf(H3, "text_encoders/qwen3vl_32b_minimax_h3_int8_convrot.safetensors"), 27141342152)]},
 ]
 
 _SIZE = re.compile(r"([\d.]+)\s*(GiB|GB|MiB|MB|KiB|KB)", re.I)
@@ -94,9 +94,26 @@ def _items():
     return items
 
 
+def _pack_row(row):
+    folder, name, url = row[0], row[1], row[2]
+    expected = int(row[3]) if len(row) > 3 else 0
+    return folder, name, url, expected
+
+
+def _pack_file_ready(folder, name, expected=0):
+    path = _root() / folder / name
+    if not path.is_file():
+        return False
+    if expected and path.stat().st_size != expected:
+        return False
+    if name.endswith(".safetensors") and not loras.valid_safetensors(path):
+        return False
+    return True
+
+
 def _installed(item):
     if item["kind"] == "pack":
-        return all((_root() / folder / name).is_file() for folder, name, _ in item["files"])
+        return all(_pack_file_ready(folder, name, expected) for folder, name, _url, expected in map(_pack_row, item["files"]))
     if item["kind"] == "singularity":
         return bool(optional_models.installed())
     return loras.spec_ready(item["spec"])
@@ -104,7 +121,7 @@ def _installed(item):
 
 def _files_on_disk(item):
     if item["kind"] == "pack":
-        paths = [_root() / folder / name for folder, name, _ in item["files"]]
+        paths = [_root() / folder / name for folder, name, _url, _expected in map(_pack_row, item["files"])]
     elif item["kind"] == "singularity":
         paths = [optional_models.installed()] if optional_models.installed() else []
     else:
@@ -127,7 +144,7 @@ def catalog():
         active = _current["id"] == item["id"]
         paths = _files_on_disk(item) if installed else []
         on_disk = sum(path.stat().st_size for path in paths)
-        names = {name for _, name, _ in item["files"]} if item["kind"] == "pack" else {path.name for path in paths}
+        names = {name for _folder, name, _url, _expected in map(_pack_row, item["files"])} if item["kind"] == "pack" else {path.name for path in paths}
         rows.append({"id": item["id"], "group": item["group"],
             "label_tr": item["label"][0], "label_en": item["label"][1],
             "note_tr": item["note"][0], "note_en": item["note"][1],
@@ -221,15 +238,20 @@ async def _install(item):
             raise ValueError(state.get("error") or "Download failed")
         return
     if item["kind"] == "pack":
-        files = [(_root() / folder / name, url, None) for folder, name, url in item["files"]]
+        files = []
+        for folder, name, url, expected in map(_pack_row, item["files"]):
+            files.append((_root() / folder / name, url, {"expected_bytes": expected} if expected else None, expected))
     else:
         spec = item["spec"]
-        files = [(_lora_folder(spec) / spec["file"], spec["url"], spec)]
+        files = [(_lora_folder(spec) / spec["file"], spec["url"], spec, int(spec.get("expected_bytes") or 0))]
     finished = 0
-    for target, url, spec in files:
-        if target.is_file():
+    for target, url, spec, expected in files:
+        if target.is_file() and (not expected or target.stat().st_size == expected) and (
+                not target.name.endswith(".safetensors") or loras.valid_safetensors(target)):
             finished += target.stat().st_size
             continue
+        if target.is_file():
+            target.unlink()
         await _fetch(target, url, spec, finished)
         finished += target.stat().st_size
 
@@ -275,9 +297,14 @@ async def _fetch(target: Path, url, spec, finished):
             await response.aclose()
     if total and partial.stat().st_size != total:
         raise ValueError("Download size mismatch")
+    expected = int((spec or {}).get("expected_bytes") or 0)
+    if expected and partial.stat().st_size != expected:
+        raise ValueError("Download size mismatch")
     _current["phase"] = "verifying"
-    if spec:
+    if spec and spec.get("sha256"):
         await asyncio.to_thread(loras.verify_download, partial, spec)
+    elif target.name.endswith(".safetensors") and not loras.valid_safetensors(partial):
+        raise ValueError("Invalid safetensors file")
     partial.replace(target)
     _current["phase"] = "downloading"
 

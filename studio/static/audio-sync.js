@@ -95,15 +95,91 @@
       music: 'Music', host: 'Host', padded: 'The final short segment is padded with silence.',
     },
   };
+  const HUB = {
+    tr: {
+      voiceHub: 'Ses stüdyosu', voiceHubHint: 'Anlatıcı, kayıt ve ses değiştirme burada hazırlanır. Sahne ve diğer bölümler hazır sesi seçer.',
+      voiceMode: 'Ses yolu', modeRecord: 'Kayıt', modeSpeak: 'Metinden ses', modeChange: 'Sesi değiştir',
+      voiceLang: 'Dil', voiceEngine: 'Motor', narrator: 'Anlatıcı', rvcVoice: 'Ses modeli', voiceRate: 'Hız', voicePitch: 'Perde',
+      speakText: 'Anlatım metni', speakPlaceholder: 'Anlatıcının okuyacağı metni yaz.', speakAction: 'Sesi üret',
+      speakHint: 'Edge TTS anlatıcıları Türkçe, İngilizce, Almanca, Fransızca, İspanyolca ve Lehçe için hazırdır. RVC seçilirse anlatım seçilen ses modeline çevrilir.',
+      chooseMedia: 'Ses veya video seç', changeHint: 'Videodaki konuşma seçilen ses modeline çevrilir.', changeAction: 'Sesi dönüştür',
+      savedVoices: 'Kayıtlı sesler', presetName: 'Ayar adı', savePreset: 'Ayarı kaydet', useVoice: 'Bu çekimde kullan',
+      voiceReady: 'Ses hazır.', voiceWorking: 'Ses hazırlanıyor…', needText: 'Önce anlatım metnini yaz.', needRvc: 'Önce bir ses modeli seç.',
+      needMediaFile: 'Önce bir ses veya video seç.', engineOff: 'Bu motor şu an kullanılamıyor.', clipSaved: 'Hazır ses kaydedildi.',
+      presetSaved: 'Ses ayarı kaydedildi.', noVoices: 'Henüz hazır ses yok.',
+    },
+    en: {
+      voiceHub: 'Voice studio', voiceHubHint: 'Narration, recordings and voice changes are prepared here. Scene and other workspaces pick a ready voice.',
+      voiceMode: 'Voice path', modeRecord: 'Recording', modeSpeak: 'Text to speech', modeChange: 'Change voice',
+      voiceLang: 'Language', voiceEngine: 'Engine', narrator: 'Narrator', rvcVoice: 'Voice model', voiceRate: 'Rate', voicePitch: 'Pitch',
+      speakText: 'Narration text', speakPlaceholder: 'Write the lines the narrator should read.', speakAction: 'Make voice',
+      speakHint: 'Edge TTS narrators cover Turkish, English, German, French, Spanish and Polish. RVC then turns that reading into the selected voice model.',
+      chooseMedia: 'Choose audio or video', changeHint: 'Speech in the video is converted to the selected voice model.', changeAction: 'Convert voice',
+      savedVoices: 'Saved voices', presetName: 'Preset name', savePreset: 'Save preset', useVoice: 'Use for this take',
+      voiceReady: 'Voice ready.', voiceWorking: 'Preparing the voice…', needText: 'Write the narration first.', needRvc: 'Choose a voice model first.',
+      needMediaFile: 'Choose audio or video first.', engineOff: 'This engine is not available right now.', clipSaved: 'Ready voice saved.',
+      presetSaved: 'Voice preset saved.', noVoices: 'No ready voices yet.',
+    },
+    fr: {
+      voiceHub: 'Studio voix', voiceHubHint: 'La narration, les enregistrements et le changement de voix se préparent ici. Les autres espaces choisissent une voix prête.',
+      voiceMode: 'Mode voix', modeRecord: 'Enregistrement', modeSpeak: 'Texte vers voix', modeChange: 'Changer la voix',
+      voiceLang: 'Langue', voiceEngine: 'Moteur', narrator: 'Narrateur', rvcVoice: 'Modèle de voix', voiceRate: 'Débit', voicePitch: 'Hauteur',
+      speakText: 'Texte', speakPlaceholder: 'Écrivez le texte du narrateur.', speakAction: 'Créer la voix',
+      speakHint: 'Les narrateurs Edge TTS couvrent le turc, l’anglais, l’allemand, le français, l’espagnol et le polonais.',
+      chooseMedia: 'Choisir audio ou vidéo', changeHint: 'La parole de la vidéo prend le modèle choisi.', changeAction: 'Convertir la voix',
+      savedVoices: 'Voix enregistrées', presetName: 'Nom du réglage', savePreset: 'Enregistrer', useVoice: 'Utiliser pour cette prise',
+      voiceReady: 'Voix prête.', voiceWorking: 'Préparation de la voix…', needText: 'Écrivez d’abord le texte.', needRvc: 'Choisissez d’abord un modèle.',
+      needMediaFile: 'Choisissez d’abord un fichier.', engineOff: 'Ce moteur est indisponible.', clipSaved: 'Voix prête enregistrée.',
+      presetSaved: 'Réglage enregistré.', noVoices: 'Aucune voix prête.',
+    },
+    es: {
+      voiceHub: 'Estudio de voz', voiceHubHint: 'La narración, las grabaciones y el cambio de voz se preparan aquí. Las demás secciones eligen una voz lista.',
+      voiceMode: 'Modo de voz', modeRecord: 'Grabación', modeSpeak: 'Texto a voz', modeChange: 'Cambiar voz',
+      voiceLang: 'Idioma', voiceEngine: 'Motor', narrator: 'Narrador', rvcVoice: 'Modelo de voz', voiceRate: 'Velocidad', voicePitch: 'Tono',
+      speakText: 'Texto', speakPlaceholder: 'Escribe el texto del narrador.', speakAction: 'Crear voz',
+      speakHint: 'Los narradores Edge TTS cubren turco, inglés, alemán, francés, español y polaco.',
+      chooseMedia: 'Elegir audio o vídeo', changeHint: 'El habla del vídeo pasa al modelo elegido.', changeAction: 'Convertir voz',
+      savedVoices: 'Voces guardadas', presetName: 'Nombre del ajuste', savePreset: 'Guardar ajuste', useVoice: 'Usar en esta toma',
+      voiceReady: 'Voz lista.', voiceWorking: 'Preparando la voz…', needText: 'Escribe primero el texto.', needRvc: 'Elige primero un modelo.',
+      needMediaFile: 'Elige primero un archivo.', engineOff: 'Este motor no está disponible.', clipSaved: 'Voz lista guardada.',
+      presetSaved: 'Ajuste guardado.', noVoices: 'Aún no hay voces listas.',
+    },
+    de: {
+      voiceHub: 'Stimmstudio', voiceHubHint: 'Erzählung, Aufnahmen und Stimmwechsel entstehen hier. Andere Bereiche wählen eine fertige Stimme.',
+      voiceMode: 'Stimmweg', modeRecord: 'Aufnahme', modeSpeak: 'Text zu Stimme', modeChange: 'Stimme ändern',
+      voiceLang: 'Sprache', voiceEngine: 'Engine', narrator: 'Erzähler', rvcVoice: 'Stimmmodell', voiceRate: 'Tempo', voicePitch: 'Tonhöhe',
+      speakText: 'Text', speakPlaceholder: 'Schreibe den Text für den Erzähler.', speakAction: 'Stimme erzeugen',
+      speakHint: 'Edge-TTS-Erzähler gibt es für Türkisch, Englisch, Deutsch, Französisch, Spanisch und Polnisch.',
+      chooseMedia: 'Audio oder Video wählen', changeHint: 'Die Sprache im Video wird zum gewählten Stimmmodell.', changeAction: 'Stimme wandeln',
+      savedVoices: 'Gespeicherte Stimmen', presetName: 'Name', savePreset: 'Einstellung speichern', useVoice: 'Für diese Aufnahme nutzen',
+      voiceReady: 'Stimme bereit.', voiceWorking: 'Stimme wird vorbereitet…', needText: 'Schreibe zuerst den Text.', needRvc: 'Wähle zuerst ein Stimmmodell.',
+      needMediaFile: 'Wähle zuerst eine Datei.', engineOff: 'Diese Engine ist gerade nicht verfügbar.', clipSaved: 'Fertige Stimme gespeichert.',
+      presetSaved: 'Einstellung gespeichert.', noVoices: 'Noch keine fertigen Stimmen.',
+    },
+    pl: {
+      voiceHub: 'Studio głosu', voiceHubHint: 'Narracja, nagrania i zmiana głosu powstają tutaj. Inne sekcje wybierają gotowy głos.',
+      voiceMode: 'Tryb głosu', modeRecord: 'Nagranie', modeSpeak: 'Tekst na głos', modeChange: 'Zmień głos',
+      voiceLang: 'Język', voiceEngine: 'Silnik', narrator: 'Narrator', rvcVoice: 'Model głosu', voiceRate: 'Tempo', voicePitch: 'Wysokość',
+      speakText: 'Tekst', speakPlaceholder: 'Napisz tekst dla narratora.', speakAction: 'Utwórz głos',
+      speakHint: 'Narratorzy Edge TTS obejmują turecki, angielski, niemiecki, francuski, hiszpański i polski.',
+      chooseMedia: 'Wybierz audio lub wideo', changeHint: 'Mowa w filmie przechodzi na wybrany model głosu.', changeAction: 'Przekształć głos',
+      savedVoices: 'Zapisane głosy', presetName: 'Nazwa ustawienia', savePreset: 'Zapisz ustawienie', useVoice: 'Użyj w tym ujęciu',
+      voiceReady: 'Głos gotowy.', voiceWorking: 'Przygotowywanie głosu…', needText: 'Najpierw napisz tekst.', needRvc: 'Najpierw wybierz model głosu.',
+      needMediaFile: 'Najpierw wybierz plik.', engineOff: 'Ten silnik jest teraz niedostępny.', clipSaved: 'Gotowy głos zapisany.',
+      presetSaved: 'Ustawienie zapisane.', noVoices: 'Nie ma jeszcze gotowych głosów.',
+    },
+  };
   function lang() {
-    try {
-      const saved = String(localStorage.getItem('h3-lang') || '').toLowerCase();
-      if (saved.startsWith('tr')) return 'tr';
-      if (saved) return 'en';
-    } catch (_) {}
-    return (document.documentElement.lang || 'tr').toLowerCase().startsWith('tr') ? 'tr' : 'en';
+    let code = '';
+    try { code = String(localStorage.getItem('h3-lang') || '').toLowerCase(); } catch (_) {}
+    if (!code) code = String(document.documentElement.lang || 'tr').toLowerCase();
+    code = code.slice(0, 2);
+    return ['tr', 'en', 'fr', 'es', 'de', 'pl'].includes(code) ? code : 'en';
   }
-  function t(key) { return (TEXT[lang()] || TEXT.tr)[key] || TEXT.tr[key] || key; }
+  function t(key) {
+    const code = lang();
+    return (HUB[code] || {})[key] || (TEXT[code] || {})[key] || (HUB.en || {})[key] || TEXT.en[key] || TEXT.tr[key] || key;
+  }
   function applyLanguage() {
     document.querySelectorAll('[data-audio-text]').forEach(el => { el.textContent = t(el.dataset.audioText); });
     document.querySelectorAll('[data-audio-placeholder]').forEach(el => { el.placeholder = t(el.dataset.audioPlaceholder); });
@@ -315,10 +391,181 @@
     if(!activeJob) return;
     try {await request(`/api/jobs/${encodeURIComponent(activeJob)}/cancel`,{method:'POST'});status(t('cancelRequested'));} catch(e) {status(e.message);}
   };
+  let voiceCatalog = { languages: [], edge: {}, rvc: [], engines: {} };
+  const voiceStatus = text => { if ($('voice-status')) $('voice-status').textContent = text; };
+  function setVoiceMode(mode) {
+    document.querySelectorAll('[data-voice-mode]').forEach(button => {
+      const on = button.dataset.voiceMode === mode;
+      button.classList.toggle('on', on);
+      button.setAttribute('aria-pressed', String(on));
+    });
+    document.querySelectorAll('[data-voice-pane]').forEach(pane => {
+      pane.classList.toggle('hidden', pane.dataset.voicePane !== mode);
+    });
+    const rvcOn = mode === 'change' || $('voice-engine')?.value === 'rvc';
+    if ($('voice-rvc-wrap')) $('voice-rvc-wrap').hidden = !rvcOn && mode !== 'change';
+  }
+  function fillSelect(select, rows, valueKey, labelKey) {
+    if (!select) return;
+    const current = select.value;
+    select.replaceChildren();
+    for (const row of rows) select.add(new Option(row[labelKey] || row[valueKey], row[valueKey]));
+    if ([...select.options].some(option => option.value === current)) select.value = current;
+  }
+  function refreshNarrators() {
+    const language = $('voice-language')?.value || 'tr';
+    fillSelect($('voice-narrator'), voiceCatalog.edge?.[language] || voiceCatalog.edge?.tr || [], 'id', 'label');
+    const models = (voiceCatalog.rvc || []).filter(item => !item.lang || item.lang === language || language === 'tr');
+    fillSelect($('voice-rvc'), models.length ? models : (voiceCatalog.rvc || []), 'id', 'label');
+    const edgeReady = !!voiceCatalog.engines?.edge?.ready;
+    const rvcReady = !!voiceCatalog.engines?.rvc?.ready;
+    if ($('voice-engine-status')) {
+      $('voice-engine-status').textContent = edgeReady
+        ? (rvcReady ? '' : t('engineOff') + ' RVC')
+        : t('engineOff');
+    }
+  }
+  async function loadVoiceHub() {
+    if (!$('voice-language')) return;
+    try {
+      voiceCatalog = await request('/api/voice/catalog');
+      fillSelect($('voice-language'), voiceCatalog.languages || [], 'id', 'label');
+      refreshNarrators();
+      await renderVoiceLibrary();
+    } catch (e) { voiceStatus(e.message); }
+  }
+  async function useClip(clip) {
+    const response = await fetch(clip.url);
+    if (!response.ok) throw new Error(t('clipUnavailable'));
+    const blob = await response.blob();
+    audioFile = new File([blob], `${clip.id}.wav`, { type: 'audio/wav' });
+    sourceRecording = audioFile;
+    if (audioURL) URL.revokeObjectURL(audioURL);
+    audioURL = URL.createObjectURL(audioFile);
+    $('audio-preview').src = audioURL;
+    $('audio-preview').hidden = false;
+    $('audio-name').textContent = clip.name || clip.id;
+    $('excerpt-start').value = '0';
+    auditionEnd = null;
+    if ($('voice-result')) { $('voice-result').src = clip.url; $('voice-result').hidden = false; }
+    status(`${clip.name || clip.id}${t('loadedClip')}`);
+  }
+  async function renderVoiceLibrary() {
+    if (!$('voice-clips')) return;
+    const data = await request('/api/voice/library');
+    const presets = $('voice-presets');
+    const clips = $('voice-clips');
+    presets.replaceChildren();
+    clips.replaceChildren();
+    for (const preset of data.presets || []) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = `${preset.name} · ${preset.language} · ${preset.engine}`;
+      button.onclick = () => {
+        if ($('voice-language')) $('voice-language').value = preset.language || 'tr';
+        if ($('voice-engine')) $('voice-engine').value = preset.engine === 'rvc' ? 'rvc' : 'edge';
+        refreshNarrators();
+        if (preset.voice && $('voice-narrator')) $('voice-narrator').value = preset.voice;
+        if (preset.rvc_voice && $('voice-rvc')) $('voice-rvc').value = preset.rvc_voice;
+        if ($('voice-rate')) $('voice-rate').value = String(preset.rate || 1);
+        if ($('voice-pitch')) $('voice-pitch').value = String(preset.pitch || 0);
+        setVoiceMode(preset.engine === 'recording' ? 'record' : 'speak');
+      };
+      presets.append(button);
+    }
+    if (!(data.clips || []).length) {
+      const empty = document.createElement('p');
+      empty.className = 'muted';
+      empty.textContent = t('noVoices');
+      clips.append(empty);
+    }
+    for (const clip of data.clips || []) {
+      const row = document.createElement('div');
+      row.className = 'voice-row';
+      const label = document.createElement('span');
+      label.textContent = clip.name || clip.id;
+      const detail = document.createElement('small');
+      detail.textContent = [clip.language, clip.engine, clip.voice].filter(Boolean).join(' · ');
+      const use = document.createElement('button');
+      use.type = 'button';
+      use.className = 'btn-secondary';
+      use.textContent = t('useVoice');
+      use.onclick = () => useClip(clip).catch(e => voiceStatus(e.message));
+      row.append(label, detail, use);
+      clips.append(row);
+    }
+  }
+  document.querySelectorAll('[data-voice-mode]').forEach(button => {
+    button.onclick = () => setVoiceMode(button.dataset.voiceMode);
+  });
+  if ($('voice-language')) $('voice-language').onchange = refreshNarrators;
+  if ($('voice-engine')) $('voice-engine').onchange = () => setVoiceMode(document.querySelector('[data-voice-mode].on')?.dataset.voiceMode || 'record');
+  if ($('voice-speak')) $('voice-speak').onclick = async () => {
+    const text = ($('voice-text')?.value || '').trim();
+    if (!text) { voiceStatus(t('needText')); return; }
+    const engine = $('voice-engine').value;
+    if (engine === 'rvc' && !$('voice-rvc').value) { voiceStatus(t('needRvc')); return; }
+    $('voice-speak').disabled = true;
+    voiceStatus(t('voiceWorking'));
+    try {
+      const clip = await request('/api/voice/speak', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          text, language: $('voice-language').value, engine, voice: $('voice-narrator').value,
+          rvc_voice: $('voice-rvc').value, rate: Number($('voice-rate').value || 1),
+          pitch: Number($('voice-pitch').value || 0), name: text.slice(0, 48),
+        }),
+      });
+      await renderVoiceLibrary();
+      await useClip(clip);
+      voiceStatus(t('clipSaved'));
+    } catch (e) { voiceStatus(e.message); }
+    finally { $('voice-speak').disabled = false; }
+  };
+  if ($('voice-change-file')) $('voice-change-file').onchange = () => {
+    const file = $('voice-change-file').files[0];
+    $('voice-change-name').textContent = file?.name || t('changeHint');
+  };
+  if ($('voice-change')) $('voice-change').onclick = async () => {
+    const file = $('voice-change-file').files[0];
+    if (!file) { voiceStatus(t('needMediaFile')); return; }
+    if (!$('voice-rvc').value) { voiceStatus(t('needRvc')); return; }
+    $('voice-change').disabled = true;
+    voiceStatus(t('voiceWorking'));
+    try {
+      const body = new FormData();
+      body.append('file', file);
+      body.append('rvc_voice', $('voice-rvc').value);
+      body.append('pitch', String(Number($('voice-pitch').value || 0)));
+      body.append('name', file.name);
+      const clip = await request('/api/voice/convert', { method: 'POST', body });
+      await renderVoiceLibrary();
+      await useClip(clip);
+      voiceStatus(t('clipSaved'));
+    } catch (e) { voiceStatus(e.message); }
+    finally { $('voice-change').disabled = false; }
+  };
+  if ($('voice-preset-save')) $('voice-preset-save').onclick = async () => {
+    try {
+      await request('/api/voice/presets', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: $('voice-preset-name').value, language: $('voice-language').value,
+          engine: $('voice-engine').value, voice: $('voice-narrator').value,
+          rvc_voice: $('voice-rvc').value, pitch: Number($('voice-pitch').value || 0),
+          rate: Number($('voice-rate').value || 1),
+        }),
+      });
+      await renderVoiceLibrary();
+      voiceStatus(t('presetSaved'));
+    } catch (e) { voiceStatus(e.message); }
+  };
+  setVoiceMode('record');
   applyLanguage();
-  document.addEventListener('h3-lang', applyLanguage);
+  document.addEventListener('h3-lang', () => { applyLanguage(); renderVoiceLibrary().catch(() => {}); });
   refreshLoras();
   renderTakes();
+  loadVoiceHub();
   activeJob=sessionStorage.getItem('h3-audio-sync-active');
   if(activeJob) {setBusy(true);pollJob();}
 })();

@@ -153,6 +153,7 @@ class SwapBindingsUiTest(unittest.TestCase):
             body=json.dumps({"ok": True, "loras": [
                 {"id": "face-swap", "file": "SS_FaceSwap_MiniMax_H3_REF2VA.safetensors", "ready": True},
                 {"id": "character-swap", "file": "h3_character_swap_pro4500_1000.safetensors", "ready": True},
+                {"id": "pika-flex-ref2va", "file": "pika_h3_flex_ref2va_comfy_bf16.safetensors", "ready": True, "category": "speed", "preset": True, "steps": 6},
             ]}),
         ))
         page.goto(self.base, wait_until="domcontentloaded")
@@ -202,6 +203,67 @@ class SwapBindingsUiTest(unittest.TestCase):
             self.assertTrue(page.locator("#v2v-shared-images").evaluate("el => el.classList.contains('hidden')"))
             self.assertEqual(page.locator("#v2v-swap-slots .swap-slot").count(), 2)
             self.assertIn("portre", page.locator("#v2v-swap-slots .swap-slot").first.inner_text().lower())
+            browser.close()
+
+    def test_uploaded_characters_bind_under_the_chosen_face(self):
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            page = browser.new_page()
+            self.open_motion(page, 3)
+            portrait = self.root / "map.png"
+            portrait.write_bytes(b"fake-png")
+            page.set_input_files("#v2v-image-files", [str(portrait), str(portrait), str(portrait)])
+            page.wait_for_function(
+                "() => document.querySelectorAll('#v2v-image-thumbs .ref-ord').length === 3",
+                timeout=8000,
+            )
+            labels = page.locator("#v2v-image-thumbs .ref-ord").all_inner_texts()
+            self.assertEqual(labels, ["Karakter 1", "Karakter 2", "Karakter 3"])
+            page.check("#v2v-face-lock")
+            page.wait_for_selector("#v2v-face-lock-faces .face-lock-assign", timeout=8000)
+            self.assertFalse(page.locator("#v2v-shared-images").evaluate("el => el.classList.contains('hidden')"))
+            cards = page.locator("#v2v-face-lock-faces .face-lock-card")
+            self.assertEqual(cards.count(), 3)
+            cards.nth(0).locator(".face-lock-assign").select_option(label="Karakter 1")
+            page.wait_for_function(
+                "() => document.querySelector('#v2v-face-lock-faces .face-lock-card .face-lock-bound')?.textContent === 'Karakter 1'",
+                timeout=5000,
+            )
+            self.assertEqual(cards.nth(0).locator(".face-lock-bound").inner_text(), "Karakter 1")
+            self.assertIn("Karakter 1", page.locator("#v2v-face-lock-note").inner_text())
+            cards.nth(2).locator(".face-lock-assign").select_option(label="Karakter 1")
+            page.wait_for_function(
+                "() => document.querySelectorAll('#v2v-face-lock-faces .face-lock-bound')[2]?.textContent === 'Karakter 1'",
+                timeout=5000,
+            )
+            self.assertEqual(cards.nth(0).locator(".face-lock-bound").inner_text(), "")
+            self.assertEqual(cards.nth(2).locator(".face-lock-bound").inner_text(), "Karakter 1")
+            browser.close()
+
+    def test_character_swap_writes_the_assigned_character_under_the_face(self):
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            page = browser.new_page()
+            self.open_motion(page, 3)
+            portrait = self.root / "swap.png"
+            portrait.write_bytes(b"fake-png")
+            page.click("#v2v-kind [data-v2v-kind='swap']")
+            page.set_input_files("#v2v-image-files", [str(portrait), str(portrait), str(portrait)])
+            page.wait_for_function(
+                "() => document.querySelectorAll('#v2v-image-thumbs .ref-ord').length === 3",
+                timeout=8000,
+            )
+            page.check("#v2v-character-lock")
+            page.wait_for_selector("#v2v-character-lock-faces .face-lock-assign", timeout=8000)
+            card = page.locator("#v2v-character-lock-faces .face-lock-card").nth(0)
+            card.locator(".face-lock-assign").select_option(label="Karakter 1")
+            page.wait_for_function(
+                "() => document.querySelector('#v2v-character-lock-faces .face-lock-bound')?.textContent === 'Karakter 1'",
+                timeout=5000,
+            )
+            self.assertEqual(card.locator(".face-lock-bound").inner_text(), "Karakter 1")
+            self.assertIn("Karakter 1", page.locator("#v2v-character-lock-note").inner_text())
+            self.assertFalse(page.locator("#v2v-shared-images").evaluate("el => el.classList.contains('hidden')"))
             browser.close()
 
     def test_character_swap_uses_full_body_slots_and_nine_cap(self):
@@ -262,16 +324,19 @@ class SwapBindingsUiTest(unittest.TestCase):
             self.assertEqual(one.get("v2v_role"), "face_swap")
             self.assertEqual(len(one.get("ref_images") or []), 1)
 
-            picks = page.locator("#v2v-face-lock-faces .face-lock-pick")
-            picks.nth(1).click()
-            page.wait_for_selector("#v2v-swap-slots .swap-slot input", timeout=5000)
-            slots = page.locator("#v2v-swap-slots .swap-slot input")
-            slots.nth(0).set_input_files(str(portrait))
-            slots.nth(1).set_input_files(str(portrait))
+            page.set_input_files("#v2v-image-files", [str(portrait), str(portrait)])
             page.wait_for_function(
-                "() => [...document.querySelectorAll('#v2v-swap-slots .swap-slot small:last-child')]"
-                ".every(el => el.textContent && el.textContent !== 'Seçilmedi')",
+                "() => document.querySelectorAll('#v2v-image-thumbs .ref-thumb').length >= 2",
                 timeout=8000,
+            )
+            page.wait_for_selector("#v2v-face-lock-faces .face-lock-assign", timeout=8000)
+            cards = page.locator("#v2v-face-lock-faces .face-lock-card")
+            cards.nth(0).locator(".face-lock-assign").select_option(label="Karakter 2")
+            cards.nth(1).locator(".face-lock-assign").select_option(label="Karakter 1")
+            page.wait_for_function(
+                "() => document.querySelectorAll('#v2v-face-lock-faces .face-lock-bound')[0]?.textContent === 'Karakter 2'"
+                " && document.querySelectorAll('#v2v-face-lock-faces .face-lock-bound')[1]?.textContent === 'Karakter 1'",
+                timeout=5000,
             )
             page.click("#btn-generate")
             page.wait_for_timeout(1500)
@@ -285,10 +350,25 @@ class SwapBindingsUiTest(unittest.TestCase):
                 [item["ref_name"] for item in two["swap_bindings"]],
                 two.get("ref_images"),
             )
-            self.assertNotEqual(two["swap_bindings"][0]["ref_name"], two["swap_bindings"][1]["ref_name"])
+            self.assertEqual(two["swap_bindings"][0]["ref_name"], "slot2.png")
+            self.assertEqual(two["swap_bindings"][1]["ref_name"], "slot1.png")
             self.assertFalse(two.get("face_lock"))
             self.assertIn("<Picture 1>", two.get("prompt", ""))
             self.assertIn("<Picture 2>", two.get("prompt", ""))
+            self.assertFalse(two.get("background_image"))
+
+            backdrop = self.root / "bg.png"
+            backdrop.write_bytes(b"fake-png")
+            page.set_input_files("#v2v-background-file", str(backdrop))
+            page.wait_for_selector("#v2v-background-thumbs .ref-thumb", timeout=8000)
+            self.assertIn("Arka plan", page.locator("#v2v-background-thumbs .ref-ord").inner_text())
+            page.click("#btn-generate")
+            page.wait_for_timeout(1500)
+            bg = captured[-1]
+            self.assertTrue(bg.get("background_image"))
+            self.assertNotIn(bg.get("background_image"), bg.get("ref_images") or [])
+            self.assertIn("Background lock:", bg.get("prompt", ""))
+            self.assertIn(f"<Picture {len(bg.get('ref_images') or []) + 1}>", bg.get("prompt", ""))
             browser.close()
 
 

@@ -1495,6 +1495,8 @@ class GenerateBody(BaseModel):
     face_lock: Optional[str] = Field(None, max_length=80)
     # Optional multi-target map: [{target_id, target_label, ref_name}]. 0/1 keeps the single-target path.
     swap_bindings: Optional[list[dict[str, Any]]] = None
+    # Motion only: uploaded still used as the replacement background. Appended after character refs.
+    background_image: Optional[str] = None
     audio_continuity: bool = False
     # match = scale to gen area; max = best identity (face default)
     ref_image_size: Optional[str] = None
@@ -1942,7 +1944,7 @@ async def _generate_shot_outline(brief: dict, model: str) -> dict:
     messages = [
         {
             "role": "system",
-            "content": system_prompt() + _story_context.get()
+            "content": _director_system_with_lang(_director_ui_lang.get()) + _story_context.get()
             + "\n\nFAZ A only: return shotOutline JSON. No h3Prompt. No chat.",
         },
         {"role": "user", "content": outline_generation_user_prompt(brief)},
@@ -2016,7 +2018,7 @@ async def _write_one_shot_from_outline(
             {
                 "role": "system",
                 "content": (
-                    system_prompt() + _story_context.get()
+                    _director_system_with_lang(_director_ui_lang.get()) + _story_context.get()
                     + "\n\nFAZ B: write exactly ONE shot JSON. No chat. "
                     f"h3Prompt ≥{MIN_H3_PROMPT_CHARS} chars, English SCENE only. "
                     "Never use filler templates."
@@ -3004,6 +3006,13 @@ async def generate(body: GenerateBody):
         swap_map.parse_bindings(body.swap_bindings, body.ref_images or [])
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
+    raw_background = str(body.background_image or "").strip()
+    if raw_background:
+        background_name = Path(raw_background).name
+        if background_name != raw_background:
+            raise HTTPException(400, "Background image name is invalid")
+        if not any((folder / background_name).is_file() for folder in (COMFY_INPUT, REFS)):
+            raise HTTPException(400, "Background image not found; upload the image again")
     if not await comfy.healthy():
         raise HTTPException(503, "ComfyUI is not running — start it with Start in Pinokio")
 
@@ -3228,6 +3237,15 @@ async def generate(body: GenerateBody):
         silent = body.scene_audio_mode in ("original", "performance")
     prompt_txt = cinema_bound["prompt"] if cinema_bound.get("hits") else body.prompt
     lora_applied = _lora_fields(lora_src)
+    background_picture = 0
+    background_name = ""
+    if mode == "v2v":
+        raw_background = str(body.background_image or "").strip()
+        background_name = Path(raw_background).name
+        if raw_background and background_name != raw_background:
+            raise HTTPException(400, "Background image name is invalid")
+        if background_name and not any((folder / background_name).is_file() for folder in (COMFY_INPUT, REFS)):
+            raise HTTPException(400, "Background image not found; upload the image again")
     if mode == "face":
         prompt_txt = enhance_ref_prompt(
             prompt_txt, n_images=len(ref_images), role="face"
@@ -3242,6 +3260,12 @@ async def generate(body: GenerateBody):
                 role=("asset_new" if mode == "ref" and reference_plan and reference_plan["hits"] else
                       "face" if mode == "v2v" and ref_images and not (reference_plan and reference_plan["hits"]) else "general"),
             )
+        if mode == "v2v" and background_name:
+            if len(ref_images) >= 9:
+                raise HTTPException(400, "At most 9 reference images")
+            ref_images = list(ref_images) + [background_name]
+            background_picture = len(ref_images)
+            ref_image_size = "max"
         if ref_videos:
             multi_bindings = parsed_bindings if len(parsed_bindings) >= 2 else None
             prompt_txt = enhance_video_ref_prompt(
@@ -3251,6 +3275,7 @@ async def generate(body: GenerateBody):
                 n_images=len(ref_images),
                 face_target=_face_lock_target(body.face_lock) if v2v_role in ("face_swap", "swap") and not multi_bindings else "",
                 swap_bindings=multi_bindings,
+                background_picture=background_picture,
             )
     # face_continue: enhance at run time (needs last-frame picture count)
     # Silent → lock; otherwise upgrade bare [English] lines to <d>…</d>
@@ -3275,9 +3300,13 @@ async def generate(body: GenerateBody):
             prompt_txt = continuum.align_reference_labels(prompt_txt, ref_images, ref_images)
         if body.duration < 4 or body.duration > 15 or (ref_videos and not follow_video):
             raise HTTPException(400, 'Continuum supports 4–15 second chunks; external media is not supported in this first integration')
-        async with httpx.AsyncClient(timeout=5) as client:
-            response = await client.get(f"{COMFY_URL}/object_info")
-            info = response.json() if response.is_success else {}
+        try:
+            async with httpx.AsyncClient(timeout=30) as client:
+                # Full /object_info is several megabytes and can exceed a short timeout after a cancel.
+                response = await client.get(f"{COMFY_URL}/object_info/{continuum.SAMPLER}")
+                info = response.json() if response.is_success else {}
+        except httpx.HTTPError as exc:
+            raise HTTPException(503, "ComfyUI did not answer the Continuum check; try Generate again") from exc
         if continuum.SAMPLER not in info:
             raise HTTPException(409, 'Continuum is not loaded; finish the queue and restart Studio/ComfyUI')
         if body.scene_audio_file:
@@ -3468,6 +3497,8 @@ async def generate(body: GenerateBody):
         "v2v_role": ((body.v2v_role or "").strip().lower() or None) if mode == "v2v" or ref_videos and mode == "continuum" else None,
         "swap_bindings": parsed_bindings or None,
         "face_lock": _face_lock_target(body.face_lock) or None,
+        "background_image": background_name or None,
+        "background_picture": background_picture or None,
         "progress": 0,
         "progress_label": "queued",
         "error": None,
@@ -4562,6 +4593,182 @@ async def prepare_sync_audio(file: UploadFile = File(...), seconds: int = Form(8
     for segment in manifest["segments"]:
         segment["url"] = f"/api/audio-sync/prepared/{batch}/{segment['name']}"
     return manifest
+
+
+@app.get("/api/voice/catalog")
+async def voice_catalog():
+    from lib import voice_studio
+    return await asyncio.to_thread(voice_studio.catalog)
+
+
+@app.get("/api/voice/library")
+async def voice_library():
+    from lib import voice_studio
+    return {"clips": voice_studio.list_clips(DATA), "presets": voice_studio.list_presets(DATA)}
+
+
+@app.post("/api/voice/presets")
+async def voice_save_preset(payload: dict):
+    from lib import voice_studio
+    try:
+        return voice_studio.save_preset(DATA, payload or {})
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.delete("/api/voice/presets/{preset_id}")
+async def voice_delete_preset(preset_id: str):
+    from lib import voice_studio
+    voice_studio.delete_preset(DATA, preset_id)
+    return {"ok": True}
+
+
+@app.get("/api/voice/library/{clip_id}/audio")
+async def voice_clip_audio(clip_id: str):
+    from lib import voice_studio
+    try:
+        path = voice_studio.clip_file(DATA, clip_id, "audio")
+    except ValueError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    return FileResponse(path, media_type="audio/wav", filename=path.name)
+
+
+@app.get("/api/voice/library/{clip_id}/video")
+async def voice_clip_video(clip_id: str):
+    from lib import voice_studio
+    try:
+        path = voice_studio.clip_file(DATA, clip_id, "video")
+    except ValueError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    return FileResponse(path, media_type="video/mp4", filename=path.name)
+
+
+@app.delete("/api/voice/library/{clip_id}")
+async def voice_delete_clip(clip_id: str):
+    from lib import voice_studio
+    try:
+        voice_studio.delete_clip(DATA, clip_id)
+    except ValueError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    return {"ok": True}
+
+
+@app.post("/api/voice/speak")
+async def voice_speak(payload: dict):
+    from lib import voice_studio
+    text = str((payload or {}).get("text") or "").strip()
+    if not text or len(text) > 4000:
+        raise HTTPException(400, "Write 1 to 4000 characters for the narrator.")
+    voice = str(payload.get("voice") or "").strip()
+    engine = str(payload.get("engine") or "edge").strip().lower()
+    if engine not in ("edge", "rvc"):
+        raise HTTPException(400, "Choose Edge TTS or RVC.")
+    if not voice:
+        raise HTTPException(400, "Choose a narrator voice.")
+    try:
+        rate = float(payload.get("rate") or 1)
+        pitch = int(payload.get("pitch") or 0)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(400, "Rate and pitch must be numbers.") from exc
+    if not 0.6 <= rate <= 1.4 or not -12 <= pitch <= 12:
+        raise HTTPException(400, "Rate must be 0.6–1.4 and pitch −12–12.")
+    work = Path(tempfile.mkdtemp(prefix="h3-voice-", dir=str(DATA)))
+    try:
+        wav = await asyncio.to_thread(
+            voice_studio.speak_to_wav, text, voice, rate, engine,
+            str(payload.get("rvc_voice") or ""), pitch, work,
+        )
+        clip = voice_studio.remember_clip(DATA, wav, {
+            "name": str(payload.get("name") or text[:48]),
+            "language": str(payload.get("language") or ""),
+            "engine": engine,
+            "voice": payload.get("rvc_voice") or voice,
+        })
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(502, str(exc)[:400]) from exc
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    return clip
+
+
+@app.post("/api/voice/convert")
+async def voice_convert(
+    file: UploadFile = File(...),
+    rvc_voice: str = Form(...),
+    pitch: int = Form(0),
+    name: str = Form(""),
+):
+    from lib import voice_studio
+    if not -12 <= int(pitch) <= 12:
+        raise HTTPException(400, "Pitch must be between −12 and 12.")
+    suffix = Path(file.filename or "source.wav").suffix.lower()
+    if suffix not in voice_studio.AUDIO_EXT | voice_studio.VIDEO_EXT:
+        raise HTTPException(400, "Choose an audio or video file.")
+    work = Path(tempfile.mkdtemp(prefix="h3-voice-", dir=str(DATA)))
+    source = work / ("source" + suffix)
+    try:
+        size = 0
+        with source.open("wb") as output:
+            while chunk := await file.read(1024 * 1024):
+                size += len(chunk)
+                if size > 256 * 1024 * 1024:
+                    raise HTTPException(413, "The file is too large (maximum 256 MB).")
+                output.write(chunk)
+        if not size:
+            raise HTTPException(400, "The file is empty.")
+        wav = await asyncio.to_thread(voice_studio.convert_to_wav, source, rvc_voice, int(pitch), work)
+        video = None
+        if suffix in voice_studio.VIDEO_EXT:
+            video = work / "voiced.mp4"
+            await asyncio.to_thread(voice_studio.mux_video, source, wav, video)
+        clip = voice_studio.remember_clip(DATA, wav, {
+            "name": (name or Path(file.filename or "voice").stem)[:120],
+            "engine": "rvc",
+            "voice": rvc_voice,
+            "video": video,
+            "kind": "video" if video else "audio",
+        })
+    except HTTPException:
+        raise
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(502, str(exc)[:400]) from exc
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    return clip
+
+
+@app.post("/api/voice/library/{clip_id}/attach")
+async def voice_attach_clip(clip_id: str):
+    """Copy a saved voice into the Scene audio store so other workspaces can use it."""
+    from lib import voice_studio
+    try:
+        source = voice_studio.clip_file(DATA, clip_id, "audio")
+    except ValueError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    if not await comfy.healthy():
+        raise HTTPException(503, "ComfyUI is not running — audio cannot be attached")
+    rid = str(uuid.uuid4())[:12]
+    local_name = f"h3_voice_{rid}.wav"
+    REF_AUDIOS.mkdir(parents=True, exist_ok=True)
+    dest = REF_AUDIOS / local_name
+    shutil.copy2(source, dest)
+    try:
+        comfy_name = await comfy.upload_audio(dest, local_name)
+    except Exception as exc:
+        raise HTTPException(502, f"Comfy audio upload error: {exc}") from exc
+    return {
+        "id": rid,
+        "name": comfy_name,
+        "filename": local_name,
+        "url": f"/api/ref-audio/{local_name}",
+        "bytes": dest.stat().st_size,
+        "kind": "audio",
+        "clip_id": clip_id,
+    }
 
 
 @app.get("/api/audio-sync/prepared/{batch}/{name}")
@@ -6321,6 +6528,7 @@ class CinemaDirectorBody(BaseModel):
     prompt_rewriter_enabled: bool = False
     stream: bool = True
     lora_names: list[str] = Field(default_factory=list, max_length=5)
+    ui_lang: Optional[str] = None
 
 
 def _brief_from_cinema_board(
@@ -6447,9 +6655,11 @@ async def _cinema_director_run(body: CinemaDirectorBody, on_status=None) -> dict
     token = None
     if on_status:
         token = _director_progress.set(on_status)
+    lang_token = _director_ui_lang.set(normalize_ui_lang(getattr(body, "ui_lang", None)))
     try:
         brief = await _expand_brief_shots(brief, model)
     finally:
+        _director_ui_lang.reset(lang_token)
         if token is not None:
             _director_progress.reset(token)
 
@@ -11202,6 +11412,7 @@ class BibleGenerateBody(BaseModel):
     purpose: Optional[str] = None
     visual_style: Optional[str] = None
     model: Optional[str] = None
+    ui_lang: Optional[str] = None
 
 
 @app.post("/api/director/bible/generate")
@@ -11259,7 +11470,7 @@ async def director_bible_generate(body: BibleGenerateBody):
         visual_style=style,
         clip_duration=clip,
         silent_audio=genre in ("music_video", "music-video"),
-        ui_lang=(_sessions.get(body.session_id) or {}).get("ui_lang"),
+        ui_lang=body.ui_lang or (_sessions.get(body.session_id) or {}).get("ui_lang"),
     )
     # stash bible on session after chat
     result = await _director_chat_impl(chat_body)
@@ -11349,6 +11560,14 @@ async def director_chat_stream(body: DirectorChatBody):
 
 
 _story_context = contextvars.ContextVar("story_context", default="")
+_director_ui_lang = contextvars.ContextVar("director_ui_lang", default="tr")
+
+
+def _director_system_with_lang(ui_lang: Any = None) -> str:
+    """Put the UI language rule before and after the Turkish Director prompt."""
+    lang_block = ui_lang_addendum(ui_lang).strip()
+    base = system_prompt() or ""
+    return f"{lang_block}\n\n{base}\n\n{lang_block}"
 
 
 async def _director_chat_impl(body: DirectorChatBody):
@@ -11360,9 +11579,13 @@ async def _director_chat_impl(body: DirectorChatBody):
         if session.get("memory_film_id") and session["memory_film_id"] != film.get("film_id"):
             raise HTTPException(409, "memory.session")
     token = _story_context.set(story_memory.context(DATA, film, body.message) if film else "")
+    lang_token = _director_ui_lang.set(
+        normalize_ui_lang(body.ui_lang or session.get("ui_lang"))
+    )
     try:
         return await _director_chat_turn(body, film)
     finally:
+        _director_ui_lang.reset(lang_token)
         _story_context.reset(token)
 
 
@@ -11387,6 +11610,7 @@ async def _director_chat_turn(body: DirectorChatBody, film):
         sess["memory_film_id"] = film.get("film_id")
     ui_lang = normalize_ui_lang(body.ui_lang or sess.get("ui_lang"))
     sess["ui_lang"] = ui_lang
+    _director_ui_lang.set(ui_lang)
     try:
         model = await llm.resolve_model(body.model or sess.get("model") or _director_model)
     except Exception as e:
@@ -11484,8 +11708,7 @@ async def _director_chat_turn(body: DirectorChatBody, film):
                 }
 
     # Ask model; empty answers are retried inside llm.chat, then local fallback
-    sys = system_prompt()
-    sys = (sys or "") + ui_lang_addendum(ui_lang)
+    sys = _director_system_with_lang(ui_lang)
     sys += guidance_block(body.lora_names)
     sys = (sys or "") + _prompt_optimize_instruction(body.prompt_rewriter_enabled)
     if not plan_mode:
@@ -11724,6 +11947,14 @@ async def director_recover(body: DirectorRecoverBody):
     sess = _sessions.get(body.session_id)
     if not sess:
         raise HTTPException(400, "No session")
+    lang_token = _director_ui_lang.set(normalize_ui_lang(sess.get("ui_lang")))
+    try:
+        return await _director_recover_with_lang(body, sess)
+    finally:
+        _director_ui_lang.reset(lang_token)
+
+
+async def _director_recover_with_lang(body: DirectorRecoverBody, sess: dict):
     raw = (body.text or "").strip() or (sess.get("last_raw") or "")
     if not raw:
         # fall back: stitch recent assistant messages (truncated JSON often spans one long reply)
@@ -11871,10 +12102,14 @@ async def director_commit(body: DirectorCommitBody):
         sess["clip_duration"] = int(body.clip_duration)
     brief = _apply_session_timing(validate_brief(sess["brief"]), sess)
     # Always fill to N shots (LLM expand + placeholder pad) before queue
-    if brief.get("expectedShotCount") and len(brief.get("shots") or []) < brief["expectedShotCount"]:
-        brief = await _expand_brief_shots(brief, model)
-    else:
-        brief = ensure_shot_count_sync(brief)
+    lang_token = _director_ui_lang.set(normalize_ui_lang(sess.get("ui_lang")))
+    try:
+        if brief.get("expectedShotCount") and len(brief.get("shots") or []) < brief["expectedShotCount"]:
+            brief = await _expand_brief_shots(brief, model)
+        else:
+            brief = ensure_shot_count_sync(brief)
+    finally:
+        _director_ui_lang.reset(lang_token)
     brief = _scrub_brief_removed(brief, sess) or brief
     sess["brief"] = brief
     _save_sessions()
@@ -12039,6 +12274,7 @@ class MusicAnalyzeBody(BaseModel):
     clip_duration: int = 5
     visual_style: str = "realistic"
     model: Optional[str] = None
+    ui_lang: Optional[str] = None
     expand: bool = True
 
 
@@ -12186,14 +12422,16 @@ async def music_analyze(body: MusicAnalyzeBody):
 
     sid = body.session_id
     if not sid or sid not in _sessions:
-        created = await director_new_session(body.model)
+        created = await director_new_session(body.model, lang=body.ui_lang)
         sid = created["id"]
     sess = _sessions[sid]
-    ui_lang = normalize_ui_lang(sess.get("ui_lang"))
+    ui_lang = normalize_ui_lang(body.ui_lang or sess.get("ui_lang"))
     sess["ui_lang"] = ui_lang
+    lang_token = _director_ui_lang.set(ui_lang)
     try:
         model = await llm.resolve_model(body.model or sess.get("model") or _director_model)
     except Exception as e:
+        _director_ui_lang.reset(lang_token)
         raise HTTPException(400, str(e))
     sess["model"] = model
     sess["music_id"] = body.music_id
@@ -12208,7 +12446,7 @@ async def music_analyze(body: MusicAnalyzeBody):
         lyric_timeline=lyric_timeline,
     )
     sess["messages"].append({"role": "user", "content": seed})
-    history = [{"role": "system", "content": (system_prompt() or "") + ui_lang_addendum(ui_lang)}] + sess["messages"][-24:]
+    history = [{"role": "system", "content": _director_system_with_lang(ui_lang)}] + sess["messages"][-24:]
     try:
         content = await llm.chat(
             model,
@@ -12219,6 +12457,7 @@ async def music_analyze(body: MusicAnalyzeBody):
             num_predict=4096,
         )
     except Exception as e:
+        _director_ui_lang.reset(lang_token)
         raise HTTPException(502, f"Director LLM error ({llm.provider()}): {e}")
 
     content = (content or "").strip()
@@ -12281,6 +12520,7 @@ async def music_analyze(body: MusicAnalyzeBody):
         sess["last_raw"] = content
         _sessions[sid] = sess
         _save_sessions()
+        _director_ui_lang.reset(lang_token)
         raise HTTPException(
             422,
             "Song analysis could not produce a brief — continue in the Director chat or use ‘Brief from last reply’.",
@@ -12303,6 +12543,7 @@ async def music_analyze(body: MusicAnalyzeBody):
     _save_sessions()
     update_meta(MUSIC, body.music_id, lastSessionId=sid, lastShotCount=n)
     slog.info("music analyze ok", music_id=body.music_id, shots=n, need=need)
+    _director_ui_lang.reset(lang_token)
     return {
         "session_id": sid,
         "ready": True,

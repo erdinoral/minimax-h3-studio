@@ -73,6 +73,9 @@ test('character swap and face swap request their own adapters before generating'
   assert.match(source, /ensureCatalogLora\("face-swap"\)/);
   assert.match(source, /function prefetchMotionLoras/);
   assert.match(source, /if \(next === "motion"\) prefetchMotionLoras\(\)/);
+  assert.match(source, /async function ensureMotionModels/);
+  assert.match(source, /\["shared", "ref2va"\]/);
+  assert.match(source, /const ids = \["shared", id, "ref2va"\]/);
 });
 
 test('character swap and face swap keep the Pika Ref2VA source lock on Orta', () => {

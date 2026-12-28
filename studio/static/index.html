@@ -23,7 +23,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="/static/app.css?v=face-lock-orient1" />
+  <link rel="stylesheet" href="/static/app.css?v=update6" />
   <link rel="stylesheet" href="/static/chrome-fit.css?v=cinema112" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;700&family=Instrument+Serif:ital@0;1&family=Nunito:wght@400;600;700&family=Source+Serif+4:ital,wght@0,400;0,600;1,400&display=swap" rel="stylesheet" />
@@ -32,7 +32,7 @@
   <link rel="stylesheet" href="/static/director-local.css?v=phase9c" />
   <link rel="stylesheet" href="/static/music-video.css?v=mv-full2" />
   <link rel="stylesheet" href="/static/prompt-library.css?v=4" />
-  <link rel="stylesheet" href="/static/audio-sync.css?v=studio3" />
+  <link rel="stylesheet" href="/static/audio-sync.css?v=voice-hub1" />
 </head>
 <body>
   <header class="topbar">
@@ -336,16 +336,25 @@
             <span class="file-pick-name" data-i18n-empty="pick.none">Seçilmedi</span>
           </label>
           <div class="ref-thumbs" id="v2v-image-thumbs"></div>
+          <label class="file-pick v2v-drop" id="v2v-background-pick">
+            <input type="file" id="v2v-background-file" class="file-pick-input" accept="image/*" />
+            <span class="v2v-drop-icons" aria-hidden="true">
+              <span class="v2v-drop-icon"><svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M4 6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2zm2 9 3.2-4.2 2.4 3 3.2-4.3L18 15H6z"/></svg></span>
+            </span>
+            <strong class="v2v-drop-title" data-i18n="v2v.background">Arka plan görseli ekle</strong>
+            <span class="v2v-drop-sub" data-i18n="v2v.backgroundHint">Video hareketi ve kamera kalır; arka plan bu görsele göre şekillenir.</span>
+          </label>
+          <div class="ref-thumbs" id="v2v-background-thumbs"></div>
           <div id="v2v-swap-slots" class="swap-slot-list hidden"></div>
           <div id="v2v-character-lock-box" class="hidden">
             <label class="check"><input type="checkbox" id="v2v-character-lock" /> <span data-i18n="v2v.characterLock">Karakter kilidi</span></label>
-            <p class="muted" id="v2v-character-lock-note" data-i18n="v2v.characterLockHint">Açıkken video taranır. Değiştirilecek karakterleri seç; yalnızca seçilenler değişir.</p>
+            <p class="muted" id="v2v-character-lock-note" data-i18n="v2v.characterLockHint">Açıkken video taranır. Yüklediğin karakteri ilgili yüze bağla; bağlantı o yüzün altında yazar.</p>
             <div class="face-lock-row" id="v2v-character-lock-faces"></div>
           </div>
           <label class="check" id="v2v-face-swap-option"><input type="checkbox" id="v2v-face-swap" checked /> <span>Face Swap</span></label>
           <div id="v2v-face-lock-box">
             <label class="check"><input type="checkbox" id="v2v-face-lock" /> <span data-i18n="v2v.faceLock">Yüz kilidi</span></label>
-            <p class="muted" id="v2v-face-lock-note" data-i18n="v2v.faceLockHint">Açıkken video taranır. Yalnızca yüzü görünen kişiler listelenir. Değiştirilecek yüzleri seç; kilit o kişide kalır, arkası dönükken yüz çizilmez.</p>
+            <p class="muted" id="v2v-face-lock-note" data-i18n="v2v.faceLockHint">Açıkken video taranır. Yüklediğin karakteri ilgili yüze bağla; seçilen karakter o yüzün altında yazar.</p>
             <div class="face-lock-row" id="v2v-face-lock-faces"></div>
           </div>
           <label class="check"><input type="checkbox" id="v2v-include-audio" checked /> <span id="v2v-audio-label">Videonun orijinal sesini koru</span></label>
@@ -434,7 +443,14 @@
         </div>
         <details class="scene-audio-card" id="scene-audio-card">
           <summary id="scene-audio-title">Add audio to this clip</summary>
-          <p class="muted mode-hint" id="scene-audio-purpose">Upload a recording to guide generated sound or add it to the finished video.</p>
+          <p class="muted mode-hint" id="scene-audio-purpose">Pick a voice prepared in Audio Sync, or upload a recording.</p>
+          <label><span id="scene-audio-ready-label">Ready voice</span>
+            <select id="scene-audio-ready"><option value="">No saved voice</option></select>
+          </label>
+          <div class="row-btns">
+            <button type="button" class="btn-secondary" id="scene-audio-use-ready">Use saved voice</button>
+            <button type="button" class="btn-ghost" id="scene-audio-open-hub">Open Audio Sync</button>
+          </div>
           <label><span id="scene-audio-mode-label">Use audio as</span>
             <select id="scene-audio-mode"><option value="reference">Audio reference</option><option value="original">Original soundtrack</option><option value="performance">Drive performance (experimental)</option></select>
           </label>
@@ -1139,7 +1155,7 @@
   <main id="view-audio-sync" class="workspace audio-sync hidden" role="tabpanel" aria-labelledby="ws-audio-sync">
     <form id="sync-form" class="audio-sync-form">
       <section class="panel">
-        <h2 data-audio-text="performer">Oyuncu</h2>
+        <h2 data-audio-text="performer">Oyuncu ve karakter</h2>
         <div class="audio-sync-character">
           <label class="audio-sync-image" for="character">
             <img id="character-preview" alt="" hidden>
@@ -1166,53 +1182,6 @@
         </div>
         <button class="btn-secondary" type="button" id="refresh-loras" data-audio-text="refreshLoras">LoRA listesini yenile</button>
         <p class="muted" id="lora-hint" data-audio-text="loraHint">Kurulu bir karakter LoRA seç veya görsel kullan. Tetik kelimesini aşağıdaki yöne yaz.</p>
-      </section>
-
-      <section class="panel">
-        <h2 data-audio-text="recording">Kayıt</h2>
-        <label class="file-pick" for="audio-file">
-          <input id="audio-file" class="file-pick-input" type="file" accept=".wav,.mp3,.flac,.ogg,.m4a,.aac" required>
-          <span class="file-pick-btn" data-audio-text="chooseRecording">Kayıt seç</span>
-          <span class="file-pick-name" id="audio-name" data-audio-text="recordingHint">WAV · MP3 · FLAC · M4A · en fazla 40 MB</span>
-        </label>
-        <audio id="audio-preview" controls hidden></audio>
-        <div class="audio-sync-fields">
-          <label><span data-audio-text="excerptStart">Kesit başlangıcı</span> <span class="muted" data-audio-text="seconds">saniye</span>
-            <input id="excerpt-start" type="number" min="0" step="0.1" value="0" required>
-          </label>
-          <label><span data-audio-text="clipLength">Klip süresi</span>
-            <select id="duration">
-              <option value="4" data-audio-text="sec4">4 saniye</option>
-              <option value="5" selected data-audio-text="sec5">5 saniye</option>
-              <option value="6" data-audio-text="sec6">6 saniye</option>
-              <option value="8" data-audio-text="sec8">8 saniye</option>
-              <option value="10" data-audio-text="sec10">10 saniye</option>
-              <option value="15" data-audio-text="sec15">15 saniye</option>
-            </select>
-          </label>
-        </div>
-        <button class="btn-secondary" type="button" id="audition" data-audio-text="audition">Seçilen kesiti dinle</button>
-        <p class="muted" data-audio-text="excerptHint">Uzun kayıtlar bu kesite kırpılır. Kısa kayıtların sonu sessizlikle tamamlanır.</p>
-      </section>
-
-      <section class="panel">
-        <h2 data-audio-text="prepare">Sesi hazırla</h2>
-        <p class="muted" data-audio-text="prepareHint">Kaydı numaralı, üretime hazır kliplere ayırır. Orijinal kayıt durur.</p>
-        <div class="audio-sync-fields">
-          <label><span data-audio-text="segmentLength">Parça süresi</span>
-            <select id="segment-length">
-              <option value="5" data-audio-text="sec5">5 saniye</option>
-              <option value="6" data-audio-text="sec6">6 saniye</option>
-              <option value="8" selected data-audio-text="sec8">8 saniye</option>
-              <option value="10" data-audio-text="sec10">10 saniye</option>
-              <option value="15" data-audio-text="sec15">15 saniye</option>
-            </select>
-          </label>
-          <div><button type="button" class="btn-secondary" id="prepare-audio" data-audio-text="prepareAction">Kaydı dönüştür ve böl</button></div>
-        </div>
-        <p class="muted" id="prepare-status" role="status" aria-live="polite" data-audio-text="prepareStatus">Yukarıda seçilen kaydı kullanır. En fazla 256 MB.</p>
-        <a id="audio-zip" class="btn-secondary audio-sync-download" hidden download data-audio-text="downloadZip">Tüm ses kliplerini indir</a>
-        <div id="audio-segments" class="audio-segments"></div>
       </section>
 
       <section class="panel">
@@ -1256,7 +1225,7 @@
       <p class="muted" data-audio-text="footer">Tek karakter · tek klip · dışa aktarımda orijinal kayıt geri konur</p>
     </form>
 
-    <aside class="audio-sync-side">
+    <div class="audio-sync-side">
       <section class="panel audio-sync-monitor">
         <h2 data-audio-text="monitor">Performans izleme</h2>
         <div class="audio-sync-screen">
@@ -1275,13 +1244,128 @@
         </div>
       </section>
       <section class="panel">
+        <h2 data-audio-text="recent">Son çekimler</h2>
+        <div id="recent-takes"><p class="muted" data-audio-text="recentEmpty">Biten çekimler burada görünür.</p></div>
+      </section>
+      <section class="panel">
         <h2 data-audio-text="lead">Kayıt önde gider</h2>
         <p class="muted" data-audio-text="leadHint">Orijinal ses bitmiş klipte kalır. Ağız, ifade ve hareketin kaydı izleyip izlemediğine bak.</p>
         <p class="muted" data-audio-text="experimental">Deneysel. Sonuç kayda, kadraja ve karaktere göre değişir. Dudak senkronu garanti değildir.</p>
       </section>
+    </div>
+
+    <aside class="audio-sync-voice">
       <section class="panel">
-        <h2 data-audio-text="recent">Son çekimler</h2>
-        <div id="recent-takes"><p class="muted" data-audio-text="recentEmpty">Biten çekimler burada görünür.</p></div>
+        <h2 data-audio-text="voiceHub">Ses stüdyosu</h2>
+        <p class="muted" data-audio-text="voiceHubHint">Anlatıcı, kayıt ve ses değiştirme burada hazırlanır. Sahne ve diğer bölümler hazır sesi seçer.</p>
+        <div class="ios-segment" role="group" data-audio-aria="voiceMode">
+          <button type="button" class="on" data-voice-mode="record" aria-pressed="true" data-audio-text="modeRecord">Kayıt</button>
+          <button type="button" data-voice-mode="speak" aria-pressed="false" data-audio-text="modeSpeak">Metinden ses</button>
+          <button type="button" data-voice-mode="change" aria-pressed="false" data-audio-text="modeChange">Sesi değiştir</button>
+        </div>
+        <div class="audio-sync-fields">
+          <label><span data-audio-text="voiceLang">Dil</span>
+            <select id="voice-language"></select>
+          </label>
+          <label><span data-audio-text="voiceEngine">Motor</span>
+            <select id="voice-engine">
+              <option value="edge">Edge TTS</option>
+              <option value="rvc">RVC</option>
+            </select>
+          </label>
+        </div>
+        <label><span data-audio-text="narrator">Anlatıcı</span>
+          <select id="voice-narrator"></select>
+        </label>
+        <label id="voice-rvc-wrap"><span data-audio-text="rvcVoice">Ses modeli</span>
+          <select id="voice-rvc"></select>
+        </label>
+        <div class="audio-sync-fields">
+          <label><span data-audio-text="voiceRate">Hız</span>
+            <input id="voice-rate" type="number" min="0.6" max="1.4" step="0.05" value="1">
+          </label>
+          <label><span data-audio-text="voicePitch">Perde</span>
+            <input id="voice-pitch" type="number" min="-12" max="12" step="1" value="0">
+          </label>
+        </div>
+        <p class="muted" id="voice-engine-status" role="status"></p>
+      </section>
+
+      <section class="panel" data-voice-pane="record">
+        <h2 data-audio-text="recording">Kayıt</h2>
+        <label class="file-pick" for="audio-file">
+          <input id="audio-file" class="file-pick-input" type="file" accept=".wav,.mp3,.flac,.ogg,.m4a,.aac" form="sync-form">
+          <span class="file-pick-btn" data-audio-text="chooseRecording">Kayıt seç</span>
+          <span class="file-pick-name" id="audio-name" data-audio-text="recordingHint">WAV · MP3 · FLAC · M4A · en fazla 40 MB</span>
+        </label>
+        <audio id="audio-preview" controls hidden></audio>
+        <div class="audio-sync-fields">
+          <label><span data-audio-text="excerptStart">Kesit başlangıcı</span> <span class="muted" data-audio-text="seconds">saniye</span>
+            <input id="excerpt-start" type="number" min="0" step="0.1" value="0" form="sync-form">
+          </label>
+          <label><span data-audio-text="clipLength">Klip süresi</span>
+            <select id="duration" form="sync-form">
+              <option value="4" data-audio-text="sec4">4 saniye</option>
+              <option value="5" selected data-audio-text="sec5">5 saniye</option>
+              <option value="6" data-audio-text="sec6">6 saniye</option>
+              <option value="8" data-audio-text="sec8">8 saniye</option>
+              <option value="10" data-audio-text="sec10">10 saniye</option>
+              <option value="15" data-audio-text="sec15">15 saniye</option>
+            </select>
+          </label>
+        </div>
+        <button class="btn-secondary" type="button" id="audition" data-audio-text="audition">Seçilen kesiti dinle</button>
+        <p class="muted" data-audio-text="excerptHint">Uzun kayıtlar bu kesite kırpılır. Kısa kayıtların sonu sessizlikle tamamlanır.</p>
+        <h2 data-audio-text="prepare">Sesi hazırla</h2>
+        <p class="muted" data-audio-text="prepareHint">Kaydı numaralı, üretime hazır kliplere ayırır. Orijinal kayıt durur.</p>
+        <div class="audio-sync-fields">
+          <label><span data-audio-text="segmentLength">Parça süresi</span>
+            <select id="segment-length">
+              <option value="5" data-audio-text="sec5">5 saniye</option>
+              <option value="6" data-audio-text="sec6">6 saniye</option>
+              <option value="8" selected data-audio-text="sec8">8 saniye</option>
+              <option value="10" data-audio-text="sec10">10 saniye</option>
+              <option value="15" data-audio-text="sec15">15 saniye</option>
+            </select>
+          </label>
+          <div><button type="button" class="btn-secondary" id="prepare-audio" data-audio-text="prepareAction">Kaydı dönüştür ve böl</button></div>
+        </div>
+        <p class="muted" id="prepare-status" role="status" aria-live="polite" data-audio-text="prepareStatus">Yukarıda seçilen kaydı kullanır. En fazla 256 MB.</p>
+        <a id="audio-zip" class="btn-secondary audio-sync-download" hidden download data-audio-text="downloadZip">Tüm ses kliplerini indir</a>
+        <div id="audio-segments" class="audio-segments"></div>
+      </section>
+
+      <section class="panel hidden" data-voice-pane="speak">
+        <h2 data-audio-text="modeSpeak">Metinden ses</h2>
+        <label><span data-audio-text="speakText">Anlatım metni</span>
+          <textarea id="voice-text" rows="5" maxlength="4000" data-audio-placeholder="speakPlaceholder" placeholder="Anlatıcının okuyacağı metni yaz."></textarea>
+        </label>
+        <button type="button" class="btn-secondary" id="voice-speak" data-audio-text="speakAction">Sesi üret</button>
+        <p class="muted" data-audio-text="speakHint">Edge TTS anlatıcıları Türkçe, İngilizce, Almanca, Fransızca, İspanyolca ve Lehçe için hazırdır. RVC seçilirse anlatım seçilen ses modeline çevrilir.</p>
+      </section>
+
+      <section class="panel hidden" data-voice-pane="change">
+        <h2 data-audio-text="modeChange">Sesi değiştir</h2>
+        <label class="file-pick" for="voice-change-file">
+          <input id="voice-change-file" class="file-pick-input" type="file" accept="audio/*,video/*,.wav,.mp3,.mp4,.mov,.webm,.mkv">
+          <span class="file-pick-btn" data-audio-text="chooseMedia">Ses veya video seç</span>
+          <span class="file-pick-name" id="voice-change-name" data-audio-text="changeHint">Videodaki konuşma seçilen ses modeline çevrilir.</span>
+        </label>
+        <button type="button" class="btn-secondary" id="voice-change" data-audio-text="changeAction">Sesi dönüştür</button>
+      </section>
+
+      <section class="panel">
+        <h2 data-audio-text="savedVoices">Kayıtlı sesler</h2>
+        <div class="audio-sync-fields">
+          <label><span data-audio-text="presetName">Ayar adı</span>
+            <input id="voice-preset-name" type="text" maxlength="80">
+          </label>
+          <div><button type="button" class="btn-secondary" id="voice-preset-save" data-audio-text="savePreset">Ayarı kaydet</button></div>
+        </div>
+        <div id="voice-presets" class="voice-library"></div>
+        <div id="voice-clips" class="voice-library"></div>
+        <audio id="voice-result" controls hidden></audio>
+        <p class="muted" id="voice-status" role="status" aria-live="polite"></p>
       </section>
     </aside>
   </main>
@@ -1994,6 +2078,9 @@
           <label><span data-i18n="ui.label10">Karakter adı</span><input id="cinema-character-name" type="text" /></label>
           <label><span data-i18n="ui.label11">Görünüm / tanım</span><textarea id="cinema-character-notes" rows="4"></textarea></label>
           <label><span id="cinema-character-voice-label" data-i18n="ui.voiceLabel">Ses</span><textarea id="cinema-character-voice" rows="2"></textarea></label>
+          <label><span id="cinema-character-voice-ready-label">Audio Sync sesi</span>
+            <select id="cinema-character-voice-ready"><option value="">Hazır ses seç</option></select>
+          </label>
           <label class="file-pick">
             <input type="file" id="cinema-character-voice-file" class="file-pick-input" accept="audio/*,.wav,.mp3,.flac,.ogg,.m4a,.aac" />
             <span class="file-pick-btn" id="cinema-character-voice-file-btn">Ses klibi (v2.7)</span>
@@ -2391,7 +2478,7 @@
     </div>
   </div>
 
-  <script src="/static/i18n.js?v=phase10-seed2" charset="utf-8"></script>
+  <script src="/static/i18n.js?v=update6" charset="utf-8"></script>
   <script src="/static/film-workspace.js?v=phase10-seed2" charset="utf-8"></script>
   <script src="/static/film-rules.js?v=direction5" charset="utf-8"></script>
   <script src="/static/director-phase2.js?v=director-takes3" charset="utf-8"></script>
@@ -2425,9 +2512,9 @@
       <span id="memory-status" role="status"></span>
     </div>
   </dialog>
-  <script src="/static/app.js?v=phase10-seed2" charset="utf-8"></script>
+  <script src="/static/app.js?v=update6" charset="utf-8"></script>
   <script src="/static/director-local.js?v=director-film4" charset="utf-8"></script>
-  <script src="/static/audio-sync.js?v=studio1" charset="utf-8"></script>
+  <script src="/static/audio-sync.js?v=voice-hub1" charset="utf-8"></script>
   <script src="/static/welcome-splash.js?v=1" charset="utf-8"></script>
   <script src="/static/music-timeline.js?v=17" charset="utf-8"></script>
   <script src="/static/music-video.js?v=mv-play1" charset="utf-8"></script>
@@ -2435,7 +2522,7 @@
   <script src="/static/model-storage.js?v=settings-lang1" charset="utf-8"></script>
   <script src="/static/model-downloads.js?v=settings-lang1" charset="utf-8"></script>
   <script src="/static/studio-guide.js?v=9" charset="utf-8"></script>
-  <script src="/static/workflow-access.js?v=h3-v2" charset="utf-8"></script>
+  <script src="/static/workflow-access.js?v=voice-hub1" charset="utf-8"></script>
   <script src="/static/h3-v2.js?v=phase10-seed1" charset="utf-8"></script>
 <script src="/static/h3-enhancements.js?v=4"></script>
   <script src="/static/video-workflows.js?v=17"></script>

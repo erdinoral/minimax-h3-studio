@@ -47,7 +47,9 @@ def planning_messages(current, template, story, count, clip, ui_lang, guidance="
     except Exception:
         craft_block = ""
         beat_contract = ""
+    lang = str(ui_lang or "en").strip() or "en"
     system = (
+        f"Studio UI language: {lang}. Keep visual descriptions and section titles in English. "
         "You are the film director inside H3 Studio. Return one complete JSON object, no markdown. "
         "Use schema h3-cinema/v1: title, logline, characters, locations, creatures, vehicles, sections. "
         f"Write exactly {count} sections, each describing {clip} seconds of visible action. "

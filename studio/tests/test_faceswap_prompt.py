@@ -91,6 +91,34 @@ class FaceSwapPromptTest(unittest.TestCase):
             locked,
         )
 
+    def test_background_picture_keeps_motion_and_is_not_a_face(self):
+        original = 'Edit <Video 1>.'
+        face = enhance_video_ref_prompt(
+            original, n_videos=1, role='face_swap', n_images=2, background_picture=2,
+        )
+        self.assertIn('<Picture 1> supplies facial identity only', face)
+        self.assertNotIn('<Picture 1>, <Picture 2> supplies facial identity only', face)
+        self.assertIn('Background lock: replace only the background with the environment shown in <Picture 2>.', face)
+        self.assertIn('The selected face and the background are the edited regions.', face)
+        self.assertNotIn('Preserve the source background', face)
+        self.assertNotIn('sole edited region', face)
+        self.assertEqual(
+            enhance_video_ref_prompt(face, n_videos=1, role='face_swap', n_images=2, background_picture=2),
+            face,
+        )
+        swap = enhance_video_ref_prompt(
+            'Use <Video 1> as described.', n_videos=1, role='swap', n_images=2,
+            face_target='person on the left', background_picture=2,
+        )
+        self.assertIn('Background lock:', swap)
+        self.assertIn('<Picture 2>', swap)
+        self.assertNotIn('Keep its scene, background', swap)
+        motion = enhance_video_ref_prompt(
+            'A person walks forward.', n_videos=1, role='motion', n_images=1, background_picture=1,
+        )
+        self.assertIn('Background lock: replace only the background with the environment shown in <Picture 1>.', motion)
+        self.assertIn('Keep their action and framing', motion)
+
 
 if __name__ == '__main__':
     unittest.main()

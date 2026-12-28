@@ -1,6 +1,6 @@
 {
-  "number": 5,
+  "number": 6,
   "label_tr": "Güncelleme var",
   "label_en": "Update available",
-  "notes": "Update #5: Comfy starts again after Update #4. Studio's server module no longer hides Comfy's PromptServer."
+  "notes": "Update #6: Incomplete LoRA and model files download again. Motion and hardware setup also fetch the Ref2VA model. Director replies follow the Studio language."
 }

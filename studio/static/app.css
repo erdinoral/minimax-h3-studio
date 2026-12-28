@@ -1326,6 +1326,25 @@ label.fps-switch.cinema-seamless-switch { display: inline-flex !important; align
   font-size: 11px;
   line-height: 1.25;
 }
+.face-lock-card {
+  width: 108px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.face-lock-card .face-lock-pick { width: 100%; }
+.face-lock-assign {
+  width: 100%;
+  font-size: 11px;
+  padding: 3px 4px;
+}
+.face-lock-bound {
+  display: block;
+  min-height: 14px;
+  font-size: 12px;
+  line-height: 1.2;
+  color: var(--accent, #e67e22);
+}
 .swap-slot-list {
   display: flex;
   flex-direction: column;
@@ -1910,6 +1929,8 @@ body.ws-motion #motion-source.motion-source-switch { display: grid; }
 .v2v-drop-icon + .v2v-drop-icon { margin-left: -8px; }
 .v2v-drop-title { font-size: 0.9rem; line-height: 1.3; color: var(--text); pointer-events: none; }
 .v2v-drop-sub { font-size: 0.75rem; color: var(--text-muted); pointer-events: none; }
+#v2v-background-pick .v2v-drop-title,
+#v2v-background-pick .v2v-drop-sub { display: block; }
 .v2v-drop .file-pick-name { max-width: 100%; }
 .file-pick.v2v-drop { position: relative; }
 .file-pick.is-uploading { pointer-events: none; }

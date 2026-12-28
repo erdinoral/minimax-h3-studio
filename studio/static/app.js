@@ -33,8 +33,12 @@
     characterLock: null,
     faceLocks: [],
     characterLocks: [],
+    faceScan: [],
+    characterScan: [],
+    swapAssign: {},
     swapSlots: {},
     v2vImages: [],
+    v2vBackground: [],
     v2vKind: "motion", // "motion" | "swap"
     storyboardImages: [],
     cinema: { title: "", script: "", characters: [], locations: [], creatures: [], vehicles: [] },
@@ -1138,6 +1142,7 @@
     "last-frame-thumb": "last-frame-file",
     "v2v-video-thumbs": "v2v-video-files",
     "v2v-image-thumbs": "v2v-image-files",
+    "v2v-background-thumbs": "v2v-background-file",
   };
 
   function onFilePickListEmpty(gridId, list) {
@@ -1709,6 +1714,7 @@
         list.splice(i, 1);
         if (typeof onListChange === "function") onListChange(list);
         renderNamedThumbs(list, gridId, labelFn, onListChange);
+        if (gridId === "v2v-image-thumbs") refreshMotionCharacterMap();
       };
       grid.appendChild(card);
     });
@@ -2840,6 +2846,13 @@
       voiceName.textContent = item.voice_audio
         ? item.voice_audio
         : tt("pick.none");
+    }
+    const ready = $("cinema-character-voice-ready");
+    if (ready) {
+      ready.replaceChildren(new Option(tt("pick.none"), ""));
+      fetch("/api/voice/library").then((r) => r.json()).then((data) => {
+        for (const clip of data.clips || []) ready.add(new Option(clip.name || clip.id, clip.id));
+      }).catch(() => {});
     }
     modal.classList.remove("hidden");
     modal.setAttribute("aria-hidden", "false");
@@ -6381,6 +6394,7 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
           lora_names: (collectLoraPayload().lora_name || "").split("|").filter(Boolean),
           logline: (c.title || "").trim() || null,
           prompt_rewriter_enabled: !!$("prompt-rewriter-enabled")?.checked,
+          ui_lang: uiLang(),
         }),
       });
       if (!r.ok) {
@@ -9033,6 +9047,7 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
       cinema_studio: targetContext.workspace === "director",
       expected_film_id: targetContext.workspace === "director" ? ensureCinema().film_id : undefined,
       prompt_rewriter_enabled: !!$("prompt-rewriter-enabled")?.checked,
+      ui_lang: uiLang(),
     };
     // Prefer SSE stream so thinking shows in the same assistant row
     try {
@@ -9488,6 +9503,7 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
           clip_duration: state.duration || 5,
           visual_style: state.projectStyle || "realistic",
           model: $("director-model").value || null,
+          ui_lang: uiLang(),
           expand: true,
         }),
       });
@@ -11899,18 +11915,25 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
       return false;
     }
     const isSwap = isV2v && state.v2vKind === "swap";
-    const multiBindings = isV2v ? currentSwapBindings() : [];
+    const assignedBindings = isV2v ? assignedSwapBindings() : [];
+    const multiBindings = assignedBindings.length ? assignedBindings : (isV2v ? currentSwapBindings() : []);
     const multiSwap = multiBindings.length >= 2;
+    const singleAssigned = assignedBindings.length === 1 ? assignedBindings[0] : null;
     if (isSwap && !prompt && (state.v2vImages.length || multiSwap)) {
       prompt = multiSwap
         ? multiCharacterSwapPrompt(multiBindings)
-        : "Replace the main person in <Video 1> with the character in <Picture 1>. Keep the reference character face, hair and clothing. Follow the source pose, gaze, expression and movement. Preserve the scene, camera and other people. No added dialogue, captions or cuts.";
+        : `Replace the main person in <Video 1> with the character in <Picture 1>. Keep the reference character face, hair and clothing. Follow the source pose, gaze, expression and movement. ${state.v2vBackground.length ? "Keep the camera and other people, and replace the background with the uploaded background image." : "Preserve the scene, camera and other people."} No added dialogue, captions or cuts.`;
     }
     const faceSwapEnabled = isV2v && !isSwap && !!$("v2v-face-swap")?.checked;
     const isFaceSwap = faceSwapEnabled && (state.v2vImages.length > 0 || multiSwap);
     if (isV2v && !prompt && !isFaceSwap) {
-      noteGenerate(tf(faceSwapEnabled ? "toast.v2vFaceNeedImage" : "toast.writePrompt"));
-      return false;
+      if (state.v2vBackground.length) {
+        const picture = (multiSwap ? multiBindings.length : singleAssigned ? 1 : state.v2vImages.length) + 1;
+        prompt = `Keep <Video 1>'s motion, camera path, framing and timing. Replace the background with the environment in <Picture ${picture}>.`;
+      } else {
+        noteGenerate(tf(faceSwapEnabled ? "toast.v2vFaceNeedImage" : "toast.writePrompt"));
+        return false;
+      }
     }
     let swapLora = null;
     if (isSwap) {
@@ -11960,15 +11983,23 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
         noteGenerate(tf("toast.v2vFaceLora"));
         return false;
       }
-      const selectedFaces = state.faceLocks || [];
-      const selectedCharacters = state.characterLocks || [];
+      const selectedFaces = assignedBindings.length
+        ? assignedBindings.map((item) => ({ id: item.target_id, label: item.target_label }))
+        : (state.faceLocks || []);
+      const selectedCharacters = assignedBindings.length
+        ? assignedBindings.map((item) => ({ id: item.target_id, label: item.target_label }))
+        : (state.characterLocks || []);
+      const characterLockOn = isSwap && !!$("v2v-character-lock")?.checked;
       if (isFaceSwap && $("v2v-face-lock")?.checked && !selectedFaces.length) {
-        noteGenerate(tt("v2v.faceLockPick"));
+        noteGenerate(tt(state.v2vImages.length ? "v2v.assignNeed" : "v2v.faceLockPick"));
         return false;
       }
-      const characterLockOn = isSwap && !!$("v2v-character-lock")?.checked;
       if (characterLockOn && !selectedCharacters.length) {
-        noteGenerate(tt("v2v.characterLockPick"));
+        noteGenerate(tt(state.v2vImages.length ? "v2v.assignNeed" : "v2v.characterLockPick"));
+        return false;
+      }
+      if ((isFaceSwap && $("v2v-face-lock")?.checked || characterLockOn) && state.v2vImages.length >= 2 && !assignedBindings.length && !multiSwap) {
+        noteGenerate(tt("v2v.assignNeed"));
         return false;
       }
       if (multiSwap && multiBindings.some((item) => !item.ref_name)) {
@@ -11976,11 +12007,11 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
         return false;
       }
       const faceLockOn = !!$("face-lock-chain")?.checked && state.faceImages.length > 0;
-      const faceLockLabel = selectedFaces.length === 1 ? selectedFaces[0].label : "";
-      const characterLockLabel = selectedCharacters.length === 1 ? selectedCharacters[0].label : "";
+      const faceLockLabel = singleAssigned?.target_label || (selectedFaces.length === 1 ? selectedFaces[0].label : "");
+      const characterLockLabel = singleAssigned?.target_label || (selectedCharacters.length === 1 ? selectedCharacters[0].label : "");
       const body = {
         prompt: isFaceSwap
-          ? [multiSwap ? multiFaceSwapPrompt(multiBindings) : V2V_FACE_SWAP_PROMPT, !multiSwap && faceLockLabel ? `Face lock: change only the ${faceLockLabel}. Leave every other face unchanged.` : "", prompt].filter(Boolean).join("\n\n")
+          ? [motionFaceSwapPrompt(multiSwap, multiBindings), !multiSwap && faceLockLabel ? `Face lock: change only the ${faceLockLabel}. Leave every other face unchanged.` : "", prompt].filter(Boolean).join("\n\n")
           : [withStyleLock(prompt), characterLockOn && !multiSwap && characterLockLabel ? `Character lock: change only the ${characterLockLabel}. Leave every other person and object unchanged.` : "", characterLockOn && multiSwap ? multiCharacterLockPrompt(multiBindings) : ""].filter(Boolean).join("\n\n"),
         ...window.getSceneAudioPayload?.(),
         ...sceneAssetReferences?.payload(),
@@ -12018,8 +12049,23 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
       }
       if (isV2v) {
         body.ref_videos = state.v2vVideos.map((x) => x.name);
-        body.ref_images = multiSwap ? multiBindings.map((item) => item.ref_name) : state.v2vImages.map((x) => x.name);
+        body.ref_images = multiSwap
+          ? multiBindings.map((item) => item.ref_name)
+          : singleAssigned
+            ? [singleAssigned.ref_name]
+            : state.v2vImages.map((x) => x.name);
         if (multiSwap) body.swap_bindings = multiBindings;
+        else if (singleAssigned) body.swap_bindings = [singleAssigned];
+        if (state.v2vBackground[0]?.name) {
+          if ((body.ref_images || []).length >= 9) {
+            noteGenerate(tt("toast.v2vBackgroundLimit"));
+            return false;
+          }
+          body.background_image = state.v2vBackground[0].name;
+          const picture = (body.ref_images || []).length + 1;
+          const lock = `Background lock: replace only the background with the environment shown in <Picture ${picture}>. Keep <Video 1>'s camera path, framing, shot cuts and timing. Match the new background to that camera movement. Do not copy people, faces or clothing from <Picture ${picture}>. Keep the people in front of the new background.`;
+          if (!String(body.prompt || "").includes("Background lock:")) body.prompt = `${lock}\n\n${body.prompt || ""}`.trim();
+        }
         body.ref_image_size = state.refImageSize || "match";
         body.include_video_audio = !!$("v2v-include-audio")?.checked;
         body.continuation_method = "standard";
@@ -12032,7 +12078,7 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
       if (isFaceSwap) {
         body.v2v_role = "face_swap";
         body.prompt_rewriter_enabled = false;
-        if ($("v2v-face-lock")?.checked && faceLockLabel) body.face_lock = faceLockLabel;
+        if ($("v2v-face-lock")?.checked && faceLockLabel && !multiSwap) body.face_lock = faceLockLabel;
         addLoraToBody(body, faceLora);
         await attachMotionSwapSourceLock(body);
       }
@@ -12046,7 +12092,7 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
         addLoraToBody(body, swapLora);
         body.lora_strengths = {...body.lora_strengths, [swapLora.file]: 1.0};
         if (body.lora_id === swapLora.id) body.lora_strength = 1.0;
-        if (characterLockOn && characterLockLabel) {
+        if (characterLockOn && characterLockLabel && !multiSwap) {
           body.face_lock = characterLockLabel;
           body.prompt_rewriter_enabled = false;
         }
@@ -12087,7 +12133,10 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
         body: JSON.stringify(body),
       });
       const data = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(errDetail(data));
+      if (!r.ok) {
+        const detail = errDetail(data);
+        throw new Error(detail === tt("err.requestFailed") ? `${detail} (${r.status})` : detail);
+      }
       state.pendingMotionLongId = data.motion_long_id || null;
       if (!isFaceSwap && data.prompt && (data.prompt_rewritten || !!$("prompt-rewriter-enabled")?.checked)) {
         $("prompt").value = data.prompt;
@@ -12280,6 +12329,163 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
     updateLoraHint();
   }
 
+  function motionCharacterName(index) {
+    return tf("v2v.characterName", { n: String(index + 1) });
+  }
+
+  function motionCharacterByRef(refName) {
+    const index = (state.v2vImages || []).findIndex((item) => item.name === refName);
+    return index >= 0 ? motionCharacterName(index) : "";
+  }
+
+  function motionLockOn() {
+    if (state.v2vKind === "swap") return !!$("v2v-character-lock")?.checked;
+    return !!$("v2v-face-swap")?.checked && !!$("v2v-face-lock")?.checked;
+  }
+
+  function motionLockScan() {
+    return state.v2vKind === "swap" ? (state.characterScan || []) : (state.faceScan || []);
+  }
+
+  function pruneSwapAssign() {
+    const names = new Set((state.v2vImages || []).map((item) => item.name));
+    const next = {};
+    Object.entries(state.swapAssign || {}).forEach(([faceId, refName]) => {
+      if (names.has(refName)) next[faceId] = refName;
+    });
+    state.swapAssign = next;
+  }
+
+  function assignedSwapBindings() {
+    if (!motionLockOn()) return [];
+    pruneSwapAssign();
+    const out = [];
+    motionLockScan().forEach((face) => {
+      const refName = state.swapAssign?.[face.id];
+      if (!refName || !face?.id || !face?.label) return;
+      out.push({ target_id: face.id, target_label: face.label, ref_name: refName });
+    });
+    return out;
+  }
+
+  function syncLocksFromAssign() {
+    const assignedIds = new Set(Object.keys(state.swapAssign || {}));
+    if (!assignedIds.size) return;
+    if (state.v2vKind === "swap") {
+      state.characterLocks = (state.characterScan || []).filter((face) => assignedIds.has(face.id));
+      state.characterLock = state.characterLocks.length === 1 ? state.characterLocks[0] : null;
+    } else {
+      state.faceLocks = (state.faceScan || []).filter((face) => assignedIds.has(face.id));
+      state.faceLock = state.faceLocks.length === 1 ? state.faceLocks[0] : null;
+    }
+  }
+
+  function assignFaceCharacter(face, refName) {
+    state.swapAssign = state.swapAssign || {};
+    if (refName) {
+      Object.keys(state.swapAssign).forEach((faceId) => {
+        if (state.swapAssign[faceId] === refName) delete state.swapAssign[faceId];
+      });
+      state.swapAssign[face.id] = refName;
+    } else {
+      delete state.swapAssign[face.id];
+    }
+    syncLocksFromAssign();
+    refreshMotionCharacterMap();
+  }
+
+  function lockMapNote(kind) {
+    const assigned = assignedSwapBindings();
+    if (!assigned.length) return "";
+    return assigned.map((item) => {
+      const face = motionLockScan().find((row) => row.id === item.target_id);
+      return `${motionCharacterByRef(item.ref_name)} → ${faceLockCaption(face || { label: item.target_label })}`;
+    }).join(" · ");
+  }
+
+  function paintLockFaces(row, faces, note, kind) {
+    if (!row) return;
+    row.replaceChildren();
+    pruneSwapAssign();
+    const selected = new Set(((kind === "swap" ? state.characterLocks : state.faceLocks) || []).map((face) => face.id));
+    faces.forEach((face) => {
+      const card = document.createElement("div");
+      card.className = "face-lock-card";
+      const boundName = motionCharacterByRef(state.swapAssign?.[face.id] || "");
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "face-lock-pick" + (boundName || selected.has(face.id) ? " on" : "");
+      const image = document.createElement("img");
+      image.alt = faceLockCaption(face);
+      image.src = face.url || "";
+      const caption = document.createElement("span");
+      caption.textContent = faceLockCaption(face);
+      button.append(image, caption);
+      button.addEventListener("click", () => {
+        if ((state.v2vImages || []).length === 1) {
+          assignFaceCharacter(face, state.swapAssign?.[face.id] === state.v2vImages[0].name ? "" : state.v2vImages[0].name);
+          return;
+        }
+        if ((state.v2vImages || []).length > 1) {
+          card.querySelector(".face-lock-assign")?.focus();
+          return;
+        }
+        const list = kind === "swap" ? (state.characterLocks || []) : (state.faceLocks || []);
+        const next = toggleLockedFace(list, face, note);
+        if (kind === "swap") {
+          state.characterLocks = next;
+          state.characterLock = next.length === 1 ? next[0] : null;
+        } else {
+          state.faceLocks = next;
+          state.faceLock = next.length === 1 ? next[0] : null;
+        }
+        paintLockFaces(row, faces, note, kind);
+        if (!next.length && note) note.textContent = tt(kind === "swap" ? "v2v.characterLockPick" : "v2v.faceLockPick");
+        syncSwapImageUi();
+      });
+      const select = document.createElement("select");
+      select.className = "face-lock-assign";
+      select.dataset.faceId = face.id;
+      select.setAttribute("aria-label", tf("v2v.assignFace", { face: faceLockCaption(face) }));
+      const empty = document.createElement("option");
+      empty.value = "";
+      empty.textContent = tt("v2v.assignNone");
+      select.appendChild(empty);
+      (state.v2vImages || []).forEach((item, index) => {
+        const option = document.createElement("option");
+        option.value = item.name;
+        option.textContent = motionCharacterName(index);
+        if (state.swapAssign?.[face.id] === item.name) option.selected = true;
+        select.appendChild(option);
+      });
+      select.disabled = !(state.v2vImages || []).length;
+      select.addEventListener("change", () => assignFaceCharacter(face, select.value));
+      const bound = document.createElement("strong");
+      bound.className = "face-lock-bound";
+      bound.textContent = boundName;
+      card.append(button, select, bound);
+      row.appendChild(card);
+    });
+    if (note) {
+      const mapped = lockMapNote(kind);
+      if (mapped) note.textContent = mapped;
+    }
+  }
+
+  function refreshMotionCharacterMap() {
+    pruneSwapAssign();
+    syncLocksFromAssign();
+    const faceRow = $("v2v-face-lock-faces");
+    const characterRow = $("v2v-character-lock-faces");
+    if (state.v2vKind !== "swap" && $("v2v-face-lock")?.checked && (state.faceScan || []).length) {
+      paintLockFaces(faceRow, state.faceScan, $("v2v-face-lock-note"), "face");
+    }
+    if (state.v2vKind === "swap" && $("v2v-character-lock")?.checked && (state.characterScan || []).length) {
+      paintLockFaces(characterRow, state.characterScan, $("v2v-character-lock-note"), "swap");
+    }
+    syncSwapImageUi();
+  }
+
   function currentSwapBindings() {
     const swap = state.v2vKind === "swap";
     const lockOn = swap
@@ -12325,7 +12531,7 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
   }
 
   function syncSwapImageUi() {
-    const multi = currentSwapBindings().length >= 2;
+    const multi = currentSwapBindings().length >= 2 && !(state.v2vImages || []).length;
     $("v2v-shared-images")?.classList.toggle("hidden", multi);
     $("v2v-image-thumbs")?.classList.toggle("hidden", multi);
     const box = $("v2v-swap-slots");
@@ -12368,6 +12574,11 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
   async function uploadSwapSlot(faceId, fileList) {
     const file = Array.from(fileList || [])[0];
     if (!file) return;
+    const filled = Object.values(state.swapSlots || {}).filter((item) => item?.name).length;
+    if (state.v2vBackground.length && !state.swapSlots?.[faceId]?.name && filled >= 8) {
+      tToast("toast.v2vBackgroundLimit");
+      return;
+    }
     const fd = new FormData();
     fd.append("file", file);
     toast(tf("toast.uploading", { name: file.name }));
@@ -12385,12 +12596,30 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
   function toggleLockedFace(list, face, note) {
     const index = list.findIndex((item) => item.id === face.id);
     if (index >= 0) list.splice(index, 1);
-    else if (list.length >= 9) {
-      tToast("toast.imageMax", { n: "9" });
+    else if (list.length >= (state.v2vBackground.length ? 8 : 9)) {
+      tToast(state.v2vBackground.length ? "toast.v2vBackgroundLimit" : "toast.imageMax", { n: "9" });
       return list;
     } else list.push(face);
     if (note && list.length) note.textContent = list.map((item) => faceLockCaption(item)).join(", ");
     return list;
+  }
+
+  function motionFaceSwapPrompt(multiSwap, bindings) {
+    const base = multiSwap ? multiFaceSwapPrompt(bindings) : V2V_FACE_SWAP_PROMPT;
+    if (!state.v2vBackground.length) return base;
+    return base
+      .replace(
+        "Keep the framing, camera motion, lighting, people, animals, objects and scenery as they appear in each source frame. ",
+        "Keep the framing, camera motion, lighting, people, animals and objects. Replace the scenery with the uploaded background image. "
+      )
+      .replace(
+        "with the selected face as the sole edited region.",
+        "with the selected face and the background as the edited regions."
+      )
+      .replace(
+        "All composition, appearance outside the listed faces and motion come from <Video 1>. ",
+        "All composition, appearance outside the listed faces and the background, and motion come from <Video 1>. "
+      );
   }
 
   const V2V_FACE_SWAP_PROMPT = "Edit <Video 1> on its original timeline. Change only the selected person's facial identity to the face in <Picture 1>. "
@@ -13025,8 +13254,25 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
     return downloadCatalogLora(spec, false);
   }
 
+  async function ensureMotionModels() {
+    const response = await fetch("/api/models/downloads");
+    if (!response.ok) return;
+    const downloads = await response.json();
+    const missing = ["shared", "ref2va"].filter((id) =>
+      (downloads.items || []).some((item) => item.id === id && !item.installed));
+    if (!missing.length) return;
+    const queued = await fetch("/api/models/downloads/install", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ids: missing }),
+    });
+    if (!queued.ok) throw new Error(tt("settings.h3Fail"));
+    window.dispatchEvent(new Event("h3-model-files-changed"));
+  }
+
   function prefetchMotionLoras() {
     if (state.studioWorkspace !== "motion" && state.produceMode !== "v2v") return;
+    void ensureMotionModels().catch((error) => toast(String(error.message || error)));
     const jobs = [];
     if (state.v2vKind === "swap") {
       const swapId = $("v2v-swap-model")?.value === "character-swap-v15" ? "character-swap-v15" : "character-swap";
@@ -13382,6 +13628,7 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
           clip_duration: bible.clipSeconds,
           purpose: bible.genre,
           visual_style: bible.visualStyle,
+          ui_lang: uiLang(),
         }),
       });
       const data = await r.json().catch(() => ({}));
@@ -13433,6 +13680,19 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
     if (f) void uploadCinemaVoiceClip(f);
     e.target.value = "";
   });
+  $("cinema-character-voice-ready")?.addEventListener("change", async (e) => {
+    const clipId = e.target.value;
+    if (!clipId) return;
+    try {
+      const response = await fetch(`/api/voice/library/${encodeURIComponent(clipId)}/audio`);
+      if (!response.ok) throw new Error("Saved voice is missing");
+      const blob = await response.blob();
+      const name = e.target.selectedOptions[0]?.textContent || clipId;
+      await uploadCinemaVoiceClip(new File([blob], `${name}.wav`, { type: "audio/wav" }));
+    } catch (err) {
+      toast(String(err.message || err));
+    }
+  });
   document.querySelectorAll("#aspect-chips .chip").forEach((btn) => {
     btn.addEventListener("click", () => setAspect(btn.dataset.aspect));
   });
@@ -13479,6 +13739,7 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
     $("v2v-face-lock-box")?.classList.toggle("hidden", swap || !$("v2v-face-swap")?.checked);
     $("v2v-character-lock-box")?.classList.toggle("hidden", !swap);
     $("v2v-swap-model-field")?.classList.toggle("hidden", !swap);
+    state.swapAssign = {};
     void scanFaceLock();
     void scanCharacterLock();
     syncSwapImageUi();
@@ -13507,6 +13768,8 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
     if (!faceOn || !$("v2v-face-lock")?.checked) {
       state.faceLock = null;
       state.faceLocks = [];
+      state.faceScan = [];
+      state.swapAssign = {};
       row?.replaceChildren();
       if (note) note.textContent = tt("v2v.faceLockHint");
       syncSwapImageUi();
@@ -13516,6 +13779,7 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
     if (!video) {
       state.faceLock = null;
       state.faceLocks = [];
+      state.faceScan = [];
       row?.replaceChildren();
       if (note) note.textContent = tt("v2v.faceLockNeedVideo");
       syncSwapImageUi();
@@ -13535,6 +13799,7 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
       if (response.status === 404) {
         state.faceLock = null;
         state.faceLocks = [];
+        state.faceScan = [];
         if (note) note.textContent = tt("v2v.faceLockWait");
         syncSwapImageUi();
         return;
@@ -13544,11 +13809,13 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
       if (token !== faceLockToken) return;
       state.faceLock = null;
       state.faceLocks = [];
+      state.faceScan = [];
       if (note) note.textContent = String(error.message || error);
       syncSwapImageUi();
       return;
     }
     const faces = Array.isArray(data.faces) ? data.faces : [];
+    state.faceScan = faces;
     if (!faces.length) {
       state.faceLock = null;
       state.faceLocks = [];
@@ -13561,27 +13828,8 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
     state.faceLock = state.faceLocks.length === 1 ? state.faceLocks[0] : null;
     if (note) note.textContent = state.faceLocks.length
       ? state.faceLocks.map((face) => faceLockCaption(face)).join(", ")
-      : tt("v2v.faceLockPick");
-    faces.forEach((face) => {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = "face-lock-pick" + (keptIds.has(face.id) ? " on" : "");
-      const image = document.createElement("img");
-      image.alt = faceLockCaption(face);
-      image.src = face.url;
-      const caption = document.createElement("span");
-      caption.textContent = faceLockCaption(face);
-      button.append(image, caption);
-      button.addEventListener("click", () => {
-        state.faceLocks = toggleLockedFace(state.faceLocks || [], face, note);
-        state.faceLock = state.faceLocks.length === 1 ? state.faceLocks[0] : null;
-        const on = new Set(state.faceLocks.map((item) => item.id));
-        row.querySelectorAll(".face-lock-pick").forEach((item, index) => item.classList.toggle("on", on.has(faces[index].id)));
-        if (!state.faceLocks.length && note) note.textContent = tt("v2v.faceLockPick");
-        syncSwapImageUi();
-      });
-      row?.appendChild(button);
-    });
+      : tt(state.v2vImages.length ? "v2v.assignNeed" : "v2v.faceLockPick");
+    paintLockFaces(row, faces, note, "face");
     syncSwapImageUi();
   }
   let characterLockToken = 0;
@@ -13595,6 +13843,8 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
     if (!swap || !$("v2v-character-lock")?.checked) {
       state.characterLock = null;
       state.characterLocks = [];
+      state.characterScan = [];
+      state.swapAssign = {};
       row?.replaceChildren();
       if (note) note.textContent = tt("v2v.characterLockHint");
       syncSwapImageUi();
@@ -13604,6 +13854,7 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
     if (!video) {
       state.characterLock = null;
       state.characterLocks = [];
+      state.characterScan = [];
       row?.replaceChildren();
       if (note) note.textContent = tt("v2v.characterLockNeedVideo");
       syncSwapImageUi();
@@ -13623,6 +13874,7 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
       if (response.status === 404) {
         state.characterLock = null;
         state.characterLocks = [];
+        state.characterScan = [];
         if (note) note.textContent = tt("v2v.characterLockWait");
         syncSwapImageUi();
         return;
@@ -13632,11 +13884,13 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
       if (token !== characterLockToken) return;
       state.characterLock = null;
       state.characterLocks = [];
+      state.characterScan = [];
       if (note) note.textContent = String(error.message || error);
       syncSwapImageUi();
       return;
     }
     const faces = Array.isArray(data.faces) ? data.faces : [];
+    state.characterScan = faces;
     if (!faces.length) {
       state.characterLock = null;
       state.characterLocks = [];
@@ -13649,29 +13903,14 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
     state.characterLock = state.characterLocks.length === 1 ? state.characterLocks[0] : null;
     if (note) note.textContent = state.characterLocks.length
       ? state.characterLocks.map((face) => faceLockCaption(face)).join(", ")
-      : tt("v2v.characterLockPick");
-    faces.forEach((face) => {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = "face-lock-pick" + (keptIds.has(face.id) ? " on" : "");
-      const image = document.createElement("img");
-      image.alt = faceLockCaption(face);
-      image.src = face.url;
-      const caption = document.createElement("span");
-      caption.textContent = faceLockCaption(face);
-      button.append(image, caption);
-      button.addEventListener("click", () => {
-        state.characterLocks = toggleLockedFace(state.characterLocks || [], face, note);
-        state.characterLock = state.characterLocks.length === 1 ? state.characterLocks[0] : null;
-        const on = new Set(state.characterLocks.map((item) => item.id));
-        row.querySelectorAll(".face-lock-pick").forEach((item, index) => item.classList.toggle("on", on.has(faces[index].id)));
-        if (!state.characterLocks.length && note) note.textContent = tt("v2v.characterLockPick");
-        syncSwapImageUi();
-      });
-      row?.appendChild(button);
-    });
+      : tt(state.v2vImages.length ? "v2v.assignNeed" : "v2v.characterLockPick");
+    paintLockFaces(row, faces, note, "swap");
     syncSwapImageUi();
   }
+  document.addEventListener("h3-lang", () => {
+    refreshMotionCharacterMap();
+    renderNamedThumbs(state.v2vBackground, "v2v-background-thumbs", () => tt("v2v.backgroundName"));
+  });
   $("v2v-face-swap")?.addEventListener("change", () => { void scanFaceLock(); syncSwapImageUi(); prefetchMotionLoras(); syncMotionSwapSourceLockUi(); });
   $("v2v-face-lock")?.addEventListener("change", () => { void scanFaceLock(); syncSwapImageUi(); });
   $("v2v-character-lock")?.addEventListener("change", () => { void scanCharacterLock(); syncSwapImageUi(); });
@@ -13689,8 +13928,32 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
       e.target.files,
       state.v2vImages,
       "v2v-image-thumbs",
-      9,
-      (i) => `Picture ${i + 1}`
+      state.v2vBackground.length ? 8 : 9,
+      (i) => motionCharacterName(i)
+    ).then(() => refreshMotionCharacterMap());
+    e.target.value = "";
+  });
+  $("v2v-background-file")?.addEventListener("change", (e) => {
+    syncFilePickName(e.target);
+    const placed = Math.max(
+      state.v2vImages.length,
+      Object.values(state.swapSlots || {}).filter((item) => item?.name).length
+    );
+    if (placed >= 9) {
+      tToast("toast.v2vBackgroundLimit");
+      e.target.value = "";
+      return;
+    }
+    if (state.v2vBackground.length) {
+      state.v2vBackground.splice(0, state.v2vBackground.length);
+      renderNamedThumbs(state.v2vBackground, "v2v-background-thumbs", () => tt("v2v.backgroundName"));
+    }
+    void uploadImageToList(
+      e.target.files,
+      state.v2vBackground,
+      "v2v-background-thumbs",
+      1,
+      () => tt("v2v.backgroundName")
     );
     e.target.value = "";
   });
@@ -15661,7 +15924,7 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
       const id = profile.lowMemory ? "fl2va-int4" : "fl2va";
       const filename = profile.lowMemory ? "minimax_h3_fl2va_pruned_int4_convrot.safetensors"
         : "minimax_h3_fl2va_pruned_int8_convrot.safetensors";
-      const ids = ["shared", id];
+      const ids = ["shared", id, "ref2va"];
       if (!ids.every(key => downloads.items.some(item => item.id === key))) {
         throw Error(tt("settings.hardwareCatalogMissing"));
       }

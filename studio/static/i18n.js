@@ -632,7 +632,7 @@
       "toast.v2vSwapLora": "Character Swap LoRA indirilemedi. Bağlantıyı kontrol edip tekrar dene.",
       "v2v.audio": "Videonun orijinal sesini koru",
       "v2v.characterLock": "Karakter kilidi",
-      "v2v.characterLockHint": "Açıkken video taranır. Değiştirilecek karakterleri seç; yalnızca seçilenler değişir.",
+      "v2v.characterLockHint": "Açıkken video taranır. Yüklediğin karakteri ilgili yüze bağla; bağlantı o yüzün altında yazar.",
       "v2v.characterLockNeedVideo": "Önce kaynak videoyu ekle.",
       "v2v.characterLockScanning": "Karakterler taranıyor…",
       "v2v.characterLockNone": "Videoda karakter bulunamadı. Kilidi kapatıp prompt ile hedefi yazabilirsin.",
@@ -641,7 +641,7 @@
       "v2v.characterSlotNeed": "Her seçilen karakter için bir tam boy görsel ekle.",
       "v2v.characterLockWait": "Karakter taraması sunucu yenilenince çalışır. Şimdilik hedefi prompta yaz.",
       "v2v.faceLock": "Yüz kilidi",
-      "v2v.faceLockHint": "Açıkken video taranır. Yalnızca yüzü görünen kişiler listelenir. Değiştirilecek yüzleri seç; kilit o kişide kalır, arkası dönükken yüz çizilmez.",
+      "v2v.faceLockHint": "Açıkken video taranır. Yüklediğin karakteri ilgili yüze bağla; seçilen karakter o yüzün altında yazar.",
       "v2v.faceLockNeedVideo": "Önce hareket videosunu ekle.",
       "v2v.faceLockScanning": "Yüzler taranıyor…",
       "v2v.faceLockNone": "Videoda görünür yüz bulunamadı. Arkası dönük kişiler kilitlenmez. Kilidi kapatıp prompt ile hedefi yazabilirsin.",
@@ -649,6 +649,14 @@
       "v2v.faceSlotHint": "Bu yüze bir portre ekle.",
       "v2v.faceSlotNeed": "Her seçilen yüz için bir portre ekle.",
       "v2v.faceLockWait": "Yüz taraması sunucu yenilenince çalışır. Şimdilik hedefi prompta yaz.",
+      "v2v.characterName": "Karakter {n}",
+      "v2v.assignNone": "Değişmesin",
+      "v2v.assignNeed": "Her değiştirilecek yüz için bir karakter seç.",
+      "v2v.assignFace": "{face} için karakter",
+      "v2v.background": "Arka plan görseli ekle",
+      "v2v.backgroundHint": "Video hareketi ve kamera kalır; arka plan bu görsele göre şekillenir.",
+      "v2v.backgroundName": "Arka plan",
+      "toast.v2vBackgroundLimit": "Arka plan görseli için karakter görsellerinden birini kaldır.",
       "v2v.face.left": "Soldaki kişi",
       "v2v.face.center": "Ortadaki kişi",
       "v2v.face.right": "Sağdaki kişi",
@@ -2995,7 +3003,7 @@
       "toast.v2vSwapLora": "The Character Swap LoRA could not be downloaded. Check the connection and try again.",
       "v2v.audio": "Keep the original video audio",
       "v2v.characterLock": "Character lock",
-      "v2v.characterLockHint": "When on, the video is scanned. Pick the characters to change; only the selected characters change.",
+      "v2v.characterLockHint": "When on, the video is scanned. Assign each uploaded character to a face; the character name is written under that face.",
       "v2v.characterLockNeedVideo": "Add the source video first.",
       "v2v.characterLockScanning": "Scanning characters…",
       "v2v.characterLockNone": "No character found in the video. Turn the lock off and name the target in the prompt.",
@@ -3004,7 +3012,7 @@
       "v2v.characterSlotNeed": "Add a full-body image for each selected character.",
       "v2v.characterLockWait": "Character scan starts after the server restarts. Name the target in the prompt until then.",
       "v2v.faceLock": "Face lock",
-      "v2v.faceLockHint": "When on, the video is scanned. Only people with a visible face are listed. Pick the faces to change; the lock stays on that person and does not draw a face while they face away.",
+      "v2v.faceLockHint": "When on, the video is scanned. Assign each uploaded character to a face; the chosen character is written under that face.",
       "v2v.faceLockNeedVideo": "Add the motion video first.",
       "v2v.faceLockScanning": "Scanning faces…",
       "v2v.faceLockNone": "No visible face found in the video. People facing away are not locked. Turn the lock off and name the target in the prompt.",
@@ -3012,6 +3020,14 @@
       "v2v.faceSlotHint": "Add a portrait for this face.",
       "v2v.faceSlotNeed": "Add a portrait for each selected face.",
       "v2v.faceLockWait": "Face scan starts after the server restarts. Name the target in the prompt until then.",
+      "v2v.characterName": "Character {n}",
+      "v2v.assignNone": "Leave unchanged",
+      "v2v.assignNeed": "Choose a character for each face to change.",
+      "v2v.assignFace": "Character for {face}",
+      "v2v.background": "Add a background image",
+      "v2v.backgroundHint": "The video keeps its motion and camera; the background follows this image.",
+      "v2v.backgroundName": "Background",
+      "toast.v2vBackgroundLimit": "Remove one character image to leave room for the background image.",
       "v2v.face.left": "Person on the left",
       "v2v.face.center": "Person in the center",
       "v2v.face.right": "Person on the right",
@@ -5060,7 +5076,7 @@
 
   // fr/es/de/pl live in /static/i18n/<lang>.json and load on demand; missing keys fall back to English.
   const LANGS = ["en", "tr", "fr", "es", "de", "pl"];
-  const PACK_VERSION = "25";
+  const PACK_VERSION = "27";
 
   function pickLang(value) {
     const s = String(value || "").toLowerCase();

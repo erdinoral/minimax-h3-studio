@@ -2,7 +2,14 @@ import unittest
 
 import numpy as np
 
-from lib.face_crop import _face_signature, _identity_score, assign_places, merge_same_person
+from lib.face_crop import (
+    _appearance_close,
+    _face_signature,
+    _identity_score,
+    assign_places,
+    face_is_visible,
+    merge_same_person,
+)
 
 
 class FaceLockPlacesTest(unittest.TestCase):
@@ -61,6 +68,46 @@ class FaceIdentityTest(unittest.TestCase):
         right = {**_face_signature(_portrait(dark, skin, shift=8)), "frame": 3, "nx": 0.75, "ny": 0.4, "area": 100}
         merged = merge_same_person([{"hits": [left]}, {"hits": [right]}])
         self.assertEqual(len(merged), 2)
+
+    def test_similar_faces_with_different_skin_stay_separate(self):
+        shared = _face_signature(_portrait((18, 18, 18), (70, 110, 170)))
+        first = {**shared, "skin": np.array([14.0, 148.0, 120.0], np.float32), "frame": 1, "nx": 0.24, "ny": 0.4, "area": 180}
+        second = {**shared, "skin": np.array([78.0, 110.0, 100.0], np.float32), "frame": 8, "nx": 0.42, "ny": 0.4, "area": 190}
+        self.assertFalse(_appearance_close(first, second))
+        merged = merge_same_person([{"hits": [first]}, {"hits": [second]}])
+        self.assertEqual(len(merged), 2)
+
+
+def _yunet(box, landmarks, score=0.9):
+    x, y, w, h = box
+    flat = [x, y, w, h]
+    for point in landmarks:
+        flat.extend(point)
+    flat.append(score)
+    return flat
+
+
+class FaceVisibilityTest(unittest.TestCase):
+    def test_frontal_landmarks_count_as_a_visible_face(self):
+        face = _yunet(
+            (10, 10, 80, 100),
+            [(30, 40), (70, 40), (50, 60), (34, 84), (66, 84)],
+        )
+        self.assertTrue(face_is_visible(face))
+
+    def test_collapsed_landmarks_are_not_a_visible_face(self):
+        face = _yunet(
+            (10, 10, 80, 100),
+            [(48, 50), (52, 51), (50, 52), (49, 53), (51, 53)],
+        )
+        self.assertFalse(face_is_visible(face))
+
+    def test_eyes_below_the_mouth_are_not_a_visible_face(self):
+        face = _yunet(
+            (10, 10, 80, 100),
+            [(30, 84), (70, 84), (50, 70), (34, 40), (66, 40)],
+        )
+        self.assertFalse(face_is_visible(face))
 
 
 if __name__ == "__main__":

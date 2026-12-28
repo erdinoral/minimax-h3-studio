@@ -10,6 +10,8 @@ test('scene header orders disable, duplicate, reproduce, delete', () => {
     cinemaShotCalls: () => [], cinemaShotJobMeta: () => ({cls: '', label: ''}),
     cinemaJobForShot: () => ({id: 'old', status: 'done'}),
     cinemaShotStructured: () => ({}), cinemaShotSummary: () => 'scene',
+    cinemaSelectedShotId: '', cinemaShotSeconds: () => 5,
+    cinemaShotClock: () => '00:00', cinemaShotRange: () => ({ start: 0, end: 5 }),
     htmlEsc: s => s, tt: s => s, tf: s => s,
   };
   vm.createContext(context); vm.runInContext(app.slice(start, end), context);

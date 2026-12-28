@@ -10,7 +10,9 @@ Recent ready URLs were Studio `http://127.0.0.1:42003` and ComfyUI `http://127.0
 
 ## Presets and limits
 
-When the user says Taslak, use the actual complete draft preset, including its speed LoRA. Current drafts use six steps, Pika H3 Flex at 1.0 with the `lcm` sampler, and roughly 480p, with dimensions depending on source aspect. Read the current preset implementation/catalog rather than reducing only the step count. Confirm effective Spectrum/Sparse/Sage settings; configured is not the same as runtime verified.
+Fresh installs and Hardware setup Apply keep the working MiniMax stack: default INT8 FL2VA/Ref2VA, NVFP4 encoder, FP16 video VAE, FP32 audio VAE, Spectrum/Sparse/Sage on, Low VRAM off, Scene 736p / 20 steps. Do not switch a new machine to INT4 or auto INT8 VAE.
+
+When the user says Taslak, use the actual complete draft preset, including its speed LoRA. Current drafts use six steps, Pika H3 Flex at 1.0 with the `lcm` sampler, and roughly 480p, with dimensions depending on source aspect. Scene draft selects Pika Flex FL2VA; Motion draft selects Pika Flex Ref2VA. Orta is 736p, 12 steps, `res_multistep`, and no speed LoRA for Scene generation. Motion Character Swap and Face Swap keep Pika Flex Ref2VA at 6 steps / `lcm` on every quality chip so the source shot stays locked; Orta still raises those jobs to 736p. Read the current preset implementation/catalog rather than reducing only the step count. Confirm effective Spectrum/Sparse/Sage settings; configured is not the same as runtime verified.
 
 For quality video, use the requested quality profile and remove the draft speed adapter when that profile requires it. Content/style adapters are independent choices. Do not claim that every use above eight steps necessarily pixelates: a distilled adapter is tuned for a sampling recipe, and changing steps, scheduler or stacking adapters can change quality. Diagnose with controlled tests, not a universal step rule.
 

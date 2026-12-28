@@ -5,13 +5,19 @@ description: Plan and operate MiniMax H3 Studio productions with Director, H3 Im
 
 # H3 Studio Production
 
+For cinematic coverage vary height, scale and viewpoint between shots. Avoid repeated frontal or static framing. Motivate each move, hold and cut by a clue, action or reaction. For three distinct setups in ONE Director generation use three t2v rows in one chapter, explicit motivated cuts on rows 2 and 3, matching axis and action. Verify continuum_grouping=chapter and capacity >=3 at submission. Do not impose cuts on a requested uninterrupted take or use continue to fake a cut.
+
+Mandatory causality check. Establish why the character is here and what changes now. Tie every movement, sound and reaction to a perceptible cue, prior action or established world rule. Show trigger, action, physical consequence and response in timed beats across cuts and Continuum. Motivate camera moves by what they reveal. A hidden cause needs a clue and payoff. Trace the chain backwards before delivery and remove or repair unsupported actions.
+
 Turn a video brief into a reviewable production plan and, when requested, execute it through an existing H3 Studio installation. Prompt drafting also works without a running installation. This skill does not include model weights or install H3 Studio.
 
 ## Choose the operation
 
 - Before film/storyboard/shot-list planning, read the decision workflow and final checklist in [Cinematography](references/cinematography.md), then only the relevant technique sections. It covers framing, lenses, movement, coverage, lighting, editing and their AI translation.
-- Before a camera angle, more than one setup, or a shot list, read [shot coverage](references/shot-coverage.md). Use the same five lines in a normal prompt and, when Continuum is on, in each section.
+- For every film, including single takes, apply the mandatory [second-by-second timeline](references/shot-coverage.md) to planning and prompts. Verify every second against the total duration.
+- For film scenes, read [film direction](references/film-direction.md) for reference roles, performance, reveal timing, physical consequences and continuous vs cut staging.
 - For a cinematic short, an advertisement, or a product demonstration, read [ad direction](references/ad-direction.md) before the shot list. The in-app Director already carries the short form of those rules in `studio/prompts/director_system.md`.
+- Before a camera angle, more than one setup, or a shot list, read [shot coverage](references/shot-coverage.md). Use the same five lines in a normal prompt and, when Continuum is on, in each section.
 
 - Start with [Studio workspace routing](references/workspaces.md) when choosing Scene, Director, Motion, H3 Image, Music Video or Sprites.
 - For this installation's preferences and common failures, read [local production decisions](references/local-profile.md). These are project conventions, not universal model requirements.

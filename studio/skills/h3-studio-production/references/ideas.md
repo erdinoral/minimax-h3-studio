@@ -4,6 +4,8 @@ Snapshot: 2026-11-23. The living product backlog is the repository's `ROADMAP.md
 
 ## High priority in the current roadmap
 
+The in-app roadmap marks these high-priority cards complete:
+
 1. Continuum reliability: all section prompts, correct take boundaries, selected parent, expected final duration, recovery from confirmed sections, face/framing/audio continuity.
 2. Director/storyboard: starting frames side by side, approved-shot production, selectable takes, pose/motion/costume references and shared camera techniques.
 3. Motion target selection: choose the intended face/object, preview tracking and reselect after cuts. Mask/depth experiments need evaluation before application integration.

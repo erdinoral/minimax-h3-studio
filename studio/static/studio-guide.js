@@ -47,10 +47,157 @@
       'CUDA OOM/VRAM hatasında süreyi veya çözünürlüğü düşür ve GPU kullanan diğer üretimleri kapat. Adımları azaltmak bellek sorununu her zaman çözmez. Yüz/ortam değişiyorsa referansı, Yeni/Devam türünü ve gerçek kaynak bağlantısını kontrol et. Kamera hareket ediyorsa prompttaki hareket ve kadraj talimatlarını sadeleştir. Konuşma sığmıyorsa cümleyi kısalt veya süreyi artır. Kuyruğu başlatmadan önce: doğru motor, süre, çözünürlük, referans, her sahnenin türü, konuşma dili, kaynak klip ve kaydetme durumu. Uzun üretimlerde bilgisayarı açık ve uyku dışında tut. Otomatik çözünürlük düşüşü veya yeniden deneme her kuyrukta varsayılan bir özellik değildir.',
       'For CUDA OOM/VRAM errors, reduce duration or resolution and close other GPU generation workloads. Fewer steps do not always solve memory errors. If identity or setting changes, check references, New/Continue type and the actual source link. For unwanted camera motion, simplify movement and framing instructions. If speech does not fit, shorten it or increase duration. Before queuing, check engine, duration, resolution, references, each scene’s type, speech language, source clip and save status. Keep the computer running and awake for long production. Automatic resolution reduction or retry is not a default feature of every queue.']
   ];
-  window.h3StudioGuideHTML = turkish => {
-    const title = turkish ? 'H3 Studio • Sahne ve Direktör rehberi' : 'H3 Studio • Scene and Director guide';
-    return `<header class="studio-guide-header"><h2>${title}</h2><button type="button" class="btn-secondary" data-guide-close>${turkish ? 'Kapat' : 'Close'}</button></header>
-      <nav class="studio-guide-nav" aria-label="${turkish ? 'Rehber bölümleri' : 'Guide sections'}">${sections.map(s => `<a href="#guide-${s[0]}">${s[turkish ? 1 : 2]}</a>`).join('')}</nav>
-      ${sections.map(s => `<section id="guide-${s[0]}" class="studio-guide-section"><h3>${s[turkish ? 1 : 2]}</h3><p>${s[turkish ? 3 : 4]}</p></section>`).join('')}`;
+
+  const fold = (s) => String(s || "")
+    .toLocaleLowerCase("tr")
+    .normalize("NFD")
+    .replace(/\p{M}/gu, "");
+
+  window.h3StudioGuideSections = sections;
+
+  window.h3StudioGuideHTML = (turkish) => {
+    const title = turkish ? "H3 Studio • Sahne ve Direktör rehberi" : "H3 Studio • Scene and Director guide";
+    const searchPh = turkish ? "Konu ara… (ör. Continuum, ses, LoRA)" : "Search topics… (e.g. Continuum, audio, LoRA)";
+    const close = turkish ? "Kapat" : "Close";
+    const navLabel = turkish ? "Rehber bölümleri" : "Guide sections";
+    const empty = turkish ? "Eşleşen konu yok" : "No matching topics";
+    return `<header class="studio-guide-header">
+        <div class="studio-guide-heading">
+          <h2>${title}</h2>
+          <label class="studio-guide-search">
+            <span class="visually-hidden">${turkish ? "Ara" : "Search"}</span>
+            <input type="search" id="studio-guide-search" placeholder="${searchPh}" autocomplete="off" enterkeyhint="search" />
+          </label>
+          <p class="muted studio-guide-search-status" id="studio-guide-search-status" hidden></p>
+          <div class="studio-guide-search-hits" id="studio-guide-search-hits" hidden role="listbox" aria-label="${turkish ? "Arama sonuçları" : "Search results"}"></div>
+        </div>
+        <button type="button" class="btn-secondary" data-guide-close>${close}</button>
+      </header>
+      <nav class="studio-guide-nav" aria-label="${navLabel}">${sections.map((s) =>
+        `<a href="#guide-${s[0]}" data-guide-jump="${s[0]}">${s[turkish ? 1 : 2]}</a>`
+      ).join("")}</nav>
+      <p class="muted studio-guide-empty" id="studio-guide-empty" hidden>${empty}</p>
+      ${sections.map((s) =>
+        `<section id="guide-${s[0]}" class="studio-guide-section" data-guide-id="${s[0]}" data-guide-title="${fold(s[1] + " " + s[2])}" data-guide-body="${fold(s[3] + " " + s[4])}"><h3>${s[turkish ? 1 : 2]}</h3><p>${s[turkish ? 3 : 4]}</p></section>`
+      ).join("")}`;
+  };
+
+  /** Wire search + in-dialog anchors after the guide dialog is shown. */
+  window.h3StudioGuideBind = (dialog, turkish) => {
+    if (!dialog) return;
+    const jump = (id) => {
+      const target = dialog.querySelector(`#guide-${CSS.escape(id)}`);
+      if (!target) return;
+      dialog.querySelectorAll(".studio-guide-section.is-guide-target").forEach((el) =>
+        el.classList.remove("is-guide-target")
+      );
+      target.classList.remove("is-guide-hidden");
+      target.classList.add("is-guide-target");
+      target.scrollIntoView({ behavior: "smooth", block: "start" });
+      try {
+        history.replaceState(null, "", `#guide-${id}`);
+      } catch (_) {
+        /* ignore */
+      }
+    };
+
+    dialog.querySelectorAll("[data-guide-jump]").forEach((a) => {
+      a.addEventListener("click", (e) => {
+        e.preventDefault();
+        jump(a.getAttribute("data-guide-jump"));
+      });
+    });
+
+    const input = dialog.querySelector("#studio-guide-search");
+    const hits = dialog.querySelector("#studio-guide-search-hits");
+    const status = dialog.querySelector("#studio-guide-search-status");
+    const empty = dialog.querySelector("#studio-guide-empty");
+    const nav = dialog.querySelector(".studio-guide-nav");
+
+    const applyFilter = () => {
+      const q = fold((input?.value || "").trim());
+      const tokens = q.split(/\s+/).filter(Boolean);
+      let matchCount = 0;
+      const ranked = [];
+
+      sections.forEach((s, index) => {
+        const el = dialog.querySelector(`#guide-${s[0]}`);
+        const navA = dialog.querySelector(`[data-guide-jump="${s[0]}"]`);
+        const hay = fold(`${s[1]} ${s[2]} ${s[3]} ${s[4]}`);
+        const ok = !tokens.length || tokens.every((t) => hay.includes(t));
+        if (el) el.classList.toggle("is-guide-hidden", !ok);
+        if (navA) navA.classList.toggle("is-guide-hidden", !ok);
+        if (ok) {
+          matchCount += 1;
+          if (tokens.length) {
+            const titleHit = tokens.every((t) => fold(`${s[1]} ${s[2]}`).includes(t));
+            ranked.push({ id: s[0], title: s[turkish ? 1 : 2], score: titleHit ? 2 : 1, index });
+          }
+        }
+      });
+
+      if (empty) empty.hidden = matchCount > 0;
+      if (nav) nav.classList.toggle("is-guide-filtered", !!tokens.length);
+
+      if (hits) {
+        hits.replaceChildren();
+        if (!tokens.length) {
+          hits.hidden = true;
+        } else {
+          ranked.sort((a, b) => b.score - a.score || a.index - b.index);
+          ranked.slice(0, 8).forEach((row, i) => {
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = "studio-guide-hit";
+            btn.setAttribute("role", "option");
+            btn.textContent = row.title;
+            btn.addEventListener("click", () => {
+              jump(row.id);
+              if (input) input.focus();
+            });
+            if (i === 0) btn.dataset.first = "1";
+            hits.appendChild(btn);
+          });
+          hits.hidden = ranked.length === 0;
+        }
+      }
+
+      if (status) {
+        if (!tokens.length) {
+          status.hidden = true;
+          status.textContent = "";
+        } else {
+          status.hidden = false;
+          status.textContent = turkish
+            ? `${matchCount} konu`
+            : `${matchCount} topic${matchCount === 1 ? "" : "s"}`;
+        }
+      }
+
+      // Live typing: jump to the best title match when unique enough
+      if (tokens.length && ranked.length === 1) jump(ranked[0].id);
+    };
+
+    input?.addEventListener("input", applyFilter);
+    input?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        const first = hits?.querySelector(".studio-guide-hit");
+        if (first) first.click();
+      } else if (e.key === "Escape" && input.value) {
+        e.stopPropagation();
+        input.value = "";
+        applyFilter();
+      }
+    });
+
+    // Open with hash anchor if present
+    const hash = (location.hash || "").replace(/^#guide-/, "");
+    if (hash && dialog.querySelector(`#guide-${CSS.escape(hash)}`)) {
+      requestAnimationFrame(() => jump(hash));
+    }
+
+    applyFilter();
+    setTimeout(() => input?.focus(), 30);
   };
 })();

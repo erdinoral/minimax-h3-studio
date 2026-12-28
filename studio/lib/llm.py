@@ -1,7 +1,8 @@
 """Multi-provider LLM client for H3 Director.
 
-Providers: ollama | lmstudio | llamacpp | openai | nvidia | gemini | grok | claude
+Providers: embedded | ollama | lmstudio | llamacpp | openai | nvidia | gemini | grok | claude
 API keys live in studio/data/llm_settings.json (gitignored).
+A saved local provider never falls through to a cloud provider.
 """
 from __future__ import annotations
 
@@ -15,6 +16,7 @@ import httpx
 from lib.ollama import OllamaClient, OLLAMA_URL
 
 PROVIDERS = (
+    "embedded",
     "ollama",
     "lmstudio",
     "llamacpp",
@@ -119,6 +121,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "ollama_model": "",
     "lmstudio_model": "",
     "llamacpp_model": "",
+    "embedded_model": "qwen3-4b-q4_k_m",
+    "embedded_device": "gpu",
+    "embedded_wait": False,
     "openai_model": OPENAI_MODELS[0],
     "nvidia_model": NVIDIA_MODELS[0],
     "gemini_model": GEMINI_MODELS[0],
@@ -243,6 +248,9 @@ class LlmRouter:
             "ollama_model": cfg.get("ollama_model") or "",
             "lmstudio_model": cfg.get("lmstudio_model") or "",
             "llamacpp_model": cfg.get("llamacpp_model") or "",
+            "embedded_model": cfg.get("embedded_model") or "qwen3-4b-q4_k_m",
+            "embedded_device": cfg.get("embedded_device") or "gpu",
+            "embedded_wait": bool(cfg.get("embedded_wait")),
             "openai_model": cfg.get("openai_model") or OPENAI_MODELS[0],
             "nvidia_model": cfg.get("nvidia_model") or NVIDIA_MODELS[0],
             "gemini_model": _normalize_gemini_model(cfg.get("gemini_model")),
@@ -287,6 +295,8 @@ class LlmRouter:
             return await self._probe_claude(cfg)
         if provider in LOCAL_COMPAT_PROVIDERS:
             return await self._probe_local_compat(cfg, provider)
+        if provider == "embedded":
+            return await self._probe_embedded(cfg)
         return await self._probe_ollama(cfg)
 
     async def list_models_for(
@@ -325,6 +335,7 @@ class LlmRouter:
             "ollama": (cfg.get("ollama_model") or ""),
             "lmstudio": (cfg.get("lmstudio_model") or ""),
             "llamacpp": (cfg.get("llamacpp_model") or ""),
+            "embedded": (cfg.get("embedded_model") or "qwen3-4b-q4_k_m"),
         }.get(provider, "")
         preferred = str(preferred or "").strip()
 
@@ -370,6 +381,19 @@ class LlmRouter:
                 "preferred": preferred or (models[0] if models else ""),
                 "online": online,
                 "detail": detail,
+            }
+
+        if provider == "embedded":
+            probe = await self._probe_embedded(cfg)
+            models = list(probe.get("models") or [])
+            picked = str(probe.get("default_model") or preferred or "").strip()
+            return {
+                "ok": True,
+                "provider": provider,
+                "models": models,
+                "preferred": picked or (models[0] if models else ""),
+                "online": bool(probe.get("online")),
+                "detail": probe.get("detail") or ("ok" if models else "offline"),
             }
 
         prev_ollama = self.ollama.base_url
@@ -704,6 +728,15 @@ class LlmRouter:
             return (cfg.get("grok_model") or GROK_MODELS[0]).strip()
         if provider == "claude":
             return (cfg.get("claude_model") or CLAUDE_MODELS[0]).strip()
+        if provider == "embedded":
+            saved = (preferred or cfg.get("embedded_model") or "qwen3-4b-q4_k_m").strip()
+            from lib.embedded_llm import EMBEDDED_CATALOG, embedded_llm
+
+            if saved not in EMBEDDED_CATALOG:
+                raise RuntimeError(f"Unknown embedded model id: {saved}")
+            embedded_llm.device = str(cfg.get("embedded_device") or "gpu")
+            embedded_llm.wait_for_gpu = bool(cfg.get("embedded_wait"))
+            return saved
         if provider in LOCAL_COMPAT_PROVIDERS:
             saved = str(cfg.get(f"{provider}_model") or "").strip()
             if saved:
@@ -773,15 +806,51 @@ class LlmRouter:
                 model, messages, temperature=temperature, format_json=format_json,
                 num_predict=num_predict, retries=retries,
             )
+        if provider == "embedded":
+            return await self._embedded_chat(
+                model, messages, temperature=temperature, format_json=format_json,
+                num_predict=num_predict,
+            )
         return await self.ollama.chat(
             model, messages, temperature=temperature, format_json=format_json,
             keep_alive=keep_alive, think=think, retries=retries, num_predict=num_predict,
         )
 
     async def unload_for_production(self) -> list[str]:
-        if self.provider() != "ollama":
-            return []
-        return await self.ollama.unload_all()
+        from lib.embedded_llm import embedded_llm
+        from lib.llm_runtime import gpu_gate
+
+        freed: list[str] = []
+        gpu_gate.wait_llm_idle()
+        if embedded_llm.loaded():
+            freed.extend(embedded_llm.unload())
+        if self.provider() == "ollama":
+            freed.extend(await self.ollama.unload_all())
+        return freed
+
+    async def _probe_embedded(self, cfg: dict[str, Any]) -> dict[str, Any]:
+        from lib.embedded_llm import embedded_llm
+
+        embedded_llm.device = str(cfg.get("embedded_device") or "gpu")
+        embedded_llm.wait_for_gpu = bool(cfg.get("embedded_wait"))
+        return await embedded_llm.probe(cfg.get("embedded_model") or "qwen3-4b-q4_k_m")
+
+    async def _embedded_chat(
+        self, model, messages, *, temperature, format_json, num_predict
+    ) -> str:
+        from lib.embedded_llm import embedded_llm
+
+        cfg = self.load()
+        picked = (model or cfg.get("embedded_model") or "qwen3-4b-q4_k_m").strip()
+        return await embedded_llm.chat(
+            picked,
+            messages,
+            temperature=temperature,
+            format_json=format_json,
+            num_predict=num_predict,
+            device=str(cfg.get("embedded_device") or "gpu"),
+            wait_for_gpu=bool(cfg.get("embedded_wait")),
+        )
 
     async def _local_compat_chat(
         self, model, messages, *, temperature, format_json, num_predict, retries

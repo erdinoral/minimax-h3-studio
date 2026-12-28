@@ -2,6 +2,24 @@
 
 Optional H3 tools: [LightVAE decoder, ColorAnchor, Spectrum and Meridian prerequisites](studio/docs/OPTIONAL_H3_EXTRAS.md).
 
+## Update #8
+
+Comfy binds the model-weight library after startup. A job no longer stops with `AttributeError: 'NoneType' object has no attribute 'hostbuf_allocate'`. The Start log prints `[H3] weight read retry installed`.
+
+Update through Pinokio, then stop and start Studio so Comfy boots again.
+
+## Update #7
+
+Comfy retries a Windows model-weight read that fails with `hostbuf_file_reader_read failed`. The Start log prints `[H3] weight read retry installed`. If the same read fails four times, the job still stops.
+
+Update through Pinokio, then stop and start Studio so Comfy boots again.
+
+## Update #6
+
+A LoRA or base model that stopped halfway is no longer treated as installed. Studio downloads that file again, and Motion plus hardware setup also queue the Ref2VA model. Director replies follow the Studio language. Audio Sync can speak, change a voice, and save a clip for Scene and Director. Motion Character Swap and Face Swap keep the source shot.
+
+Update through Pinokio. Restart Studio when the queue is empty, then reload the browser.
+
 ## Update #5
 
 After Update #4, Comfy could fail at start with `module 'server' has no attribute 'PromptServer'`. That was another `server.py` (Studio, or an empty file at the launcher root) being imported instead of Comfy's. Boot no longer puts Studio on Comfy's import path, clears a wrong cached `server` module, and the empty root shim is removed.

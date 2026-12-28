@@ -4,6 +4,17 @@ module.exports = {
   },
   daemon: true,
   run: [
+    // 0-) Heal ComfyUI-Manager if a previous Studio stop left it renamed
+    //     (.disabled speeds Comfy boot; Update/sync still need the live folder name).
+    {
+      method: "shell.run",
+      params: {
+        shell: "{{which('bash')}}",
+        message: [
+          "if [ -d app/custom_nodes/ComfyUI-Manager.disabled ] && [ ! -d app/custom_nodes/ComfyUI-Manager ]; then mv app/custom_nodes/ComfyUI-Manager.disabled app/custom_nodes/ComfyUI-Manager && echo '[H3 Studio] restored ComfyUI-Manager after previous session'; fi"
+        ]
+      }
+    },
     // 0) Optional launcher pull — only when "Auto-update on Start" is switched on
     //    (the .auto-update file). Off by default so a working version stays put.
     //    Soft-fail if offline or local git changes block ff-only.

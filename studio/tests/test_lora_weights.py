@@ -47,4 +47,12 @@ class IndependentWeights(unittest.TestCase):
         select=function_from("server.py","_lora_for_graph",dict(Optional=Optional,find_spec=lookup,is_still_lora=lambda s:False,slog=SimpleNamespace(info=lambda *a,**k:None)))
         job=dict(mode="continuum",lora_name="ref.safetensors",lora_strength=.8)
         self.assertEqual(select(dict(job,ref_images=["actor.png"]))[0],"ref.safetensors")
+        self.assertEqual(select(dict(job,ref_videos=["clip.mp4"]))[0],"ref.safetensors")
         self.assertIsNone(select(job)[0])
+    def test_motion_continuum_drops_the_fl2va_speed_adapter(self):
+        lookup=lambda **kw: {"graphs":["fl2va"] if "fl2va" in kw["file"] else ["ref2va"],"strength":1.0}
+        select=function_from("server.py","_lora_for_graph",dict(Optional=Optional,find_spec=lookup,is_still_lora=lambda s:False,slog=SimpleNamespace(info=lambda *a,**k:None)))
+        job=dict(mode="continuum",lora_name="pika_h3_flex_fl2va_comfy_bf16.safetensors",lora_strength=1.0,ref_videos=["clip.mp4"])
+        self.assertIsNone(select(job)[0])
+        job["lora_name"]="pika_h3_flex_ref2va_comfy_bf16.safetensors"
+        self.assertEqual(select(job)[0],"pika_h3_flex_ref2va_comfy_bf16.safetensors")

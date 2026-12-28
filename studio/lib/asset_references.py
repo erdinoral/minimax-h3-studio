@@ -75,7 +75,28 @@ def resolve(text, bindings, lib, exists, existing=(), continuation=False, shot=N
             elif files and pref not in character_refs.VIEW_PREFS and len(files) > 1:
                 fixed_files.update(files)
     else:
-        hits = cinema.match_prompt(text, lib)
+        match_text = text
+        if shot is not None:
+            try:
+                from .film_rules import original_user_text
+                match_text = original_user_text(shot) or text
+            except Exception:
+                match_text = text
+        hits = cinema.match_prompt(match_text, lib)
+        if shot is not None:
+            try:
+                from .film_rules import scene_scope
+                scope = scene_scope(shot, lib)
+                visible = {name.casefold() for name in scope.get("visible_names") or []}
+                bound = scope.get("bound_ids") or set()
+                hits = [
+                    asset for asset in hits
+                    if asset.get("kind") not in ("character", "creature")
+                    or str(asset.get("name") or "").casefold() in visible
+                    or str(asset.get("id") or "") in bound
+                ]
+            except Exception:
+                pass
         rows = []
         for asset in hits:
             chosen = character_refs.select_mentioned_images(text, asset, shot)

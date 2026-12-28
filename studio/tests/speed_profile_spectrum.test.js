@@ -7,7 +7,11 @@ const source = fs.readFileSync('studio/static/app.js', 'utf8');
 
 function setup(initialSettings = {spectrum_enabled: false, spectrum_preset: 'balanced', spectrum_blend_weight: 0.5, sparse_enabled: false}) {
   const requests = [];
-  const values = {steps: {value: '20'}};
+  const values = {
+    steps: {value: '20'},
+    sampler: {value: 'lcm', options: [{value: 'res_multistep'}, {value: 'lcm'}], appendChild(option) { this.options.push(option); }},
+    scheduler: {value: 'simple', options: [{value: 'simple'}], appendChild(option) { this.options.push(option); }},
+  };
   const context = {
     fetch: async (url, options) => {
       if (!options) {
@@ -35,7 +39,7 @@ function setup(initialSettings = {spectrum_enabled: false, spectrum_preset: 'bal
     setQuality: value => { values.quality = value; },
     applyCinemaSpeed: value => { values.cinemaSpeed = value; },
     prepareDraftLora: value => { values.draftLora = value; },
-    document: {querySelectorAll: () => []},
+    document: {querySelectorAll: () => [], createElement: () => ({value: '', textContent: ''})},
   };
   vm.createContext(context);
 
@@ -52,25 +56,27 @@ function setup(initialSettings = {spectrum_enabled: false, spectrum_preset: 'bal
 
 const enableAll = {url: '/api/h3-acceleration', method: 'POST', body: {spectrum_enabled: true, sparse_enabled: true}};
 
-test('Taslak: 480p, 8 steps and every accelerator without replacing the blend value', async () => {
+test('Taslak: 480p, 6 steps and every accelerator without replacing the blend value', async () => {
   const {context, requests, values} = setup();
   context.applySpeedProfile('draft');
   const applied = await vm.runInContext('pendingSpeedSpectrumApply', context);
   assert.equal(applied, true);
   assert.equal(values.duration, 5);
   assert.equal(values.quality, '480');
-  assert.equal(values.steps.value, '8');
+  assert.equal(values.steps.value, '6');
+  assert.equal(values.sampler.value, 'lcm');
   assert.equal(values.draftLora, 'draft');
   assert.deepEqual(requests, [{url: '/api/h3-acceleration', method: 'GET'}, enableAll]);
 });
 
-test('Orta: 736p, 8 steps and every accelerator', async () => {
+test('Orta: 736p, 12 steps, no speed adapter and every accelerator', async () => {
   const {context, requests, values} = setup();
   context.applySpeedProfile('quick');
   await vm.runInContext('pendingSpeedSpectrumApply', context);
   assert.equal(values.duration, 5);
   assert.equal(values.quality, '736');
-  assert.equal(values.steps.value, '8');
+  assert.equal(values.steps.value, '12');
+  assert.equal(values.sampler.value, 'res_multistep');
   assert.equal(values.draftLora, 'quick');
   assert.deepEqual(requests, [{url: '/api/h3-acceleration', method: 'GET'}, enableAll]);
 });
@@ -81,6 +87,7 @@ test('Kalite: 1088p, 18 steps, every accelerator and no speed adapter profile', 
   await vm.runInContext('pendingSpeedSpectrumApply', context);
   assert.equal(values.quality, '1088');
   assert.equal(values.steps.value, '18');
+  assert.equal(values.sampler.value, 'res_multistep');
   assert.equal(values.draftLora, 'quality');
   assert.equal(values.duration, undefined);
   assert.deepEqual(requests, [{url: '/api/h3-acceleration', method: 'GET'}, enableAll]);

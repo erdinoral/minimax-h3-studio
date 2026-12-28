@@ -7,9 +7,19 @@ from typing import Any, Optional
 
 from lib.comfy import DEFAULT_MODELS, REF2VA_MODELS
 
+import os
+
 STUDIO_ROOT = Path(__file__).resolve().parent.parent
-MODELS_ROOT = STUDIO_ROOT.parent / "app" / "models"
-SETTINGS_PATH = STUDIO_ROOT / "data" / "h3_models.json"
+MODELS_ROOT = (
+    Path(os.environ["H3_MODEL_ROOT"])
+    if os.environ.get("H3_STUDIO_TEST") == "1" and os.environ.get("H3_MODEL_ROOT")
+    else STUDIO_ROOT.parent / "app" / "models"
+)
+SETTINGS_PATH = (
+    Path(os.environ["H3_STUDIO_DATA"]) / "h3_models.json"
+    if os.environ.get("H3_STUDIO_TEST") == "1" and os.environ.get("H3_STUDIO_DATA")
+    else STUDIO_ROOT / "data" / "h3_models.json"
+)
 
 # Empty string = use Studio default for that slot
 SLOT_KEYS = ("unet", "unet_ref2va", "clip", "vae", "audio_vae", "video_decoder")
@@ -44,6 +54,11 @@ def defaults() -> dict[str, str]:
         "audio_vae": DEFAULT_MODELS["audio_vae"],
         "video_decoder": "",
     }
+
+
+def factory_selection() -> dict[str, str]:
+    """Empty slots mean the working MiniMax defaults: INT8, NVFP4, FP16 VAE."""
+    return {k: "" for k in SLOT_KEYS}
 
 
 def _list_dir(*rel: str) -> list[str]:
@@ -125,7 +140,7 @@ def save(patch: dict[str, Any]) -> dict[str, str]:
 
 
 def reset() -> dict[str, str]:
-    empty = {k: "" for k in SLOT_KEYS}
+    empty = factory_selection()
     SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
     SETTINGS_PATH.write_text(
         json.dumps(empty, indent=2, ensure_ascii=False) + "\n",

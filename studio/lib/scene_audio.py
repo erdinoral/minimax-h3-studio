@@ -4,8 +4,8 @@ import re
 
 
 def validate_source(name, mode, root):
-    if mode not in ("reference", "original"):
-        raise ValueError("Choose an audio mode: reference or original")
+    if mode not in ("reference", "original", "performance"):
+        raise ValueError("Choose an audio mode: reference, original or performance")
     if not re.fullmatch(r"h3_voice_[A-Za-z0-9_-]+\.(wav|mp3|flac|ogg|m4a|aac)", name or ""):
         raise ValueError("Invalid uploaded audio file")
     path = Path(root) / name

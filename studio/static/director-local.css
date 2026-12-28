@@ -1,0 +1,58 @@
+.director-local-panel,
+.rewrite-task-menu,
+.director-plan-dialog {
+  display: grid;
+  gap: 0.45rem;
+}
+.rewrite-task-menu {
+  position: absolute;
+  z-index: 40;
+  min-width: 16rem;
+  padding: 0.45rem;
+  border: 1px solid var(--border, #2a211c);
+  background: var(--bg-panel, #1c1612);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+}
+.rewrite-task-menu button,
+.director-plan-dialog button,
+.director-local-panel button {
+  text-align: left;
+}
+.director-plan-dialog {
+  position: fixed;
+  inset: 8vh 8vw auto;
+  z-index: 80;
+  max-height: 80vh;
+  overflow: auto;
+  padding: 0.8rem;
+  border: 1px solid var(--border, #2a211c);
+  background: var(--bg-elevated, #14110e);
+}
+.director-plan-dialog textarea,
+.director-local-panel textarea {
+  width: 100%;
+  min-height: 4.5rem;
+}
+.director-plan-diff {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.5rem;
+}
+.embedded-model-row {
+  display: grid;
+  grid-template-columns: 1.4fr 0.7fr 0.6fr auto;
+  gap: 0.35rem;
+  align-items: center;
+  font-size: 0.85rem;
+}
+.director-stage-label {
+  font-weight: 600;
+}
+.director-suggestion {
+  border-top: 1px solid var(--border, #2a211c);
+  padding-top: 0.4rem;
+}
+@media (max-width: 1400px) {
+  .director-plan-diff { grid-template-columns: 1fr; }
+  .director-plan-dialog { inset: 4vh 3vw auto; }
+}

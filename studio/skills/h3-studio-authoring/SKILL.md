@@ -9,9 +9,11 @@ Read the user's brief and selected production purpose. Preserve supplied assets,
 
 For local production, reference preparation or evaluation, use the [H3 Studio production skill](../h3-studio-production/SKILL.md). The [AI skill index](../AI-SKILLS.md) collects workflow decisions, production recipes and sourced ideas. Planning notes do not establish that a feature is implemented.
 
-- For Cinema imports, use the [standard JSON template](../../schemas/h3-cinema-v1.example.json) or [seamless JSON template](../../schemas/h3-cinema-seamless-v1.example.json). Follow that template's section and mode contract. Remove its authoring instructions and input placeholders from the final JSON.
-- For Director chat, use the [Director brief contract](../../prompts/director_system.md). For Scene Continuum, write one finished English prompt per card and preserve their order.
+- For film authoring, follow the [mandatory second-by-second timeline](../h3-studio-production/references/shot-coverage.md) even for a single shot. Preserve timing through export.
+- Apply [film direction](../h3-studio-production/references/film-direction.md) when staging film scenes and translating external prompt examples.
 - For `ad`, `product_demo`, or cinematic pacing, read [ad direction](../h3-studio-production/references/ad-direction.md) before the shot list.
+- For Cinema imports, use the [standard JSON template](../../schemas/h3-cinema-v1.example.json) or [seamless JSON template](../../schemas/h3-cinema-seamless-v1.example.json). Follow that template's section and mode contract. Both templates embed `_instructions.production_skills` (mandatory second-by-second timeline, five coverage lines, film-direction cues, t2v vs continue). An AI that only receives the JSON must follow that block; fill `beats` with one local-second row per second. Remove `_instructions` and `_user` from the final JSON.
+- For Director chat, use the [Director brief contract](../../prompts/director_system.md). For Scene Continuum, write one finished English prompt per card and preserve their order.
 - Set the production purpose and render settings in Studio. The portable templates describe creative content. Use model-specific prompt structure from the [bundled MiniMax H3 guide](../../prompts/h3_skill/SKILL.md).
 
 ## Production purposes

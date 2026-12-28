@@ -9,8 +9,14 @@ from typing import Any, Optional
 from urllib.parse import unquote, urlparse
 
 # studio/ → launcher root → app/models/loras (Pinokio drive link)
+import os
+
 STUDIO_ROOT = Path(__file__).resolve().parent.parent
-LORAS_DIR = STUDIO_ROOT.parent / "app" / "models" / "loras"
+LORAS_DIR = (
+    Path(os.environ["H3_MODEL_ROOT"]) / "loras"
+    if os.environ.get("H3_STUDIO_TEST") == "1" and os.environ.get("H3_MODEL_ROOT")
+    else STUDIO_ROOT.parent / "app" / "models" / "loras"
+)
 
 CATALOG: list[dict[str, Any]] = [{
   'id': 'erosmax-beta1-fl2v-4step',
@@ -442,9 +448,13 @@ def file_ready(filename: str) -> bool:
     name = Path(filename or "").name
     if not name:
         return True
-    folder = next((row.get("storage_folder") for row in CATALOG if name in candidates(row)), None)
+    spec = next((row for row in CATALOG if name in candidates(row)), None)
+    folder = spec.get("storage_folder") if spec else None
     path = (LORAS_DIR.parent / folder if folder else LORAS_DIR) / name
-    return path.is_file() and (path.stat().st_size > 1024 * 1024 or valid_safetensors(path))
+    if not path.is_file() or not valid_safetensors(path):
+        return False
+    expected = int((spec or {}).get("expected_bytes") or 0)
+    return not expected or path.stat().st_size == expected
 
 
 def spec_ready(spec: dict[str, Any]) -> bool:

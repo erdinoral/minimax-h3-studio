@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
 import struct
 import subprocess
@@ -119,7 +120,26 @@ def enhance_ref_prompt(
     return prompt
 
 
-def enhance_video_ref_prompt(text: str, *, n_videos: int, role: str = "motion", n_images: int = 0, face_target: str = "") -> str:
+def _background_lock(tags: str, picture: int) -> str:
+    return (
+        f"Background lock: replace only the background with the environment shown in <Picture {picture}>. "
+        f"Keep {tags}'s camera path, framing, shot cuts and timing. "
+        "Match the new background to that camera movement in every frame. "
+        f"Do not copy people, faces, clothing or foreground objects from <Picture {picture}>. "
+        "Keep the people in front of the new background."
+    )
+
+
+def enhance_video_ref_prompt(
+    text: str,
+    *,
+    n_videos: int,
+    role: str = "motion",
+    n_images: int = 0,
+    face_target: str = "",
+    swap_bindings: Optional[list] = None,
+    background_picture: int = 0,
+) -> str:
     """Give Ref2VA video inputs their required tags and a transform-first role.
 
     Ref2VA only associates a connected video with the requested role when the
@@ -135,59 +155,173 @@ def enhance_video_ref_prompt(text: str, *, n_videos: int, role: str = "motion", 
         re.search(rf"<\s*video\s+{i}\s*>", prompt, flags=re.IGNORECASE)
         for i in range(1, n_videos + 1)
     )
-    pics = ", ".join(f"<Picture {i}>" for i in range(1, n_images + 1)) or "the reference picture"
-    if role == "face_swap":
-        lock = (
-            f"Source timeline lock: preserve {tags} from its first frame through its last frame. "
-            f"Change only the selected person's facial identity to the face in {pics}. "
-            f"{pics} supplies facial identity only. All composition, appearance outside the face "
-            f"and motion come from {tags}. "
-            "Track that same source person through every angle and cut. "
-            "Match the source head pose, expression, mouth movement and lip timing. "
-            "Preserve the source hairstyle, hairline, body, clothing and objects covering the face. "
-            "Preserve every other person's identity and actions. "
+    try:
+        background_picture = int(background_picture or 0)
+    except (TypeError, ValueError):
+        background_picture = 0
+    if background_picture < 1 or background_picture > n_images:
+        background_picture = 0
+    identity_pics = [i for i in range(1, n_images + 1) if i != background_picture]
+    pics = ", ".join(f"<Picture {i}>" for i in identity_pics) or "the reference picture"
+    bindings = [item for item in (swap_bindings or []) if isinstance(item, dict) and item.get("target_label")]
+    multi = len(bindings) >= 2
+    if background_picture:
+        scene_lock = (
+            f"Keep {tags}'s full motion, camera path, framing, shot cuts and timing. "
+            f"Replace only the background with the environment shown in <Picture {background_picture}>. "
+        )
+        region_lock = (
+            "The listed faces and the background are the edited regions. "
+            if multi else
+            "The selected face and the background are the edited regions. "
+        )
+    else:
+        scene_lock = (
             "Preserve the source background and its full motion, camera path, framing, shot cuts "
-            "and timing. Preserve the source audio and its synchronization. "
-            "Match the replacement face to each source frame's lighting and shadows. "
+            "and timing. "
+        )
+        region_lock = (
+            "The listed faces are the only edited regions. "
+            if multi else
             "The selected face is the sole edited region."
         )
-        target = " ".join(str(face_target or "").split())
-        if target:
-            lock += f" Face lock: change only the {target}. Leave every other face unchanged."
+    if role == "face_swap":
+        if multi:
+            mapped = " ".join(
+                f"<Picture {i}> supplies facial identity only for the {bindings[i - 1]['target_label']}."
+                for i in range(1, len(bindings) + 1)
+            )
+            lock = (
+                f"Source timeline lock: preserve {tags} from its first frame through its last frame. "
+                f"{mapped} "
+                f"All composition, appearance outside the listed faces and motion come from {tags}. "
+                "Track each listed source person through every angle and cut. "
+                "Identify each listed person by that person's own face, hair and clothing, "
+                "not by who stands on the left or right in the current shot. "
+                "Match each source head pose, expression, mouth movement and lip timing. "
+                "Keep each listed person's head facing the same direction as in the source. "
+                "When a listed person's face is not visible, keep that source head unchanged, "
+                "including the back of the head; do not turn the head toward the camera and "
+                "do not draw a face onto the back of the head. "
+                "Preserve the source hairstyle, hairline, body, clothing and objects covering the face. "
+                "Preserve every unlisted person's identity and actions. "
+                "Do not apply any listed identity to an unlisted person. "
+                f"{scene_lock}Preserve the source audio and its synchronization. "
+                "Match each replacement face to its source frame's lighting and shadows. "
+                f"{region_lock}"
+                "Leave every other face unchanged."
+            )
+        else:
+            lock = (
+                f"Source timeline lock: preserve {tags} from its first frame through its last frame. "
+                f"Change only the selected person's facial identity to the face in {pics}. "
+                f"{pics} supplies facial identity only. All composition, appearance outside the face "
+                f"and motion come from {tags}. "
+                "Track that same source person through every angle and cut. "
+                "Identify the selected person by that person's own face, hair and clothing, "
+                "not by who stands on the left or right in the current shot. "
+                "Match the source head pose, expression, mouth movement and lip timing. "
+                "Keep the selected person's head facing the same direction as in the source. "
+                "When the selected person's face is not visible, keep the source head unchanged, "
+                "including the back of the head; do not turn the head toward the camera and "
+                "do not draw a face onto the back of the head. "
+                "Preserve the source hairstyle, hairline, body, clothing and objects covering the face. "
+                "Preserve every other person's identity and actions. "
+                "Do not apply the reference identity to any other person. "
+                f"{scene_lock}Preserve the source audio and its synchronization. "
+                "Match the replacement face to each source frame's lighting and shadows. "
+                f"{region_lock.rstrip()}"
+            )
+            target = " ".join(str(face_target or "").split())
+            if target:
+                lock += (
+                    f" Face lock: change only the {target}. "
+                    "Leave every other face unchanged. "
+                    "The lock follows that same person when the shot reverses."
+                )
         if "Source timeline lock:" in prompt:
-            return prompt
-        return (
-            f"{lock}\n\n{prompt}" if prompt else
-            f"{lock}\n\nApply the face identity in {pics} to the main person, matching "
-            "the source head pose, expressions, mouth shapes and lip timing."
-        ).strip()
+            result = prompt
+        else:
+            fallback = (
+                f"{lock}\n\nApply each listed Picture to its named person, matching "
+                "the source head pose, expressions, mouth shapes and lip timing."
+                if multi else
+                f"{lock}\n\nApply the face identity in {pics} to the main person, matching "
+                "the source head pose, expressions, mouth shapes and lip timing."
+            )
+            result = (f"{lock}\n\n{prompt}" if prompt else fallback).strip()
+        if background_picture and "Background lock:" not in result:
+            result = f"{_background_lock(tags, background_picture)}\n\n{result}".strip()
+        return result
     if role == "swap":
         target = " ".join(str(face_target or "").split())
         lock = ""
-        if target and "Character lock:" not in prompt:
+        if multi and "Character lock:" not in prompt:
+            mapped = " ".join(
+                f"Change only the {item['target_label']} using <Picture {i}>."
+                for i, item in enumerate(bindings, start=1)
+            )
+            lock = (
+                f"Character lock: {mapped} "
+                "Leave every other person and object unchanged.\n\n"
+            )
+        elif target and "Character lock:" not in prompt:
             lock = (
                 f"Character lock: change only the {target}. "
                 "Leave every other person and object unchanged.\n\n"
             )
-        if has_tags:
-            return f"{lock}{prompt}".strip()
-        return (
-            f"{lock}{tags} {'is the source video' if n_videos == 1 else 'are the source videos'} to edit. "
-            "Keep its scene, background, camera movement, framing, timing, lighting and every "
-            "other person and object unchanged. Replace only the subject named below with the "
-            f"subject shown in {pics}, matching its appearance exactly while keeping the original "
-            "motion, pose, scale and contact with the scene.\n\n"
+        if "Source timeline lock:" in prompt:
+            result = f"{lock}{prompt}".strip()
+        else:
+            if multi:
+                appearance = (
+                    "Replace only the listed people with their matching Picture references. "
+                    "Each listed Picture supplies that character's face, hair, clothing and body only. "
+                )
+                scene = (
+                    f"All camera, framing, pose, motion and timing come from {tags}. "
+                    "Do not copy any Picture's camera or composition. "
+                    if background_picture else
+                    f"All scene, background, camera, framing, pose, motion and timing come from {tags}. "
+                    "Do not copy any Picture's background, room, camera or composition. "
+                )
+                motion = "Match each listed source person's pose, gaze, expression and movement. "
+            else:
+                appearance = (
+                    f"Replace the selected person in {tags} with the character in {pics}. "
+                    f"{pics} supplies that character's face, hair, clothing and body only. "
+                )
+                scene = (
+                    f"All camera, framing, pose, motion and timing come from {tags}. "
+                    f"Do not copy {pics}'s camera or composition. "
+                    if background_picture else
+                    f"All scene, background, camera, framing, pose, motion and timing come from {tags}. "
+                    f"Do not copy {pics}'s background, room, camera or composition. "
+                )
+                motion = "Match the source pose, gaze, expression and movement. "
+            source_lock = (
+                f"Source timeline lock: preserve {tags} from its first frame through its last frame. "
+                f"{appearance}{scene}{motion}"
+                "Preserve every other person and object. "
+                "Preserve the source audio and its synchronization."
+            )
+            result = (f"{source_lock}\n\n{lock}{prompt}" if prompt else f"{source_lock}\n\n{lock}".strip()).strip()
+        if background_picture and "Background lock:" not in result:
+            result = f"{_background_lock(tags, background_picture)}\n\n{result}".strip()
+        return result
+    if has_tags:
+        result = prompt
+    else:
+        result = (
+            f"{tags} {'is' if n_videos == 1 else 'are'} motion, timing, choreography, "
+            "and camera reference only. Keep their action and framing, but transform "
+            "the subjects, appearance, style, and scene exactly as the prompt and "
+            "<Picture N> references request; do not simply reproduce the source video.\n\n"
             f"{prompt}"
         ).strip()
-    if has_tags:
-        return prompt
-    return (
-        f"{tags} {'is' if n_videos == 1 else 'are'} motion, timing, choreography, "
-        "and camera reference only. Keep their action and framing, but transform "
-        "the subjects, appearance, style, and scene exactly as the prompt and "
-        "<Picture N> references request; do not simply reproduce the source video.\n\n"
-        f"{prompt}"
-    ).strip()
+    if background_picture and "Background lock:" not in result:
+        result = f"{_background_lock(tags, background_picture)}\n\n{result}".strip()
+    return result
 
 
 class ComfyClient:
@@ -197,8 +331,20 @@ class ComfyClient:
             u = "http://" + u.lstrip("/")
         self.base_url = u.rstrip("/")
         self.client_id = str(uuid.uuid4())
+        self._test_blocked = os.environ.get("H3_STUDIO_TEST") == "1"
+        if self._test_blocked:
+            from urllib.parse import urlparse
+            parsed = urlparse(self.base_url)
+            if parsed.hostname not in ("127.0.0.1", "localhost") or parsed.port in (None, 8188, 42003, 42000):
+                raise RuntimeError("Isolated Studio refused the live Comfy client")
+
+    def _refuse_live(self) -> None:
+        if self._test_blocked:
+            raise RuntimeError("Isolated Studio test blocked a Comfy request")
 
     async def healthy(self) -> bool:
+        if self._test_blocked:
+            return False
         try:
             async with httpx.AsyncClient(timeout=3.0) as c:
                 r = await c.get(f"{self.base_url}/system_stats")
@@ -213,6 +359,7 @@ class ComfyClient:
             return r.json()
 
     async def queue_prompt(self, prompt: dict, *, render_control_token: Optional[str] = None) -> str:
+        self._refuse_live()
         payload = {"prompt": prompt, "client_id": self.client_id}
         if render_control_token:
             payload['extra_data'] = {'h3_studio_render_token': render_control_token}
@@ -549,6 +696,10 @@ def build_t2v_prompt(
     fast_preview_tae: Optional[str] = None,
 ) -> dict[str, Any]:
     """Build FL2VA graph. silent_audio skips AudioVAE load + VAEDecodeAudio (faster end)."""
+    want_beta57 = str(scheduler) == "beta57"
+    if want_beta57:
+        scheduler = "simple"
+        sampler = "euler"
     m = {**DEFAULT_MODELS, **(models or {})}
     g: dict[str, Any] = {
         "6": {
@@ -665,10 +816,54 @@ def build_t2v_prompt(
     if fast_preview_tae:
         # Draft-only: bypass the expensive full video VAE. Never used for finals.
         _add_tae_decode(g, fast_preview_tae)
-    return apply_image_post(
+    graph = apply_image_post(
         apply_sage_attention(apply_lora(g, lora_name, lora_strength), sage_attention),
         post_pass=post_pass,
     )
+    if want_beta57:
+        graph = apply_beta57(graph, steps=steps)
+    return graph
+
+
+def apply_beta57(graph: dict[str, Any], *, steps: int | None = None) -> dict[str, Any]:
+    """Replace a compatible BasicScheduler with BetaSamplingScheduler alpha=0.5 beta=0.7.
+
+    Full denoise is implicit: the built-in node has no denoise input. Standard
+    BasicScheduler beta (0.6/0.6) is a different schedule and is not substituted.
+    """
+    sampler = next((node for node in graph.values() if node.get("class_type") == "SamplerCustomAdvanced"), None)
+    if not sampler:
+        raise ValueError("Beta 57 needs a SamplerCustomAdvanced sigmas input")
+    sigmas = (sampler.get("inputs") or {}).get("sigmas")
+    if not (isinstance(sigmas, list) and len(sigmas) == 2):
+        raise ValueError("Beta 57 needs a compatible sigmas input")
+    sched_id = str(sigmas[0])
+    node = graph.get(sched_id) or {}
+    kind = str(node.get("class_type") or "")
+    if kind not in ("BasicScheduler", "BetaSamplingScheduler"):
+        raise ValueError("Beta 57 cannot attach: sigmas input is not a compatible scheduler")
+    inputs = dict(node.get("inputs") or {})
+    model = inputs.get("model")
+    if not model:
+        raise ValueError("Beta 57 needs the existing model connection")
+    try:
+        step_count = int(steps if steps is not None else inputs.get("steps") or 20)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Beta 57 needs the selected step count") from exc
+    graph[sched_id] = {
+        "class_type": "BetaSamplingScheduler",
+        "inputs": {
+            "model": model,
+            "steps": step_count,
+            "alpha": 0.5,
+            "beta": 0.7,
+        },
+    }
+    sampler_id = str((sampler.get("inputs") or {}).get("sampler", ["17", 0])[0])
+    select = graph.get(sampler_id)
+    if select and select.get("class_type") == "KSamplerSelect":
+        select.setdefault("inputs", {})["sampler_name"] = "euler"
+    return graph
 
 
 MULTISHOT_MAX_SHOTS = 8
@@ -731,6 +926,8 @@ def build_multishot_prompt(
     script: one prompt per shot, '---' on its own line (or JSON {"prompts": [...]}).
     shot_count 0 = one sampled shot per script block (pack max 8).
     """
+    if str(scheduler) == "beta57":
+        raise ValueError("Beta 57 needs a compatible sigmas input; this graph has none")
     m = {**DEFAULT_MODELS, **(models or {})}
     g: dict[str, Any] = {
         "6": {
@@ -851,6 +1048,10 @@ def build_ref2va_prompt(
     Videos: LoadVideo → GetVideoComponents → IMAGE (+ optional AUDIO) into
     ref_videos / ref_video_audios (Comfy object_info: ref_video is IMAGE).
     """
+    want_beta57 = str(scheduler) == "beta57"
+    if want_beta57:
+        scheduler = "simple"
+        sampler = "euler"
     ref_image_names = list(ref_image_names or [])
     ref_video_names = list(ref_video_names or [])
     ref_audio_names = list(ref_audio_names or [])
@@ -998,10 +1199,13 @@ def build_ref2va_prompt(
         }
     if fast_preview_tae:
         _add_tae_decode(g, fast_preview_tae)
-    return apply_image_post(
+    graph = apply_image_post(
         apply_sage_attention(apply_lora(g, lora_name, lora_strength), sage_attention),
         post_pass=post_pass,
     )
+    if want_beta57:
+        graph = apply_beta57(graph, steps=steps)
+    return graph
 
 
 def add_h3_first_frame_guide(graph: dict[str, Any], first_frame_name: str) -> dict[str, Any]:

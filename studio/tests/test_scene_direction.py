@@ -25,7 +25,8 @@ class SceneDirectionTests(unittest.TestCase):
 
         prompt = cinema.compose_h3_prompt(shot["structured"])
         self.assertIn("The camera pushes in with small amplitude at slow speed toward his eye.", prompt)
-        self.assertIn("Chronological action beats: 0: he looks up; 4: the tear falls.", prompt)
+        self.assertIn("0–1 s | he looks up", prompt)
+        self.assertIn("4–5 s | the tear falls", prompt)
         self.assertIn("Subject references: Knight: face and armor.", prompt)
         self.assertIn("End composition: A tear leaves his eye", prompt)
 

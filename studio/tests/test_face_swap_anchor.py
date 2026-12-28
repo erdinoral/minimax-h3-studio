@@ -58,6 +58,16 @@ class IdentityAnchor(unittest.TestCase):
         self.assertIsNone(name)
         self.assertEqual(calls["frames"], [])
 
+    def test_multi_binding_skips_the_single_face_anchor(self):
+        first, second = _parts()
+        second["swap_bindings"] = [
+            {"target_id": "f1", "target_label": "person on the left", "ref_name": "a.png"},
+            {"target_id": "f2", "target_label": "person on the right", "ref_name": "b.png"},
+        ]
+        name, calls = self.run_anchor([first, second], second, [True])
+        self.assertIsNone(name)
+        self.assertEqual(calls["frames"], [])
+
     def test_missing_face_skips_the_anchor(self):
         first, second = _parts()
         name, calls = self.run_anchor([first, second], second, [None, None, None])

@@ -12,6 +12,8 @@ KINDS = ("characters", "creatures", "vehicles", "locations")
 def clean_shot(raw):
     out = {k: str(raw.get(k) or "") for k in ("chapter", "scene", "selected_job", "approved_signature", "first_frame_name")}
     out["review"] = raw.get("review") if raw.get("review") in ("draft", "producing", "review", "approved") else "draft"
+    if raw.get("continuity_stale"):
+        out["continuity_stale"] = True
     if "bindings" in raw:
         out["bindings"] = [copy.deepcopy(b) for b in raw.get("bindings", []) if isinstance(b, dict)]
     # Preserve Adım Adım Yapım Planlayıcı linkage through every cinema save/load.

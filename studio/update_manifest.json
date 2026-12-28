@@ -1,6 +1,6 @@
 {
-  "number": 5,
+  "number": 8,
   "label_tr": "Güncelleme var",
   "label_en": "Update available",
-  "notes": "Update #5: Comfy starts again after Update #4. Studio's server module no longer hides Comfy's PromptServer."
+  "notes": "Update #8: Comfy binds the model-weight library after startup, so jobs no longer stop with hostbuf_allocate."
 }

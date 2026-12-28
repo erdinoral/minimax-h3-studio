@@ -330,9 +330,19 @@ def system_prompt() -> str:
             "prefer `non_diegetic_music: N/A` unless the user wants score. "
             "Dialogue stays in `<d>[Lang]…</d>`.\n"
         )
+    try:
+        from . import cinematic_craft as craft
+
+        craft_add = craft.director_system_craft_addendum()
+    except Exception:
+        craft_add = ""
     if base:
-        return base
-    return "You are the H3 Studio director. Speak the Studio UI language. Return JSON when the brief is ready."
+        return base + craft_add
+    return (
+        "You are the H3 Studio director. Speak the Studio UI language. "
+        "Return JSON when the brief is ready."
+        + craft_add
+    )
 
 
 PLAN_MODE_ADDENDUM = """
@@ -868,6 +878,198 @@ def extract_user_scene_intent(messages: list[Any]) -> dict[str, Any]:
         "camera": camera,
         "simpleSingleShot": bool(simple),
         "logline": beat_en or text,
+    }
+
+
+# Continue-chain intent: TR/EN cues from the Director conversation.
+_CHAIN_LINK_YES = re.compile(
+    r"(?:"
+    r"devam\s+zincir|"
+    r"zincir(?:e|de)?\s+(?:ekle|devam|bağla)|"
+    r"kesintisiz|"
+    r"tek\s+plan|"
+    r"ayn[ıi]\s+sahnede\s+devam|"
+    r"(?:son|önceki)\s+(?:kare|frame)(?:den|dan)?\s+devam|"
+    r"native\s+continue|"
+    r"soft\s*cut|"
+    r"continuum|"
+    r"seamless|"
+    r"unbroken|"
+    r"continuous\s+take|"
+    r"link(?:ed)?\s+shots?|"
+    r"continue\s+(?:chain|from\s+(?:prev|previous|last))|"
+    r"from\s+(?:the\s+)?(?:prev(?:ious)?|last)\s+frame"
+    r")",
+    re.I,
+)
+_CHAIN_LINK_NO = re.compile(
+    r"(?:"
+    r"hard\s*cut|"
+    r"her\s+(?:shot|şot|sahne|klip)\s+ayr[ıi]|"
+    r"bağımsız\s+(?:klip|shot|şot|video)|"
+    r"ayr[ıi]\s+videolar?|"
+    r"kesik\s+kesik|"
+    r"hepsi\s+yeni|"
+    r"jump\s*cut|"
+    r"standalone\s+(?:each|shots?|clips?)|"
+    r"separate\s+(?:clips?|shots?|videos?)|"
+    r"independent\s+shots?|"
+    r"all\s+new(?:\s+shots?)?|"
+    r"no\s+continue|"
+    r"don't\s+link|"
+    r"do\s+not\s+link"
+    r")",
+    re.I,
+)
+_CHAIN_APPEND_YES = re.compile(
+    r"(?:"
+    r"zincire\s+ekle|"
+    r"mevcut\s+(?:filme|videoya|üretime)\s+ekle|"
+    r"önceki\s+(?:video|klip|sahne|üretim)(?:dan|den)?\s+devam|"
+    r"ucuna\s+ekle|"
+    r"kald[ıi][ğg][ıi]\s+yerden|"
+    r"append\s+to\s+(?:the\s+)?chain|"
+    r"add\s+to\s+(?:the\s+)?(?:continue\s+)?chain|"
+    r"continue\s+from\s+(?:the\s+)?previous\s+video|"
+    r"pick\s+up\s+where|"
+    r"extend\s+(?:the\s+)?(?:film|chain|video)"
+    r")",
+    re.I,
+)
+_CHAIN_APPEND_NO = re.compile(
+    r"(?:"
+    r"s[ıi]f[ıi]rdan|"
+    r"yeni\s+(?:proje|film|üretim)\s+başlat|"
+    r"clean\s+start|"
+    r"fresh\s+start|"
+    r"from\s+scratch|"
+    r"new\s+(?:project|film)\b|"
+    r"don't\s+append|"
+    r"do\s+not\s+append"
+    r")",
+    re.I,
+)
+
+
+def _user_message_blob(messages: list[Any]) -> tuple[str, str]:
+    """All user text + last substantive user line (stripped of UI prefixes)."""
+    parts: list[str] = []
+    last = ""
+    for m in messages or []:
+        if not isinstance(m, dict) or m.get("role") != "user":
+            continue
+        cand = _strip_user_prefix(str(m.get("content") or ""))
+        if not cand:
+            continue
+        parts.append(cand)
+        if len(cand) >= 8:
+            last = cand
+    return "\n".join(parts), last
+
+
+def infer_continue_chain_intent(messages: list[Any]) -> dict[str, Any]:
+    """Infer whether Director production should link/append the continue chain.
+
+    Narrative default: link shots inside the package (``link_continue`` True).
+    Appending onto an existing production tip is off unless the user asks for it.
+    Later user lines outweigh earlier ones when signals conflict.
+    """
+    blob, last = _user_message_blob(messages)
+    if not blob.strip():
+        return {
+            "link_continue": True,
+            "append_to_chain": False,
+            "reason": "default",
+            "confidence": "low",
+        }
+
+    # Prefer the latest user turn when it carries an explicit cue.
+    scan_order = [last, blob] if last and last != blob else [blob]
+    link: Optional[bool] = None
+    append: Optional[bool] = None
+    reason_parts: list[str] = []
+    confidence = "low"
+
+    for text in scan_order:
+        if not text:
+            continue
+        yes_l = bool(_CHAIN_LINK_YES.search(text))
+        no_l = bool(_CHAIN_LINK_NO.search(text))
+        yes_a = bool(_CHAIN_APPEND_YES.search(text))
+        no_a = bool(_CHAIN_APPEND_NO.search(text))
+
+        if link is None:
+            if yes_l and not no_l:
+                link = True
+                reason_parts.append("link:yes")
+                confidence = "high"
+            elif no_l and not yes_l:
+                link = False
+                reason_parts.append("link:no")
+                confidence = "high"
+            elif yes_l and no_l:
+                # Conflicting cues in one blob — prefer the last line's outcome.
+                if text is last:
+                    # Count matches: last occurrence wins by position.
+                    last_yes = list(_CHAIN_LINK_YES.finditer(text))
+                    last_no = list(_CHAIN_LINK_NO.finditer(text))
+                    y_pos = last_yes[-1].start() if last_yes else -1
+                    n_pos = last_no[-1].start() if last_no else -1
+                    link = y_pos >= n_pos
+                    reason_parts.append("link:conflict→" + ("yes" if link else "no"))
+                    confidence = "medium"
+
+        if append is None:
+            if yes_a and not no_a:
+                append = True
+                reason_parts.append("append:yes")
+                confidence = "high" if confidence != "medium" else confidence
+            elif no_a and not yes_a:
+                append = False
+                reason_parts.append("append:no")
+            elif yes_a and no_a and text is last:
+                last_yes = list(_CHAIN_APPEND_YES.finditer(text))
+                last_no = list(_CHAIN_APPEND_NO.finditer(text))
+                y_pos = last_yes[-1].start() if last_yes else -1
+                n_pos = last_no[-1].start() if last_no else -1
+                append = y_pos >= n_pos
+                reason_parts.append("append:conflict→" + ("yes" if append else "no"))
+                confidence = "medium"
+
+        # First scan pass (last line) may settle both; otherwise fall through to full blob.
+        if link is not None and append is not None:
+            break
+
+    if link is None:
+        link = True
+        reason_parts.append("link:default")
+    if append is None:
+        # Explicit "add to continue chain" language also implies append when only
+        # that phrase appears without a hard-cut veto.
+        if link and last and _CHAIN_APPEND_YES.search(last):
+            append = True
+            reason_parts.append("append:from-link-phrase")
+            confidence = "high"
+        else:
+            append = False
+            reason_parts.append("append:default")
+
+    # Appending onto an existing tip only makes sense with linking enabled.
+    if append and not link:
+        append = False
+        reason_parts.append("append:cleared-no-link")
+
+    if confidence == "low" and any(
+        p.startswith("link:yes") or p.startswith("link:no") or p.startswith("append:yes")
+        for p in reason_parts
+    ):
+        confidence = "high"
+
+    return {
+        "link_continue": bool(link),
+        "append_to_chain": bool(append),
+        "reason": ",".join(reason_parts) or "default",
+        "confidence": confidence,
     }
 
 
@@ -1882,6 +2084,28 @@ def build_rich_h3_prompt(
             out = "Continue directly from the previous shot.\n\n" + base
         out = ensure_dialogue_in_h3_prompt(out, dlg, silent=silent)
         out = ensure_camera_in_h3_prompt(out, camera)
+        try:
+            from . import cinematic_craft as craft
+
+            if not craft.prose_has_second_rows(out, int(dur)):
+                ensured = craft.ensure_second_timeline(
+                    {
+                        "beats": str(shot.get("beats") or ""),
+                        "action": str(shot.get("action") or ""),
+                        "camera": camera,
+                        "h3Prompt": out,
+                        "opening_frame": str(shot.get("opening_frame") or ""),
+                        "ending_frame": str(shot.get("ending_frame") or shot.get("endFrame") or ""),
+                    },
+                    int(dur),
+                    repair=True,
+                )
+                out = craft.inject_second_rows_into_h3_prompt(
+                    out, str(ensured.get("beats") or ""), int(dur)
+                )
+                shot["beats"] = ensured.get("beats") or shot.get("beats")
+        except Exception:
+            pass
         return apply_audio_policy(out, brief)
 
     same_lock = (
@@ -1911,12 +2135,26 @@ def build_rich_h3_prompt(
         )
     )
 
+    try:
+        from . import cinematic_craft as craft
+
+        second_rows = craft.scaffold_second_rows(
+            int(dur),
+            beat=str(beats),
+            action=str(action or beats),
+            camera=str(camera or ""),
+            opening=str(shot.get("opening_frame") or shot.get("endFrame") or ""),
+            ending=str(shot.get("ending_frame") or shot.get("endFrame") or ""),
+        )
+    except Exception:
+        second_rows = f"Across {t0}–{t1}s: {beats}."
+
     if link == "continue" or (index > 0 and not shot.get("reanchor")):
         paras = [
             "Continue directly from the previous shot.",
             f"{same_lock.capitalize()}.",
             f"Story context remains: {logline}" if logline else "",
-            f"Across {t0}–{t1}s: {beats}.",
+            second_rows,
             f"The camera: {camera}.",
             atmos,
             f"{style_txt}. Stay locked in this look. Cinematic contrast, "
@@ -1941,7 +2179,7 @@ def build_rich_h3_prompt(
             ),
             char_block,
             "" if silent else f"Diegetic environment sound (NO MUSIC): {sound}.",
-            f"Across {t0}–{t1}s: {beats}.",
+            second_rows,
             f"The camera: {camera}.",
             atmos,
             f"{style_txt}. Stay locked in this look. Cinematic contrast, "

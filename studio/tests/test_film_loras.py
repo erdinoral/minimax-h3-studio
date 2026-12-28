@@ -19,17 +19,29 @@ class FilmLoras(unittest.TestCase):
         self.assertIsNone(other.get_header('Authorization'))
         self.assertEqual(same.get_header('Authorization'),'Bearer private')
 
-    def tiny(self, root):
-        path=Path(root)/"MMH3-FocusSlider-V1.safetensors"
+    def tiny(self, root, name="MMH3-FocusSlider-V1.safetensors", size=0):
+        path=Path(root)/name
         header=json.dumps({"lora_A":{"dtype":"F16","shape":[1],"data_offsets":[0,2]}}).encode()
-        path.write_bytes(len(header).to_bytes(8,"little")+header+b"\0\0")
+        raw=len(header).to_bytes(8,"little")+header+b"\0\0"
+        if size > len(raw):
+            raw += b"\0" * (size - len(raw))
+        path.write_bytes(raw)
         return path
 
     def test_tiny_valid_slider_is_ready_and_verified(self):
         with tempfile.TemporaryDirectory() as root, patch.object(loras,"LORAS_DIR",Path(root)):
-            path=self.tiny(root)
+            expected=loras.find_spec(file="MMH3-FocusSlider-V1.safetensors")["expected_bytes"]
+            path=self.tiny(root, size=expected)
             self.assertTrue(loras.file_ready(path.name))
             loras.verify_download(path,{"expected_bytes":path.stat().st_size,"sha256":hashlib.sha256(path.read_bytes()).hexdigest()})
+
+    def test_short_catalog_lora_is_not_ready(self):
+        with tempfile.TemporaryDirectory() as root, patch.object(loras,"LORAS_DIR",Path(root)):
+            path=self.tiny(root, "pika_h3_flex_ref2va_comfy_bf16.safetensors")
+            path.write_bytes(path.read_bytes() + b"\0" * (2 * 1024 * 1024))
+            self.assertGreater(path.stat().st_size, 1024 * 1024)
+            self.assertFalse(loras.file_ready(path.name))
+            self.assertFalse(loras.spec_ready(loras.find_spec(lora_id="pika-flex-ref2va")))
 
     def test_corrupt_download_cannot_be_activated(self):
         with tempfile.TemporaryDirectory() as root:

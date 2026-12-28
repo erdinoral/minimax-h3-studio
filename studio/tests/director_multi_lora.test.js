@@ -24,7 +24,7 @@ test('Director keeps five picks, disables the sixth and sends the full stack', (
     elements[id] = {boxes, querySelectorAll: () => boxes};
   }
   elements['view-cinema'] = {classList: {contains: () => false}};
-  const context = vm.createContext({$: id => elements[id], state: {loraCatalog: catalog}, updateLoraHint() {}, loraWeight: spec => spec.id === "b" ? 0 : spec.strength, appliedLoraSpec: () => null});
+  const context = vm.createContext({window: {}, $: id => elements[id], state: {loraCatalog: catalog}, updateLoraHint() {}, loraWeight: spec => spec.id === "b" ? 0 : spec.strength, appliedLoraSpec: () => null});
   const start = source.indexOf('  function selectedLoraIds(');
   const end = source.indexOf('  function collectGenerateKnobs()', start);
   vm.runInContext(source.slice(start, end), context);

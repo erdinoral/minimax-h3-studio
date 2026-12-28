@@ -16,7 +16,7 @@ class SceneAudioTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as tmp:
             name = 'h3_voice_test_trim.wav'
             (Path(tmp) / name).write_bytes(b'audio')
-            for mode in ['reference', 'original']:
+            for mode in ['reference', 'original', 'performance']:
                 env = reference_tests.SharedQueueTests().env()
                 env['REF_AUDIOS'] = Path(tmp)
                 body = env['GenerateBody'](prompt='A woman talks.', mode='t2v',
@@ -24,7 +24,7 @@ class SceneAudioTests(unittest.IsolatedAsyncioTestCase):
                 job = await env['generate'](body)
                 self.assertEqual(job['scene_audio_file'], name)
                 self.assertEqual(job['scene_audio_mode'], mode)
-                self.assertEqual(job['silent_audio'], mode == 'original')
+                self.assertEqual(job['silent_audio'], mode in ('original', 'performance'))
 
     def test_only_owned_existing_uploads_and_known_modes_are_accepted(self):
         with tempfile.TemporaryDirectory() as tmp:

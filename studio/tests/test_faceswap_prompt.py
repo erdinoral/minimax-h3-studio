@@ -27,17 +27,27 @@ class FaceSwapPromptTest(unittest.TestCase):
     def test_other_motion_roles_and_missing_video_are_preserved(self):
         text = 'Use <Video 1> as described.'
         self.assertEqual(enhance_video_ref_prompt(text, n_videos=1, role='motion'), text)
-        self.assertEqual(enhance_video_ref_prompt(text, n_videos=1, role='swap'), text)
+        swapped = enhance_video_ref_prompt(text, n_videos=1, role='swap', n_images=1)
+        self.assertIn('Source timeline lock:', swapped)
+        self.assertIn('<Picture 1> supplies that character\'s face, hair, clothing and body only', swapped)
+        self.assertIn('All scene, background, camera, framing, pose, motion and timing come from <Video 1>', swapped)
+        self.assertIn('Do not copy <Picture 1>\'s background, room, camera or composition', swapped)
+        self.assertNotIn('Preserve the source hairstyle', swapped)
+        self.assertTrue(swapped.endswith(text))
+        self.assertEqual(enhance_video_ref_prompt(swapped, n_videos=1, role='swap', n_images=1), swapped)
         locked = enhance_video_ref_prompt(text, n_videos=1, role='swap', n_images=1, face_target='person on the left')
+        self.assertIn('Source timeline lock:', locked)
         self.assertIn('Character lock: change only the person on the left.', locked)
         self.assertIn('Leave every other person and object unchanged.', locked)
         self.assertTrue(locked.endswith(text))
         self.assertEqual(locked.count('Character lock:'), 1)
+        self.assertEqual(locked.count('Source timeline lock:'), 1)
         self.assertEqual(
             enhance_video_ref_prompt(locked, n_videos=1, role='swap', n_images=1, face_target='person on the left'),
             locked,
         )
         self.assertEqual(enhance_video_ref_prompt('Portrait', n_videos=0, role='face_swap'), 'Portrait')
+        self.assertEqual(enhance_video_ref_prompt('Portrait', n_videos=0, role='swap'), 'Portrait')
 
     def test_one_binding_keeps_the_single_face_contract(self):
         original = 'Edit <Video 1>.'
@@ -81,6 +91,9 @@ class FaceSwapPromptTest(unittest.TestCase):
             {'target_id': 'f2', 'target_label': 'person on the right', 'ref_name': 'full-b.png'},
         ]
         locked = enhance_video_ref_prompt(text, n_videos=1, role='swap', n_images=2, swap_bindings=bindings)
+        self.assertIn('Source timeline lock:', locked)
+        self.assertIn('Each listed Picture supplies that character\'s face, hair, clothing and body only', locked)
+        self.assertIn('Do not copy any Picture\'s background, room, camera or composition', locked)
         self.assertIn('Character lock: Change only the person on the left using <Picture 1>.', locked)
         self.assertIn('Change only the person on the right using <Picture 2>.', locked)
         self.assertIn('Leave every other person and object unchanged.', locked)
@@ -110,6 +123,9 @@ class FaceSwapPromptTest(unittest.TestCase):
             'Use <Video 1> as described.', n_videos=1, role='swap', n_images=2,
             face_target='person on the left', background_picture=2,
         )
+        self.assertIn('Source timeline lock:', swap)
+        self.assertIn('All camera, framing, pose, motion and timing come from <Video 1>', swap)
+        self.assertNotIn('All scene, background, camera, framing, pose, motion and timing come from <Video 1>', swap)
         self.assertIn('Background lock:', swap)
         self.assertIn('<Picture 2>', swap)
         self.assertNotIn('Keep its scene, background', swap)

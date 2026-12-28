@@ -622,6 +622,19 @@ def _graph_for_mode(mode: str) -> str:
     )
 
 
+def _graph_for_shot(mode: str, body: Any = None) -> str:
+    """Motion and other reference shots run on Ref2VA even after Continuum rewrites the mode."""
+    graph = _graph_for_mode(mode)
+    if graph == "ref2va" or body is None:
+        return graph
+    if (mode or "").lower() == "continuum" and (
+        getattr(body, "ref_videos", None) or getattr(body, "ref_images", None)
+        or getattr(body, "continuum_video_follow", False)
+    ):
+        return "ref2va"
+    return graph
+
+
 MOTION_SWAP_SOURCE_LOCK_ID = "pika-flex-ref2va"
 
 
@@ -652,6 +665,18 @@ def _with_motion_swap_source_lock(body: Any, mode: str) -> None:
     if role not in ("swap", "face_swap"):
         return
     names = _lora_names(body)
+    fl2va = find_spec(lora_id="pika-flex-fl2va")
+    ref2va = find_spec(lora_id=MOTION_SWAP_SOURCE_LOCK_ID)
+    if fl2va and fl2va.get("file") in names and ref2va and ref2va.get("file"):
+        names = list(dict.fromkeys(ref2va["file"] if name == fl2va["file"] else name for name in names))
+        body.lora_name = "|".join(names)
+        strengths = dict(getattr(body, "lora_strengths", None) or {})
+        strengths.pop(fl2va["file"], None)
+        strengths[ref2va["file"]] = float(ref2va.get("strength") or 1.0)
+        body.lora_strengths = strengths
+        if (getattr(body, "lora_id", None) or "") in ("", "pika-flex-fl2va"):
+            body.lora_id = ref2va.get("id") or MOTION_SWAP_SOURCE_LOCK_ID
+            body.lora_strength = strengths[ref2va["file"]]
     if _has_speed_lora(names):
         return
     spec = find_spec(lora_id=MOTION_SWAP_SOURCE_LOCK_ID)
@@ -673,7 +698,7 @@ def _with_motion_swap_source_lock(body: Any, mode: str) -> None:
 
 def _lora_src_for_shot(body: Any, bound: Optional[dict[str, Any]], mode: str):
     """Pick a LoRA that actually applies on this shot's graph."""
-    graph = _graph_for_mode(mode)
+    graph = _graph_for_shot(mode, body)
 
     class LoraSrc:
         lora_id = ""
@@ -831,7 +856,7 @@ def _lora_for_graph(job: dict) -> tuple[Optional[str], float | dict[str, float]]
     graph = "ref2va" if mode in ("ref", "face", "v2v", "face_continue", "audio_continue") else "fl2va"
     if job.get("scene_audio_file") and job.get("scene_audio_mode") in ("reference", "performance"):
         graph = "ref2va"
-    if mode == "continuum" and (job.get("ref_images") or job.get("continuum_ref_video")):
+    if mode == "continuum" and (job.get("ref_images") or job.get("ref_videos") or job.get("continuum_ref_video")):
         graph = "ref2va"
     usable = []
     for item in name.split("|")[:5]:
@@ -3220,6 +3245,11 @@ async def generate(body: GenerateBody):
         )
     if continue_aspect:
         body.aspect = continue_aspect
+    swap_role = (body.v2v_role or "").strip().lower() if mode == "v2v" else ""
+    if swap_role in ("face_swap", "swap") and ref_videos:
+        source = _existing_ref_video_path(ref_videos[0])
+        if source is not None:
+            body.aspect = await _aspect_locked_to_source(source, swap_role)
     w, h = resolve_size(body.aspect, body.quality)
     seed = body.seed if body.seed >= 0 else int(time.time() * 1000) % (2**53)
     steps = body.steps if body.steps and body.steps > 0 else 20
@@ -3601,12 +3631,35 @@ async def _face_swap_reference(name: str) -> str:
         return name
 
 
-def _ref_video_path(name: str) -> Path:
+def _existing_ref_video_path(name: str) -> Optional[Path]:
     safe = Path(str(name or "")).name
     for folder in (COMFY_INPUT, REF_VIDEOS):
         if safe and (folder / safe).is_file():
             return folder / safe
-    raise HTTPException(400, "Motion reference video not found; upload the video again")
+    return None
+
+
+def _ref_video_path(name: str) -> Path:
+    source = _existing_ref_video_path(name)
+    if source is None:
+        raise HTTPException(400, "Motion reference video not found; upload the video again")
+    return source
+
+
+async def _aspect_locked_to_source(source: Path, role: str) -> str:
+    label = "FaceSwap" if role == "face_swap" else "Character Swap"
+    try:
+        source_info = await asyncio.to_thread(video_labels.probe, source)
+        width = float(source_info["width"])
+        height = float(source_info["height"])
+        if width <= 0 or height <= 0:
+            raise ValueError("empty size")
+        ratio = width / height
+    except (OSError, RuntimeError, ValueError, KeyError, ZeroDivisionError, TypeError) as exc:
+        raise HTTPException(400, f"Could not read the source video dimensions for {label}") from exc
+    return min(ASPECT_PRESETS, key=lambda key: abs(math.log(ratio / (
+        ASPECT_PRESETS[key][0] / ASPECT_PRESETS[key][1]
+    ))))
 
 
 @app.post("/api/motion-transfer/long")
@@ -3624,16 +3677,9 @@ async def motion_transfer_long(body: MotionTransferLongBody):
     seconds = await asyncio.to_thread(motion_long.probe_seconds, source)
     if not motion_long.MIN_SECONDS - 0.05 <= seconds <= motion_long.MAX_SECONDS + 0.5:
         raise HTTPException(400, f"Motion video is {seconds:.1f} s — it must be 4–60 s")
-    if (body.v2v_role or "").strip().lower() == "face_swap":
-        try:
-            source_info = await asyncio.to_thread(video_labels.probe, source)
-            ratio = source_info["width"] / source_info["height"]
-        except (OSError, RuntimeError, ValueError, KeyError, ZeroDivisionError) as exc:
-            raise HTTPException(400, "Could not read the source video dimensions for FaceSwap") from exc
-        aspect = min(ASPECT_PRESETS, key=lambda key: abs(math.log(ratio / (
-            ASPECT_PRESETS[key][0] / ASPECT_PRESETS[key][1]
-        ))))
-        body = body.model_copy(update={"aspect": aspect})
+    swap_role = (body.v2v_role or "").strip().lower()
+    if swap_role in ("face_swap", "swap"):
+        body = body.model_copy(update={"aspect": await _aspect_locked_to_source(source, swap_role)})
     if body.join_method not in ("parts", "continuum"):
         raise HTTPException(400, "Unknown Motion Transfer join method")
     try:
@@ -4970,6 +5016,13 @@ async def upload_ref_video(file: UploadFile = File(...), start: Optional[float] 
         comfy_name = await comfy.upload_video(dest, local_name)
     except Exception as e:
         raise HTTPException(502, f"Comfy video upload error: {e}") from e
+    width = height = None
+    try:
+        source_info = await asyncio.to_thread(video_labels.probe, dest)
+        width = int(source_info.get("width") or 0) or None
+        height = int(source_info.get("height") or 0) or None
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError):
+        width = height = None
     return {
         "id": rid,
         "name": comfy_name,
@@ -4977,6 +5030,8 @@ async def upload_ref_video(file: UploadFile = File(...), start: Optional[float] 
         "url": f"/api/ref-videos/{local_name}",
         "bytes": size,
         "kind": "video",
+        "width": width,
+        "height": height,
         "source_filename": source_name,
         "trim": {"start": start, "end": end} if start is not None else None,
     }

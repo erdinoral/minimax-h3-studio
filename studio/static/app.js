@@ -105,14 +105,25 @@
   let pendingSpeedSpectrumApply = Promise.resolve(true);
   let pendingDraftLoraApply = Promise.resolve(true);
   let draftLoraRequest = 0;
-  // Pika Flex FL2VA is the draft adapter; Ref2VA jobs swap to the companion file on the server.
+  // Scene draft uses Pika Flex FL2VA. Motion draft uses the Ref2VA companion.
   // Medium is the older undistilled 12-step recipe and does not take a speed LoRA.
   const DRAFT_LORA_ID = "pika-flex-fl2va";
   const DRAFT_LORA_FILE = "pika_h3_flex_fl2va_comfy_bf16.safetensors";
   const DRAFT_LORA_STEPS = 6;
   const DRAFT_LORA_COMPANION_ID = "pika-flex-ref2va";
+  const DRAFT_LORA_COMPANION_FILE = "pika_h3_flex_ref2va_comfy_bf16.safetensors";
   const OLD_DRAFT_LORA_IDS = ["erosmax-beta1-fl2v-4step", "lightx2v-fl2v-4step-v12", "lightx2v-hybrid-r48"];
   const SPEED_LORA_PROFILES = ["draft"];
+
+  function motionDraftActive() {
+    return state.studioWorkspace === "motion";
+  }
+
+  function draftLoraChoice() {
+    return motionDraftActive()
+      ? { id: DRAFT_LORA_COMPANION_ID, file: DRAFT_LORA_COMPANION_FILE }
+      : { id: DRAFT_LORA_ID, file: DRAFT_LORA_FILE };
+  }
 
   function prepareDraftLora(kind) {
     const request = ++draftLoraRequest;
@@ -122,7 +133,8 @@
       syncLoraSelection(selectedLoraIds().filter(id => {
         const item = state.loraCatalog.find(row => row.id === id);
         return id !== DRAFT_LORA_ID && id !== DRAFT_LORA_COMPANION_ID && !OLD_DRAFT_LORA_IDS.includes(id) &&
-          item?.file !== DRAFT_LORA_FILE && !item?.preset && item?.category !== "speed";
+          item?.file !== DRAFT_LORA_FILE && item?.file !== DRAFT_LORA_COMPANION_FILE &&
+          !item?.preset && item?.category !== "speed";
       }), false);
       return;
     }
@@ -130,19 +142,21 @@
     ensureCinema().steps = DRAFT_LORA_STEPS;
     pendingDraftLoraApply = (async () => {
       if (!state.loraCatalog.length) await loadLoras();
-      const spec = state.loraCatalog.find(item => item.id === DRAFT_LORA_ID || item.file === DRAFT_LORA_FILE);
+      const choice = draftLoraChoice();
+      const spec = state.loraCatalog.find(item => item.id === choice.id || item.file === choice.file);
       const en = typeof window === "undefined" || window.h3Lang?.() !== "tr";
       if (!spec) throw Error(en
         ? "Draft LoRA not found. Update Studio and try again."
         : "Taslak LoRA bulunamadı. Studio'yu güncelleyip yeniden deneyin.");
-      const companion = state.loraCatalog.find(item => item.id === DRAFT_LORA_COMPANION_ID);
+      const otherId = choice.id === DRAFT_LORA_ID ? DRAFT_LORA_COMPANION_ID : DRAFT_LORA_ID;
+      const companion = state.loraCatalog.find(item => item.id === otherId);
       const ready = await downloadCatalogLora(spec, false);
       if (companion) {
         try {
           await downloadCatalogLora(companion, false);
         } catch (error) {
-          // Motion and other Ref2VA jobs need the matching speed adapter.
-          if (state.studioWorkspace === "motion") throw error;
+          // Motion draft cannot fall back to the FL2VA adapter.
+          if (motionDraftActive()) throw error;
         }
       }
       if (request !== draftLoraRequest) return true;
@@ -151,7 +165,8 @@
         : "Taslak LoRA indirilemedi.");
       const ids = selectedLoraIds().filter(id => {
         const item = state.loraCatalog.find(row => row.id === id);
-        return item && item.file !== DRAFT_LORA_FILE && id !== DRAFT_LORA_COMPANION_ID &&
+        return item && item.file !== DRAFT_LORA_FILE && item.file !== DRAFT_LORA_COMPANION_FILE &&
+          id !== DRAFT_LORA_ID && id !== DRAFT_LORA_COMPANION_ID &&
           !item.preset && item.category !== "speed";
       });
       // Keep character/style adapters; replace other acceleration adapters.
@@ -1801,7 +1816,13 @@
           url: data.url || "#",
           kind: "video",
           seconds: usedSec,
+          width: Number(data.width) || null,
+          height: Number(data.height) || null,
         });
+        if (gridId === "v2v-video-thumbs") {
+          const aspect = aspectFromClip({ width: data.width, height: data.height });
+          if (aspect) setAspect(aspect);
+        }
       } catch (e) {
         toast(String(e.message || e));
       } finally {
@@ -10176,6 +10197,10 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
     if (next === "motion" && state.produceMode !== "v2v") setProduceMode("v2v");
     if (next === "motion") prefetchMotionLoras();
     if (next === "scene" && (state.produceMode === "v2v" || state.produceMode === "cinema")) setProduceMode("t2v");
+    if (changed && (previous === "motion" || next === "motion") &&
+        document.querySelector?.("#speed-chips [data-speed].on")?.dataset.speed === "draft") {
+      prepareDraftLora("draft");
+    }
     if (changed) {
       if (next !== "influencer" && next !== "audio") setProdLane(next === "music" ? "scene" : next);
       if (next === "director") {
@@ -11922,7 +11947,7 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
     if (isSwap && !prompt && (state.v2vImages.length || multiSwap)) {
       prompt = multiSwap
         ? multiCharacterSwapPrompt(multiBindings)
-        : `Replace the main person in <Video 1> with the character in <Picture 1>. Keep the reference character face, hair and clothing. Follow the source pose, gaze, expression and movement. ${state.v2vBackground.length ? "Keep the camera and other people, and replace the background with the uploaded background image." : "Preserve the scene, camera and other people."} No added dialogue, captions or cuts.`;
+        : `<Video 1> is the source video to edit. Replace the main person in <Video 1> with the character in <Picture 1>. <Picture 1> supplies that character's face, hair, clothing and body only. Follow the source pose, gaze, expression and movement. Do not copy <Picture 1>'s background, room or camera. ${state.v2vBackground.length ? "Keep the source camera and other people, and replace the background with the uploaded background image." : "Preserve the source scene, camera and other people."} No added dialogue, captions or cuts.`;
     }
     const faceSwapEnabled = isV2v && !isSwap && !!$("v2v-face-swap")?.checked;
     const isFaceSwap = faceSwapEnabled && (state.v2vImages.length > 0 || multiSwap);
@@ -12081,6 +12106,22 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
         if ($("v2v-face-lock")?.checked && faceLockLabel && !multiSwap) body.face_lock = faceLockLabel;
         addLoraToBody(body, faceLora);
         await attachMotionSwapSourceLock(body);
+      }
+      if (isV2v) {
+        const draftFiles = [DRAFT_LORA_FILE, DRAFT_LORA_COMPANION_FILE];
+        const names = String(body.lora_name || "").split("|").filter(Boolean);
+        if (names.some((name) => draftFiles.includes(name)) || draftFiles.includes(body.lora_id) ||
+            body.lora_id === DRAFT_LORA_ID || body.lora_id === DRAFT_LORA_COMPANION_ID) {
+          const kept = names.filter((name) => !draftFiles.includes(name));
+          body.lora_name = [DRAFT_LORA_COMPANION_FILE, ...kept].join("|");
+          body.lora_strengths = { ...(body.lora_strengths || {}) };
+          delete body.lora_strengths[DRAFT_LORA_FILE];
+          body.lora_strengths[DRAFT_LORA_COMPANION_FILE] = 1.0;
+          if (!body.lora_id || body.lora_id === DRAFT_LORA_ID || body.lora_id === DRAFT_LORA_COMPANION_ID) {
+            body.lora_id = DRAFT_LORA_COMPANION_ID;
+            body.lora_strength = 1.0;
+          }
+        }
       }
       if (isSwap) {
         body.v2v_role = "swap";
@@ -12518,9 +12559,9 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
     const lines = bindings.map((item, index) =>
       `Replace the ${item.target_label} in <Video 1> with the character in <Picture ${index + 1}>.`
     );
-    return lines.join(" ")
-      + " Keep each replacement character's face, hair and clothing. Follow the source pose, gaze, expression and movement. "
-      + "Preserve the scene, camera and every unlisted person. No added dialogue, captions or cuts.";
+    return `<Video 1> is the source video to edit. ${lines.join(" ")} `
+      + "Each Picture supplies that character's face, hair, clothing and body only. Follow the source pose, gaze, expression and movement. "
+      + "Do not copy any Picture's background, room or camera. Preserve the source scene, camera and every unlisted person. No added dialogue, captions or cuts.";
   }
 
   function multiCharacterLockPrompt(bindings) {
@@ -12638,7 +12679,18 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
   async function attachMotionSwapSourceLock(body) {
     // Orta/Kalite drop the draft speed adapter, but Character Swap / Face Swap
     // still need Pika Ref2VA so the source shot stays put and only the person changes.
-    const names = String(body.lora_name || "").split("|").filter(Boolean);
+    let names = String(body.lora_name || "").split("|").filter(Boolean);
+    if (names.includes(DRAFT_LORA_FILE)) {
+      names = [...new Set(names.map((name) => name === DRAFT_LORA_FILE ? DRAFT_LORA_COMPANION_FILE : name))];
+      body.lora_name = names.join("|");
+      body.lora_strengths = { ...(body.lora_strengths || {}) };
+      delete body.lora_strengths[DRAFT_LORA_FILE];
+      body.lora_strengths[DRAFT_LORA_COMPANION_FILE] = 1.0;
+      if (!body.lora_id || body.lora_id === DRAFT_LORA_ID) {
+        body.lora_id = DRAFT_LORA_COMPANION_ID;
+        body.lora_strength = 1.0;
+      }
+    }
     const hasSpeed = names.some((file) => {
       const spec = (state.loraCatalog || []).find((item) => item.file === file);
       return spec && (spec.category === "speed" || (spec.preset && spec.steps));

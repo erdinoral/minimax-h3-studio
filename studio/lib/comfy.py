@@ -270,28 +270,42 @@ def enhance_video_ref_prompt(
                 f"Character lock: change only the {target}. "
                 "Leave every other person and object unchanged.\n\n"
             )
-        if has_tags:
+        if "Source timeline lock:" in prompt:
             result = f"{lock}{prompt}".strip()
         else:
-            subject = (
-                "Replace only the listed people with their matching Picture references, matching "
-                if multi else
-                f"Replace only the subject named below with the subject shown in {pics}, matching "
+            if multi:
+                appearance = (
+                    "Replace only the listed people with their matching Picture references. "
+                    "Each listed Picture supplies that character's face, hair, clothing and body only. "
+                )
+                scene = (
+                    f"All camera, framing, pose, motion and timing come from {tags}. "
+                    "Do not copy any Picture's camera or composition. "
+                    if background_picture else
+                    f"All scene, background, camera, framing, pose, motion and timing come from {tags}. "
+                    "Do not copy any Picture's background, room, camera or composition. "
+                )
+                motion = "Match each listed source person's pose, gaze, expression and movement. "
+            else:
+                appearance = (
+                    f"Replace the selected person in {tags} with the character in {pics}. "
+                    f"{pics} supplies that character's face, hair, clothing and body only. "
+                )
+                scene = (
+                    f"All camera, framing, pose, motion and timing come from {tags}. "
+                    f"Do not copy {pics}'s camera or composition. "
+                    if background_picture else
+                    f"All scene, background, camera, framing, pose, motion and timing come from {tags}. "
+                    f"Do not copy {pics}'s background, room, camera or composition. "
+                )
+                motion = "Match the source pose, gaze, expression and movement. "
+            source_lock = (
+                f"Source timeline lock: preserve {tags} from its first frame through its last frame. "
+                f"{appearance}{scene}{motion}"
+                "Preserve every other person and object. "
+                "Preserve the source audio and its synchronization."
             )
-            keep = (
-                "Keep its camera movement, framing, timing, lighting and every "
-                "other person and object unchanged. "
-                if background_picture else
-                "Keep its scene, background, camera movement, framing, timing, lighting and every "
-                "other person and object unchanged. "
-            )
-            result = (
-                f"{lock}{tags} {'is the source video' if n_videos == 1 else 'are the source videos'} to edit. "
-                f"{keep}{subject}"
-                "its appearance exactly while keeping the original "
-                "motion, pose, scale and contact with the scene.\n\n"
-                f"{prompt}"
-            ).strip()
+            result = (f"{source_lock}\n\n{lock}{prompt}" if prompt else f"{source_lock}\n\n{lock}".strip()).strip()
         if background_picture and "Background lock:" not in result:
             result = f"{_background_lock(tags, background_picture)}\n\n{result}".strip()
         return result

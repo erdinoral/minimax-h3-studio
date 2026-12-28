@@ -94,6 +94,16 @@ class MotionContinuumEndpoint(unittest.TestCase):
         self.assertEqual(run.swap_bindings, bindings)
         self.assertEqual(run.ref_images, ["a.png", "b.png"])
 
+    def test_character_swap_locks_aspect_to_the_source_video(self):
+        _, run, _ = self.queue(15.0, v2v_role="swap", ref_images=["hero.png"], aspect="16:9")
+        self.assertEqual(run.aspect, "9:16")
+        self.assertEqual((run.v2v_role, run.ref_images), ("swap", ["hero.png"]))
+
+    def test_plain_motion_keeps_the_requested_aspect(self):
+        _, run, _ = self.queue(15.0, aspect="16:9")
+        self.assertEqual(run.aspect, "16:9")
+        self.assertIsNone(run.v2v_role)
+
     def test_original_soundtrack_is_uploaded_for_the_mouth(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)

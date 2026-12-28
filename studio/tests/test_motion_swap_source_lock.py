@@ -37,13 +37,16 @@ class MotionSwapSourceLockTests(unittest.TestCase):
             server._with_motion_swap_source_lock(body, "v2v")
         self.assertIn(PIKA["file"], body.lora_name.split("|"))
 
-    def test_draft_pika_is_left_alone(self):
-        body = self.body(lora_name=f"{loras.find_spec(lora_id='pika-flex-fl2va')['file']}|{SWAP}",
-                         lora_id="pika-flex-fl2va", steps=6, sampler="lcm")
+    def test_draft_pika_fl2va_is_replaced_with_ref2va(self):
+        fl2va = loras.find_spec(lora_id="pika-flex-fl2va")["file"]
+        body = self.body(lora_name=f"{fl2va}|{SWAP}",
+                         lora_id="pika-flex-fl2va", steps=6, sampler="lcm",
+                         lora_strengths={fl2va: 1.0, SWAP: 1.0})
         with patch.object(server, "spec_ready", return_value=True):
             server._with_motion_swap_source_lock(body, "v2v")
-        self.assertEqual(body.lora_name.split("|")[0], loras.find_spec(lora_id="pika-flex-fl2va")["file"])
-        self.assertNotIn(PIKA["file"], body.lora_name.split("|"))
+        self.assertEqual(body.lora_name.split("|"), [PIKA["file"], SWAP])
+        self.assertEqual(body.lora_id, "pika-flex-ref2va")
+        self.assertNotIn(fl2va, body.lora_name.split("|"))
 
     def test_motion_transfer_does_not_get_the_swap_lock(self):
         body = self.body(v2v_role="", lora_name="", lora_id="")
@@ -61,6 +64,27 @@ class MotionSwapSourceLockTests(unittest.TestCase):
             with self.assertRaises(server.HTTPException) as caught:
                 server._with_motion_swap_source_lock(body, "v2v")
         self.assertEqual(caught.exception.status_code, 400)
+
+    def test_continuum_motion_shot_remaps_the_fl2va_draft(self):
+        fl2va = loras.find_spec(lora_id="pika-flex-fl2va")
+        body = SimpleNamespace(lora_name=fl2va["file"], lora_id="pika-flex-fl2va",
+                               lora_strength=1.0, lora_strengths={fl2va["file"]: 1.0},
+                               ref_videos=["clip.mp4"], sheet_job=False)
+        with patch.object(server, "spec_ready", return_value=True):
+            src, graph = server._lora_src_for_shot(body, None, "continuum")
+        self.assertEqual(graph, "ref2va")
+        self.assertEqual(src.lora_name, PIKA["file"])
+        self.assertEqual(src.lora_id, "pika-flex-ref2va")
+
+    def test_scene_draft_stays_on_fl2va(self):
+        fl2va = loras.find_spec(lora_id="pika-flex-fl2va")
+        body = SimpleNamespace(lora_name=fl2va["file"], lora_id="pika-flex-fl2va",
+                               lora_strength=1.0, lora_strengths={fl2va["file"]: 1.0},
+                               sheet_job=False)
+        with patch.object(server, "spec_ready", return_value=True):
+            src, graph = server._lora_src_for_shot(body, None, "t2v")
+        self.assertEqual(graph, "fl2va")
+        self.assertEqual(src.lora_name, fl2va["file"])
 
     def test_locked_swap_uses_the_six_step_lcm_recipe(self):
         body = self.body()

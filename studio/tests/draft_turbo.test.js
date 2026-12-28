@@ -84,6 +84,30 @@ test('draft downloads the Ref2VA companion after the FL2VA adapter', async () =>
   assert.deepEqual(order, ['pika-flex-fl2va', 'pika-flex-ref2va']);
 });
 
+test('motion draft fails closed when the Ref2VA adapter cannot download', async () => {
+  const {context, messages} = setup(async spec => {
+    if (spec.id === 'pika-flex-ref2va') throw Error('download failed');
+    return {...spec, ready: true};
+  });
+  context.state.studioWorkspace = 'motion';
+  context.prepareDraftLora('draft');
+  await assert.rejects(context.waitForDraftLora(), /LoRA/);
+  assert.equal(messages[0], 'download failed');
+});
+
+test('motion draft selects Pika Flex Ref2VA and downloads the FL2VA companion second', async () => {
+  const order = [];
+  const {context, selected} = setup(async spec => {
+    order.push(spec.id);
+    return {...spec, ready: true};
+  });
+  context.state.studioWorkspace = 'motion';
+  context.prepareDraftLora('draft');
+  await context.waitForDraftLora();
+  assert.deepEqual(selected, ['actor', 'pika-flex-ref2va']);
+  assert.deepEqual(order, ['pika-flex-ref2va', 'pika-flex-fl2va']);
+});
+
 test('quality drops every speed adapter, including the old Hybrid draft', async () => {
   const {context, selected} = setup();
   selected.push('erosmax-beta1-fl2v-4step', 'lightx2v-fl2v-4step-v12', 'lightx2v-hybrid-r48');

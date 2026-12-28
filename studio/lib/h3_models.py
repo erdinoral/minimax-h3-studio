@@ -56,6 +56,11 @@ def defaults() -> dict[str, str]:
     }
 
 
+def factory_selection() -> dict[str, str]:
+    """Empty slots mean the working MiniMax defaults: INT8, NVFP4, FP16 VAE."""
+    return {k: "" for k in SLOT_KEYS}
+
+
 def _list_dir(*rel: str) -> list[str]:
     names: set[str] = set()
     for r in rel:
@@ -135,7 +140,7 @@ def save(patch: dict[str, Any]) -> dict[str, str]:
 
 
 def reset() -> dict[str, str]:
-    empty = {k: "" for k in SLOT_KEYS}
+    empty = factory_selection()
     SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
     SETTINGS_PATH.write_text(
         json.dumps(empty, indent=2, ensure_ascii=False) + "\n",

@@ -15795,10 +15795,8 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
     const ram = Number($("hardware-ram").value);
     const vram = Number($("hardware-vram").value);
     if (!$("hardware-gpu").value || !(ram > 0 && vram > 0)) return null;
-    // lowMemory drives INT4 + Comfy Low-VRAM MLP chunking (no separate UI switch).
-    if (vram < 12 || ram < 24) return { quality: "480", lowMemory: true };
-    if (vram < 20 || ram < 40) return { quality: "736", lowMemory: false };
-    return { quality: "768", lowMemory: false };
+    // Fresh installs stay on the working MiniMax stack: INT8, FP16 VAE, Low VRAM off, 736p / 20 steps.
+    return { quality: "736", lowMemory: false };
   }
 
   function showHardwareRecommendation() {
@@ -15813,11 +15811,15 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
     const response = await fetch("/api/h3-acceleration", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(
-        enabled
-          ? { low_vram_enabled: true, low_vram_profile: "low_vram", low_vram_prefetch: "keep" }
-          : { low_vram_enabled: false }
-      ),
+      body: JSON.stringify({
+        spectrum_enabled: true,
+        spectrum_preset: "balanced",
+        sparse_enabled: true,
+        sage_enabled: true,
+        low_vram_enabled: !!enabled,
+        low_vram_profile: "low_vram",
+        low_vram_prefetch: "keep",
+      }),
     });
     if (response.ok) return { ok: true };
     let detail = "";
@@ -15873,26 +15875,9 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
   const hardwareSetup = $("hardware-onboarding");
   const hardwarePendingKey = "h3.hardwarePendingModel";
   async function activateHardwareModel() {
-    const filename = localStorage.getItem(hardwarePendingKey);
-    if (!filename) return false;
-    const catalog = await fetch("/api/h3-models");
-    if (!catalog.ok) throw Error(tt("settings.h3Fail"));
-    const { options } = await catalog.json();
-    if (!options?.unet?.includes(filename)) return false;
-    const downloads = await fetch("/api/models/downloads");
-    if (!downloads.ok) throw Error(tt("settings.h3Fail"));
-    if (!(await downloads.json()).items.some(item => item.id === "shared" && item.installed)) return false;
-    if (localStorage.getItem(hardwarePendingKey) !== filename) return false;
-    const response = await fetch("/api/h3-models", {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ unet: filename }),
-    });
-    const result = await response.json();
-    if (!response.ok || result.resolved?.fl2va?.unet !== filename) throw Error(tt("settings.h3Fail"));
-    if (localStorage.getItem(hardwarePendingKey) === filename) localStorage.removeItem(hardwarePendingKey);
-    void loadH3Models();
-    window.dispatchEvent(new Event("h3-model-selection-changed"));
-    return true;
+    // Older setup stored INT4 here. Fresh installs stay on the MiniMax defaults.
+    if (localStorage.getItem(hardwarePendingKey)) localStorage.removeItem(hardwarePendingKey);
+    return false;
   }
 
   let hardwareActivation;
@@ -15921,10 +15906,7 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
       const introspection = await fetch("/api/models/downloads");
       if (!introspection.ok) throw Error(tt("settings.h3Fail"));
       const downloads = await introspection.json();
-      const id = profile.lowMemory ? "fl2va-int4" : "fl2va";
-      const filename = profile.lowMemory ? "minimax_h3_fl2va_pruned_int4_convrot.safetensors"
-        : "minimax_h3_fl2va_pruned_int8_convrot.safetensors";
-      const ids = ["shared", id, "ref2va"];
+      const ids = ["shared", "fl2va", "ref2va"];
       if (!ids.every(key => downloads.items.some(item => item.id === key))) {
         throw Error(tt("settings.hardwareCatalogMissing"));
       }
@@ -15934,14 +15916,20 @@ async function pullCinemaLibraryAsset(kind, libraryId) {
         body: JSON.stringify({ ids: missing.map(item => item.id) }),
       });
       if (!response.ok) throw Error(tt("settings.h3Fail"));
-      localStorage.setItem(hardwarePendingKey, filename);
-      if (!missing.some(item => item.id === "shared")) await syncHardwareModel();
-      window.dispatchEvent(new Event("h3-model-files-changed"));
+      localStorage.removeItem(hardwarePendingKey);
+      const resetModels = await fetch("/api/h3-models", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reset: true }),
+      });
+      const resetResult = await resetModels.json();
+      if (!resetModels.ok || resetResult.resolved?.fl2va?.vae !== "minimax_h3_video_vae_fp16.safetensors") {
+        throw Error(tt("settings.h3Fail"));
+      }
+      await loadH3Models();
+      window.dispatchEvent(new Event("h3-model-selection-changed"));
       const modelNote = missing.length ? tt("settings.hardwareQueued") : tt("settings.hardwareModelReady");
-      const lowVram = await applyHardwareLowVram(!!profile.lowMemory);
-      const lowVramNote = profile.lowMemory
-        ? (lowVram.ok ? tt("settings.hardwareLowVramApplied") : tt("settings.hardwareLowVramMissing"))
-        : (lowVram.ok ? "" : "");
+      const lowVram = await applyHardwareLowVram(false);
+      const lowVramNote = lowVram.ok ? "" : tt("settings.h3Fail");
       setDuration(5);
       setQuality(profile.quality);
       $("steps").value = "20";

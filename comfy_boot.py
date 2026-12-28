@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import atexit
 import gc
+import importlib
 import importlib.util
 import runpy
 import shutil
@@ -138,14 +139,8 @@ def _retry_weight_read(call):
     return None
 
 
-def install_weight_read_retry() -> bool:
-    """Wrap aimdo reads before Comfy imports them. Survives Comfy git pull."""
-    try:
-        import comfy_aimdo.host_buffer as host_buffer
-    except Exception as exc:
-        print(f"[H3] weight read retry skipped: {exc}", file=sys.stderr, flush=True)
-        return False
-
+def _wrap_weight_reads(host_buffer) -> bool:
+    """Retry the two aimdo read entry points. host_buffer must already see a live lib."""
     read_file = host_buffer.read_file_to_device
     if not getattr(read_file, "_h3_weight_read_retry", False):
         def read_file_to_device(*args, **kwargs):
@@ -162,6 +157,75 @@ def install_weight_read_retry() -> bool:
         read_file_slice._h3_weight_read_retry = True
         host_buffer.HostBuffer.read_file_slice = read_file_slice
     print("[H3] weight read retry installed", flush=True)
+    return True
+
+
+def _ensure_live_host_buffer():
+    """Return host_buffer bound to the native library loaded by aimdo init.
+
+    ``host_buffer`` copies ``control.lib`` at import time. An import before
+    ``control.init`` leaves that copy as None, and HostBuffer then crashes
+    with ``'NoneType' object has no attribute 'hostbuf_allocate'``.
+    """
+    import comfy_aimdo.control as control
+
+    live = getattr(control, "lib", None)
+    if live is None:
+        return None
+    try:
+        import comfy_aimdo.host_buffer as host_buffer
+    except Exception as exc:
+        print(f"[H3] weight read retry skipped: {exc}", file=sys.stderr, flush=True)
+        return None
+    if getattr(host_buffer, "lib", None) is not None:
+        return host_buffer
+    spec = getattr(host_buffer, "__spec__", None)
+    if spec is not None and getattr(spec, "loader", None) is not None:
+        host_buffer = importlib.reload(host_buffer)
+    else:
+        host_buffer.lib = live
+    if getattr(host_buffer, "lib", None) is None:
+        print("[H3] weight read retry skipped: aimdo host buffer stayed unloaded",
+              file=sys.stderr, flush=True)
+        return None
+    print("[H3] aimdo host buffer rebound after init", flush=True)
+    return host_buffer
+
+
+def _install_weight_read_retry_after_aimdo() -> bool:
+    """Wrap aimdo reads only after the native library is live."""
+    host_buffer = _ensure_live_host_buffer()
+    if host_buffer is None:
+        print("[H3] weight read retry skipped: aimdo library is not loaded",
+              file=sys.stderr, flush=True)
+        return False
+    return _wrap_weight_reads(host_buffer)
+
+
+def install_weight_read_retry() -> bool:
+    """Wrap aimdo reads after Comfy loads the native library. Survives Comfy git pull."""
+    try:
+        import comfy_aimdo.control as control
+    except Exception as exc:
+        print(f"[H3] weight read retry skipped: {exc}", file=sys.stderr, flush=True)
+        return False
+
+    if getattr(control.init, "_h3_weight_read_retry", False):
+        return True
+
+    original_init = control.init
+
+    def init(*args, **kwargs):
+        ok = original_init(*args, **kwargs)
+        if ok:
+            _install_weight_read_retry_after_aimdo()
+        return ok
+
+    init._h3_weight_read_retry = True
+    control.init = init
+    loaded = sys.modules.get("comfy_aimdo.host_buffer")
+    if loaded is not None and getattr(loaded, "lib", None) is not None:
+        return _wrap_weight_reads(loaded)
     return True
 
 

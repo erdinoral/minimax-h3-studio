@@ -2,6 +2,12 @@
 
 Optional H3 tools: [LightVAE decoder, ColorAnchor, Spectrum and Meridian prerequisites](studio/docs/OPTIONAL_H3_EXTRAS.md).
 
+## Update #8
+
+Comfy binds the model-weight library after startup. A job no longer stops with `AttributeError: 'NoneType' object has no attribute 'hostbuf_allocate'`. The Start log prints `[H3] weight read retry installed`.
+
+Update through Pinokio, then stop and start Studio so Comfy boots again.
+
 ## Update #7
 
 Comfy retries a Windows model-weight read that fails with `hostbuf_file_reader_read failed`. The Start log prints `[H3] weight read retry installed`. If the same read fails four times, the job still stops.

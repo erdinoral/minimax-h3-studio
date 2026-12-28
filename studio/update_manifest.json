@@ -1,6 +1,6 @@
 {
-  "number": 7,
+  "number": 8,
   "label_tr": "Güncelleme var",
   "label_en": "Update available",
-  "notes": "Update #7: A failed Windows model-weight read is retried. If the same read fails four times, the job still stops."
+  "notes": "Update #8: Comfy binds the model-weight library after startup, so jobs no longer stop with hostbuf_allocate."
 }

@@ -1,6 +1,6 @@
 {
-  "number": 6,
+  "number": 7,
   "label_tr": "Güncelleme var",
   "label_en": "Update available",
-  "notes": "Update #6: Incomplete LoRA and model files download again. Motion and hardware setup also fetch the Ref2VA model. Director replies follow the Studio language."
+  "notes": "Update #7: A failed Windows model-weight read is retried. If the same read fails four times, the job still stops."
 }

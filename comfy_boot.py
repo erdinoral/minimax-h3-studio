@@ -8,10 +8,12 @@ before main.py loads. Studio already tracks progress via its own API.
 from __future__ import annotations
 
 import atexit
+import gc
 import importlib.util
 import runpy
 import shutil
 import sys
+import time
 from pathlib import Path
 
 MANAGER_NAME = "ComfyUI-Manager"
@@ -115,6 +117,54 @@ def load_accelerator_setup(studio_lib: Path):
     return module
 
 
+_WEIGHT_READ_ERRORS = (
+    "hostbuf_file_reader_read failed",
+    "HostBuffer.read_file_slice failed",
+)
+
+
+def _retry_weight_read(call):
+    """Retry one Comfy weight read when Windows drops it with a transient aimdo error."""
+    for attempt in range(4):
+        try:
+            return call()
+        except RuntimeError as exc:
+            text = str(exc)
+            if not any(marker in text for marker in _WEIGHT_READ_ERRORS) or attempt == 3:
+                raise
+            print(f"[H3] weight read retry {attempt + 1}/3 after {text}", flush=True)
+            time.sleep(0.4 * (attempt + 1))
+            gc.collect()
+    return None
+
+
+def install_weight_read_retry() -> bool:
+    """Wrap aimdo reads before Comfy imports them. Survives Comfy git pull."""
+    try:
+        import comfy_aimdo.host_buffer as host_buffer
+    except Exception as exc:
+        print(f"[H3] weight read retry skipped: {exc}", file=sys.stderr, flush=True)
+        return False
+
+    read_file = host_buffer.read_file_to_device
+    if not getattr(read_file, "_h3_weight_read_retry", False):
+        def read_file_to_device(*args, **kwargs):
+            return _retry_weight_read(lambda: read_file(*args, **kwargs))
+
+        read_file_to_device._h3_weight_read_retry = True
+        host_buffer.read_file_to_device = read_file_to_device
+
+    read_slice = host_buffer.HostBuffer.read_file_slice
+    if not getattr(read_slice, "_h3_weight_read_retry", False):
+        def read_file_slice(self, *args, **kwargs):
+            return _retry_weight_read(lambda: read_slice(self, *args, **kwargs))
+
+        read_file_slice._h3_weight_read_retry = True
+        host_buffer.HostBuffer.read_file_slice = read_file_slice
+    print("[H3] weight read retry installed", flush=True)
+    return True
+
+
 def main() -> None:
     root = Path(__file__).resolve().parent
     app_dir = root / "app"
@@ -132,6 +182,7 @@ def main() -> None:
     manager_disabled = disable_manager_for_session(app_dir / "custom_nodes")
     atexit.register(restore_manager, manager_disabled)
     prefer_comfy_server(app_dir)
+    install_weight_read_retry()
     sys.argv[0] = str(app_dir / "main.py")
     # Sage and Spectrum default on. Download them before ComfyUI scans custom nodes
     # and before the Sage flag is decided. A failed download still starts ComfyUI.
